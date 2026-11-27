@@ -1,0 +1,21 @@
+.env
+secrets/
+# real invoices / customer documents
+samples/
+/*.pdf
+*.json.key
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+node_modules/
+dist/
+# business data and server logs: never in git
+exports/
+logs/
+*.log
+~$*
+*.bak
+*.xlsx
+*.xls
+*.csv

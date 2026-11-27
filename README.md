@@ -1,0 +1,242 @@
+# Quotation Platform
+
+AI-assisted quotation filling. Products come from a Google Sheet (read-only import) into PostgreSQL.
+Orders can be punched into the Order_Log of the "Order Mgmt System" sheet (append-only, see Punch Order).
+The part number is the join key between my catalogue and my clients' requests.
+
+## Project layout
+
+```
+app/
+  utils.py         normalize_part_number() - the single source of truth for part number keys
+  config.py        settings from .env
+  db.py            PostgreSQL connection (psycopg 3)
+  sheet_import.py  READ-ONLY Google Sheet -> PostgreSQL import (also CLI)
+  matching.py      part number matching (POST /match)
+  migrate.py       applies migrations/*.sql in order
+  api.py           FastAPI app
+migrations/        numbered SQL migrations (001_initial.sql, 002_matching.sql, ...)
+tests/             pytest tests (database tests use a separate quotations_test DB)
+docker-compose.yml PostgreSQL 16
+```
+
+## Requirements
+
+- Python 3.11 or newer: https://www.python.org/downloads/ (tick "Add python.exe to PATH")
+- Docker Desktop (for PostgreSQL): https://www.docker.com/products/docker-desktop/
+
+## Setup (Windows PowerShell)
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+Copy-Item .env.example .env      # then edit .env and set a password
+docker compose up -d             # starts PostgreSQL (Docker Desktop must be running)
+python -m app.migrate            # creates/updates the tables; run again after every update
+```
+
+If `Activate.ps1` is blocked, run once: `Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy RemoteSigned`,
+or skip activation and prefix commands with `.\.venv\Scripts\python.exe -m` (e.g. `.\.venv\Scripts\python.exe -m pytest`).
+
+## Run tests
+
+```powershell
+pytest -v
+```
+
+Database tests create and use a separate `quotations_test` database, so your real data is never touched.
+They are skipped if PostgreSQL isn't running.
+
+## Run the API
+
+```powershell
+python -m uvicorn app.api:app --reload    # while developing, in a visible terminal
+
+# Running in the background (daily use): start / restart with
+#   powershell -ExecutionPolicy Bypass -File scripts\restart-server.ps1        # this PC only
+#   powershell -ExecutionPolicy Bypass -File scripts\restart-server.ps1 -Lan   # teammates on the office Wi-Fi
+# (no --reload there: on Windows a hidden server never gets the reload's Ctrl+C and keeps old code)
+```
+
+Open http://localhost:8000/docs to try the endpoints:
+
+| Endpoint | What it does |
+|---|---|
+| `GET /health` | Health check |
+| `POST /import` | Import from the Google Sheet. Returns 503 with a clear message until the sheet is connected |
+| `POST /import/csv` | Upload a CSV with the same columns as the sheet. Use it to test before the sheet is connected |
+| `POST /match` | Find the product for a typed part number. Body: `{"part_number": "AB-1236", "description": "...", "client_id": 1}` (all optional, but give a part number or a description) |
+
+Import result example: `{"run_id": 1, "rows_read": 6, "inserted": 4, "updated": 0, "skipped": 0, "deactivated": 0, "errors": [...]}`
+
+You can also run the import from the command line:
+
+```powershell
+python -m app.sheet_import --csv tests\data\sample_sheet.csv   # local CSV
+python -m app.sheet_import                                     # Google Sheet
+```
+
+## Product search page
+
+Start the API and open **http://localhost:8000**. Type a part number, SKU code or description.
+Typos are fine. If there's no exact part number or SKU match, the results are shown as "Did you mean…?".
+When an exact match is found, other results are only shown if they score at least 80% (`SEARCH_MIN_SCORE_WHEN_EXACT`).
+The **Import / Refresh from Google Sheet** button re-imports the sheet and shows how many rows were new, updated or unchanged.
+
+API: `GET /products/search?q=9J5498&limit=20`
+
+## Upload invoice
+
+On the search page, open the **Upload invoice** tab and drop an invoice **PDF** (max 20 MB).
+It reads the **company, invoice number, date, supplier GSTIN, buyer, grand total** and every line (**part number, description, qty, unit, rate, amount**).
+Each line is then matched to your products, using the same green/yellow/red statuses as Multiple search.
+The header fields can be edited on screen before you **Copy results for Excel**.
+
+**Default reader: free and offline** (`INVOICE_READER=local`, in [app/pdf_reader.py](app/pdf_reader.py)):
+- Works on **digital PDFs**, the ones created by the supplier's billing software (Tally, Busy, ERP…). It uses no AI and needs no API key, and the file never leaves this computer.
+- It finds the item table by its column headers (Part No., Description/Particulars, Qty, Rate, Amount), and skips Total, GST and Freight rows.
+- If there's no table, it reads any text line that contains a part number from your product list. Qty and Rate are told apart using Qty × Rate = Amount.
+- If a part number is written inside the description, for example `O RING 140-30-16220`, it's found there.
+- If Qty × Rate doesn't match the printed Amount, the line is flagged with ⚠.
+- **It can't read** scanned PDFs or photos, because they contain no text. You get a clear message asking for the original PDF.
+- The company name is a best guess (the first company-like line above "Buyer/Bill to"). Check it on screen.
+- It also reads **purchase orders and quotations/enquiries** from clients. The document type is detected, and "Company" and "GSTIN"
+  show the **other party**: your own company (`OWN_COMPANY_NAME`, `OWN_GSTIN` in `.env`) is skipped.
+- A **client material code** printed above the description (e.g. `1300044516`) is kept separately as the client code, not as the part number.
+- Part numbers inside descriptions are found after `OEM:` / `REF:` / a dash, e.g. `SCREW;OEM:14880552,VOLVO` and `BOTTOM ROLLER-14743649`.
+- Brand prefixes in `PART_NUMBER_PREFIXES` (default `VOE`) are optional when matching, so `VOE24585907` is an exact match for `24585907`.
+- If a document repeats its items in a second unpriced table (e.g. "Delivery Schedule"), that table is ignored.
+- For document and Multiple-search lines, "Did you mean" only suggests close spellings, about one typo
+  (`BULK_PART_MIN_SIMILARITY` 0.80, all-digit numbers `BULK_NUMERIC_PART_MIN_SIMILARITY` 0.875).
+  A different number is shown as **not found** rather than as a misleading suggestion.
+
+**Email text (no attachment), free:** `POST /documents/extract-text` reads items typed in an email with the
+free text reader ([app/text_reader.py](app/text_reader.py)): tables (`1 | BEARING | 06040-06208 | 2`, with or
+without a header row) and lines like `5D9344 seal 10 pcs @ 2.36`. Signatures, phones and addresses are ignored.
+The AI is used for text only if a key is set and the free reader found nothing.
+It also reads labelled items from purchase-order portals (`Item Description: - X(47680438) - Item Price: - 8700 -
+Item Quantity: - 5`, repeated on one line), the PO number (SAP Order ID / PO No) and the sender's company.
+
+**Choosing the reader per request:** `/invoices/extract` (form field) and `/documents/extract-text` (JSON) take an
+optional `reader`: `free`, `gemini`, `claude` or `both` (free first, AI if needed). Without it, `INVOICE_READER` applies.
+The Supplier Hub sends its "Who Reads" setting this way.
+
+**Replacement numbers:** a part number that is not a product's own part number but is listed in its
+`REPL. NO.` column (e.g. `01010-81865 / 14X-30-78671 / 47636548`) counts as found. Each number in the cell is
+compared whole.
+
+**Part number finder** for items written without one ("JCB345 CARRIER ROLLER ASSY"), [app/part_lookup.py](app/part_lookup.py),
+`POST /parts/suggest` and `POST /parts/approve`. Order: (1) part numbers you approved before (table `part_lookups`),
+(2) your product list by machine model + part name (JCB345 = JS345 = JS-345, column MODEL), free, (3) Gemini with
+Google Search (needs billing enabled on the Google project: the free tier allows no Google Search). Suggestions only;
+a part number is remembered only when a person clicks Use.
+
+**Optional AI reader (Gemini or Claude)** for scanned PDFs and photos. It's off by default. Set `INVOICE_READER` in `.env`:
+
+| `INVOICE_READER` | Digital PDF | Scanned PDF / photo |
+|---|---|---|
+| `local` (default) | free local reader | refused with a clear message |
+| `auto` (recommended with a key) | free local reader (nothing leaves the PC) | AI from `INVOICE_AI` (`gemini` or `claude`) |
+| `gemini` / `claude` | that AI | that AI |
+
+- Gemini: `GEMINI_API_KEY` (free key from aistudio.google.com → Get API key), `GEMINI_MODEL`, `GEMINI_THINKING`.
+  On the free tier Google may use the data to improve its products, and the daily limit is small.
+- Claude: `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL`, `ANTHROPIC_EFFORT`.
+- Restart the server after changing `.env`. The results header shows **Read by** (Free reader / Gemini AI / Claude AI),
+  and AI results start with a note to check every part number and quantity.
+
+The code is in [app/extraction.py](app/extraction.py).
+
+API: `POST /invoices/extract` (multipart form field `file`). Nothing is saved, and no product is created or changed.
+
+## Punch Order
+
+On the search page, open the **Punch Order** tab. Fill in the order like the Sales Entry Form:
+- **Client Name:** choose from the Client Name dropdown list of the Sales Entry Form, which is read from the sheet.
+- **PO Number** and **PO Date**.
+- **Order Date:** today by default.
+- **Enquiry Number:** AEE/ENQ/NA by default.
+
+For each item, type a SKU, part number, replacement number or name, then pick the product. SKU, Part No., Description and Make come from
+your item list. Then type **Order Received Qty** and **Unit Price**. **Quoted Qty** copies the received qty unless you type it.
+**PUNCH ORDER** asks you to confirm, then adds one row per item to **Order_Log** in *Order Mgmt System*, with a new
+**AEE/ORD/xxx** number.
+
+**Safety:**
+
+- **Writing to the sheet.** The platform never writes to Google itself. The sheet's own Apps Script ([apps_script/PlatformApi.gs](apps_script/PlatformApi.gs)) adds the rows, and it can only **append** to Order_Log.
+- **Order numbers.** Numbers come from the sheet's `generateOrderNumber()`, under the same lock as the PUNCH ORDER button ([apps_script/saveOrderLogForCurrentEnquiry.gs](apps_script/saveOrderLogForCurrentEnquiry.gs)). Two punches can never get the same number.
+- **Checks before saving.** The client must be in the list. Every item must be in your item list and have a SKU. Qty must be > 0 and price ≥ 0. The same item can't appear twice. The PO Date can't be after the Order Date, and the Order Date can't be in the future.
+- **Same PO already in Order_Log.** You get a warning and nothing is added. Choose **Punch anyway** or **Cancel**.
+- **Saved locally first.** Every order is saved in PostgreSQL first (tables `orders`, `order_lines`). If Google can't be reached, it shows **Not sent** with **Retry**.
+- **No double punching.** Each order has a request id. A double-click, or a retry after a lost answer, never adds rows twice.
+
+API: `GET /orders/clients`, `POST /orders`, `POST /orders/{id}/send` (Retry / Punch anyway), `POST /orders/{id}/cancel`,
+`GET /orders`, `GET /orders/{id}`.
+
+**Setting up the script** (once per spreadsheet; do it on a copy first):
+1. Open the sheet → **Extensions → Apps Script**. Search the project for `function doGet` and `function doPost`. There
+   must be none, because a project can only have one of each.
+2. **+ (Add a file) → Script**, name it `PlatformApi`, and paste [apps_script/PlatformApi.gs](apps_script/PlatformApi.gs).
+3. In the file that has `saveOrderLogForCurrentEnquiry`, replace that one function with
+   [apps_script/saveOrderLogForCurrentEnquiry.gs](apps_script/saveOrderLogForCurrentEnquiry.gs).
+4. **Save**, then **Deploy → New deployment → Web app**, with **Execute as: Me** and **Who has access: Anyone**. Copy the web app
+   link (`https://script.google.com/macros/s/…/exec`).
+5. In `.env`, set `ORDER_SCRIPT_URL=<that link>` and restart the server.
+6. After changing the script later, use **Deploy → Manage deployments → Edit → Version: New version**. This keeps the same link.
+
+**Optional password:** in Apps Script, open **Project Settings → Script Properties** and add `PLATFORM_TOKEN` with a long random value. Put the same value in
+`.env` as `ORDER_SCRIPT_TOKEN`. Without it, anyone who has the web app link can add rows.
+
+## Database backup
+
+[scripts/backup-db.ps1](scripts/backup-db.ps1) dumps the database to `D:\Ims_automations_backups\db`. It keeps the newest 14 and checks
+each dump can be read back. The log is in `backup.log` in the same folder. Restore instructions are at the top of the script.
+
+## Connecting the Google Sheet
+
+The import is **read-only** in both modes. It only sends GET requests and can never change the sheet.
+
+**Mode 1: link sharing (current setup).** `GOOGLE_SHEET_ACCESS=public_link`
+1. In Google Sheets, click **Share**, then **General access**, and set it to **Anyone with the link: Viewer**.
+2. In `.env`, set `GOOGLE_SHEET_ID` to the sheet link or just its ID.
+3. Set `GOOGLE_SHEET_GID` to the tab to import: the number after `gid=` in the URL when that tab is open. `0` is the ITEM LIST tab.
+
+**Mode 2: private sheet with a service account.** `GOOGLE_SHEET_ACCESS=service_account`
+1. In Google Cloud Console, create a project, enable the **Google Sheets API**, create a **service account**, and download its JSON key.
+2. Save the key as `secrets/service-account.json`. The `secrets/` folder is in `.gitignore`.
+3. Share the sheet with the service account's email address as **Viewer**. Then you can turn link sharing off.
+4. In `.env`, set `GOOGLE_SHEET_RANGE` to the tab name, for example `ITEM LIST`.
+
+**Column mapping** (current): `SHEET_COL_PART_NUMBER=PART NO.`, `SHEET_COL_SKU=SKU CODE`, `SHEET_COL_DESCRIPTION=DESCRIPTION`, `SHEET_COL_UNIT=UOM`.
+All other columns (MAKE, LOCATION, MODEL, SIZE, REPL. NO., …) are stored in `products.extra` and shown in search results.
+
+## Import rules
+
+- The first row holds the headers. Header names are matched case-insensitively.
+- Part numbers are normalized with `normalize_part_number()`: uppercase, separators removed (space `-` `_` `.` `/` `\`), leading zeros kept, no O/0 or I/1 changes.
+- Rows without a part number, and duplicate part numbers, are logged in `import_errors`. The first occurrence of a duplicate wins.
+- Unchanged rows are skipped using `row_hash`.
+- Products no longer in the sheet are set to `is_active = false`, never deleted.
+- If the sheet has no valid products, the import aborts and changes nothing.
+- Each import runs in one database transaction and is logged in `import_runs`. Raw rows are kept in `raw_import`.
+
+## Matching rules (`POST /match`)
+
+Matching only reads data. It suggests a product and never changes anything. Only active products are searched.
+
+1. **Saved correction** for this client. If it's been confirmed `CORRECTION_AUTO_APPLY_COUNT` times (default 3), it's applied automatically. Before that, it's shown as the top suggestion.
+2. **Exact match** on the normalized part number.
+3. **Fuzzy match:** pg_trgm finds candidates and RapidFuzz scores them. O/0 and I/1 mix-ups are treated as the same here only. The stored key is never changed.
+4. **Description match**, if a description is given. A description match is only ever suggested, never auto-filled.
+
+| Status | Meaning |
+|---|---|
+| `exact` | Same part number after normalization |
+| `auto_fill` | One clear candidate scoring at least `MATCH_AUTO_FILL_THRESHOLD` (0.97), or a fully confirmed correction |
+| `suggest` | Up to 3 candidates scoring at least `MATCH_SUGGEST_THRESHOLD` (0.60), each with a score |
+| `not_found` | Nothing scored high enough |
+
+Example scores: `AB-1OO2` vs `AB1002` scores 0.99 (only an O/0 mix-up), so it's auto-filled. `AB1236` vs `AB1234` scores 0.83 (one digit different), so it's suggested only.
+If the top two candidates are within `MATCH_AMBIGUITY_MARGIN` of each other, the result is always `suggest`.

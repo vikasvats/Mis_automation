@@ -1,0 +1,1067 @@
+"""FastAPI application."""
+
+from __future__ import annotations
+
+import csv
+import io
+import logging
+from datetime import date
+from decimal import Decimal
+from pathlib import Path
+from uuid import UUID
+
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field
+
+from app.db import DatabaseNotConfigured, connect
+from app.extraction import MAX_UPLOAD_BYTES, ExtractionError, ai_available, extract_invoice, extract_text, reader_mode
+from app import imports, orders
+from app.import_sheet import ImportSheetError, get_import_sheet
+from app.imports import ImportError_
+from app.matching import match_part
+from app.order_sheet import OrderSheet, OrderSheetError, get_order_sheet
+from app.orders import OrderError, client_names
+from app.search import bulk_search, search_products
+from app.sheet_import import SheetFormatError, SheetNotConfigured, fetch_sheet_rows, run_import
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+log = logging.getLogger("api")
+
+app = FastAPI(title="Quotation Platform API")
+
+# Staff login: every page and action needs a login (app/auth_web.py); AUTH_REQUIRED=off only in automated tests.
+from app import auth_web  # noqa: E402
+auth_web.install(app)
+
+# Answers over 1 KB are sent compressed (the order lists are ~10 times smaller): faster on mobile data and the VPS.
+from fastapi.middleware.gzip import GZipMiddleware  # noqa: E402
+app.add_middleware(GZipMiddleware, minimum_size=1000)
+
+
+STATIC_DIR = Path(__file__).parent / "static"
+
+
+@app.get("/", include_in_schema=False)
+def search_page() -> FileResponse:
+    # no-cache: the browser asks every time whether the page changed, so an update shows without Ctrl+F5.
+    return FileResponse(STATIC_DIR / "index.html", headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/health")
+def health() -> dict:
+    return {"status": "ok"}
+
+
+# ---------- live sync from AEE FINAL IMS V3.0 (read-only): stock every 5 min, item list every 30 min ----------
+@app.on_event("startup")
+def _start_live_sync() -> None:
+    from app.stock_sync import start_background_sync
+    start_background_sync()
+
+
+@app.get("/sync/status")
+def sync_status() -> dict:
+    """When stock and the item list were last read from the sheet (for the "as of" label)."""
+    from app.stock_sync import status
+    try:
+        with connect() as conn:
+            return status(conn)
+    except DatabaseNotConfigured as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+
+
+@app.post("/sync/now")
+def sync_now() -> dict:
+    """"Refresh now": read the stock and the item list from the sheet right away (read-only)."""
+    from app.stock_sync import run_due
+    return run_due(force=True)
+
+
+# ---------- dashboard (read-only copies of In/Out, IMPORT IN, Order_Log; only "don't deliver" is saved here) ----------
+def _dashboard(days: int, cover_days: int, min_times: int) -> dict:
+    from app.dashboard import overview
+    try:
+        with connect() as conn:
+            return overview(conn, days=days, cover_days=cover_days, min_times=min_times)
+    except DatabaseNotConfigured as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+
+
+@app.get("/dashboard")
+async def dashboard(days: int = 90, cover_days: int = 30, min_times: int = 2) -> dict:
+    """Invoice needed, stock running low (with suppliers), pending deliveries, data problems."""
+    days, cover_days, min_times = max(7, min(days, 365)), max(1, min(cover_days, 365)), max(1, min(min_times, 50))
+    return await run_in_threadpool(_dashboard, days, cover_days, min_times)
+
+
+@app.get("/dashboard/suppliers")
+def dashboard_suppliers(sku: str) -> dict:
+    from app.dashboard import suppliers
+    with connect() as conn:
+        return {"sku": sku.upper(), "suppliers": suppliers(conn, [sku]).get(sku.strip().upper(), [])}
+
+
+class DecisionIn(BaseModel):
+    order_number: str = Field(min_length=1, max_length=60)
+    skus: list[str] = Field(min_length=1, max_length=200)
+    close: bool
+    note: str = Field(default="", max_length=300)
+
+
+@app.post("/dashboard/decision")
+def dashboard_decision(body: DecisionIn) -> dict:
+    """Management: the rest of these items won't be delivered (close), or open them again."""
+    from app.dashboard import DashboardError, decide
+    try:
+        with connect() as conn:
+            return {"changed": decide(conn, body.order_number.strip(), body.skus, body.close, body.note.strip())}
+    except DashboardError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+
+# ---------- picklist (read-only: Order_Log items + live stock + location; nothing is written anywhere) ----------
+@app.get("/picklist/orders")
+def picklist_orders_api(q: str = "", limit: int = 60, state: str = "") -> dict:
+    from app.dashboard import picklist_orders
+    with connect() as conn:
+        return {"orders": picklist_orders(conn, q.strip()[:80], max(1, min(limit, 300)),
+                                          state if state in ("none", "part", "done") else "")}
+
+
+def _picklist(order: str) -> dict:
+    from app.dashboard import DashboardError, picklist, sync_order_log
+    with connect() as conn:
+        try:
+            return picklist(conn, order)
+        except DashboardError as exc:
+            # punched from here a few minutes ago: Order_Log is read every 15 minutes, so read it now once
+            fresh = conn.execute("SELECT 1 FROM orders WHERE upper(order_number) = upper(%s) AND status = 'sent'",
+                                 (order,)).fetchone()
+            conn.commit()
+            if not fresh:
+                raise HTTPException(status_code=404, detail=str(exc))
+            try:
+                sync_order_log(conn)
+                return picklist(conn, order)
+            except DashboardError as exc2:
+                raise HTTPException(status_code=404, detail=str(exc2))
+            except Exception as exc2:  # Google not reachable
+                raise HTTPException(status_code=503, detail=f"Order_Log could not be read now: {exc2}")
+
+
+class PicklistItemIn(BaseModel):
+    sku: str = Field(min_length=1, max_length=40)
+    qty: float
+    remark: str = Field(default="", max_length=200)
+    order_qty: float | None = None
+    row: int | None = None   # the Order_Log row of this item (the same SKU can be on several rows of an order)
+
+
+class PicklistSaveIn(BaseModel):
+    request_id: str = Field(min_length=30, max_length=40)
+    order_number: str = Field(min_length=1, max_length=60)
+    customer_req: str = Field(default="", max_length=60)
+    transport: str = Field(default="", max_length=120)
+    city: str = Field(default="", max_length=80)
+    manual_transport: str = Field(default="", max_length=120)
+    message: str = Field(default="", max_length=1000)
+    date: str | None = None
+    items: list[PicklistItemIn] = Field(min_length=1, max_length=200)
+    confirm_recent: bool = False
+    check_only: bool = False
+    # the "Client name in In/Out" the user picked (column K only takes the names of its dropdown): without these two
+    # fields the page's choice was dropped and the Order_Log name was always used
+    sheet_client: str = Field(default="", max_length=200)
+    force_client: bool = False
+
+
+@app.get("/picklist/options")
+def picklist_options(customer: str = "", refresh: bool = False) -> dict:
+    """CUSTOMER REQ. list (from the PICKLIST sheet) and the transport / city used for this customer before."""
+    from app.picklist_save import client_for, sheet_options, suggestions
+    with connect() as conn:
+        out = suggestions(conn, customer.strip()[:200])
+        try:
+            from app.picklist_sheet import get_picklist_sheet
+            opts = sheet_options(get_picklist_sheet(), refresh)
+            out["customer_reqs"] = opts.get("customer_reqs") or ["REGULAR"]
+            out["connected"], out["k_checked"], out["clients"] = True, opts.get("k_checked"), opts.get("clients")
+            from app.picklist_save import _old_script_allowed, known_k_list
+            out["old_script_allowed"] = not opts.get("k_checked") and _old_script_allowed()
+            if out["clients"] is None and not opts.get("k_checked"):
+                # old script: the list learned from the sheet (its refusal message), checked before saving
+                out["clients"] = known_k_list(conn)
+                out["clients_learned"] = out["clients"] is not None
+            # the name for column K of In/Out: same / remembered / close (to confirm) / none (pick one)
+            out["client"] = client_for(conn, customer.strip()[:200], out["clients"])
+        except Exception as exc:  # not connected yet / Google not reachable: the form still works, saving won't
+            out["customer_reqs"], out["connected"], out["sheet_error"] = ["REGULAR"], False, str(exc)
+    out["wa_groups"] = _wa_groups()
+    return out
+
+
+def _wa_groups() -> dict:
+    """Invite codes of the WhatsApp groups (from .env), for "open the group" on the WhatsApp buttons."""
+    import re as _re
+    from app.config import get_settings
+    s = get_settings()
+    codes = {}
+    for kind, link in (("office", s.wa_office_group_link), ("godown", s.wa_godown_group_link)):
+        m = _re.search(r"chat\.whatsapp\.com/(?:invite/)?([A-Za-z0-9]{10,40})", link or "")
+        if m:
+            codes[kind] = m.group(1)
+    return codes
+
+
+@app.post("/picklist/save")
+def picklist_save(body: PicklistSaveIn) -> dict:
+    """Save Picklist: Out rows in In/Out (Manual)1 through the PICKLIST sheet's own script."""
+    from app.dashboard import DashboardError
+    from app.local_purchase_sheet import LocalPurchaseSheetError, LocalPurchaseSheetNotConfigured
+    from app.picklist_save import RequestReused, save
+    from app.picklist_sheet import get_picklist_sheet
+    try:
+        sheet = get_picklist_sheet()
+    except LocalPurchaseSheetNotConfigured as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+    try:
+        with connect() as conn:
+            res = save(conn, sheet, body.model_dump())
+    except RequestReused as exc:   # the page makes a new request id
+        raise HTTPException(status_code=409, detail={"message": str(exc), "code": "request_reused"})
+    except DashboardError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    except LocalPurchaseSheetError as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
+    if res.get("status") == "ok" and not res.get("check_only") and not res.get("already"):
+        _refresh_after_save()
+    return res
+
+
+@app.get("/picklist")
+async def picklist_api(order: str) -> dict:
+    """One punched order: location, live stock, already sent, still to send, free for this order."""
+    order = order.strip()
+    if not order or len(order) > 60:
+        raise HTTPException(status_code=422, detail="Give an order number.")
+    return await run_in_threadpool(_picklist, order)
+
+
+# ---------- Accounts: "entered in Tally" for dispatches and local purchases (admin + accounts role) ----------
+class TallyIn(BaseModel):
+    kind: str = Field(max_length=10)
+    key: str = Field(min_length=1, max_length=400)
+    voucher: str = Field(default="", max_length=60)
+
+
+def _who(request: Request) -> str:
+    u = getattr(request.state, "user", None)
+    return u["username"] if u else "(no login)"
+
+
+def _accounts(fn, *args):
+    from app.dashboard import DashboardError
+    try:
+        with connect() as conn:
+            return fn(conn, *args)
+    except DashboardError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+
+@app.get("/accounts/list")
+async def accounts_list(kind: str = "sale", status: str = "todo", q: str = "") -> dict:
+    """Dispatches (sale) or local purchases (purchase) from ACCOUNTS_START_DATE, with their Tally mark."""
+    from app.accounts import entries
+    return await run_in_threadpool(_accounts, entries, kind, status if status in ("todo", "done", "all") else "todo", q[:100])
+
+
+@app.post("/accounts/mark")
+def accounts_mark(body: TallyIn, request: Request) -> dict:
+    from app.accounts import mark
+    return _accounts(mark, body.kind, body.key, body.voucher, _who(request))
+
+
+@app.post("/accounts/undo")
+def accounts_undo(body: TallyIn) -> dict:
+    from app.accounts import undo
+    return _accounts(undo, body.kind, body.key)
+
+
+# ---------- edits from the platform (Order_Log orders, NEED INVOICE purchases), through the sheets' own scripts ----------
+class OrderEditLineIn(BaseModel):
+    row: int
+    sku: str | None = Field(default=None, max_length=40)
+    part_number: str | None = Field(default=None, max_length=80)
+    description: str | None = Field(default=None, max_length=300)
+    make: str | None = Field(default=None, max_length=80)
+    qty: float | None = None
+    unit_price: float | None = None
+    cancel: bool | None = None
+
+
+class OrderAddIn(BaseModel):
+    sku: str = Field(min_length=1, max_length=40)
+    qty: float
+    unit_price: float | None = None
+    part_number: str | None = Field(default=None, max_length=80)
+    description: str | None = Field(default=None, max_length=300)
+    make: str | None = Field(default=None, max_length=80)
+
+
+class OrderEditIn(BaseModel):
+    order_number: str = Field(min_length=1, max_length=60)
+    request_id: str = Field(min_length=36, max_length=36)
+    customer: str | None = Field(default=None, max_length=200)
+    po_number: str | None = Field(default=None, max_length=80)
+    lines: list[OrderEditLineIn] = Field(default_factory=list, max_length=300)
+    add: list[OrderAddIn] = Field(default_factory=list, max_length=200)
+
+
+class InvoiceFillIn(BaseModel):
+    request_id: str = Field(min_length=36, max_length=36)
+    rows: list[int] = Field(min_length=1, max_length=300)
+    invoice_no: str = Field(min_length=1, max_length=60)
+    confirm_duplicate: bool = False
+
+
+class UndoIn(BaseModel):
+    request_id: str = Field(min_length=36, max_length=36)
+
+
+def _edit_call(fn, refresh, on_changed=None):
+    """Run an edit; EditError -> HTTP error (with its code). The sheet changed meanwhile -> read again right away, so
+    the page shows the latest data; saved -> read again in the background (the copy is already updated)."""
+    from app.sheet_edit import EditError
+    try:
+        with connect() as conn:
+            result = fn(conn)
+    except EditError as exc:
+        if exc.extra.get("code") == "changed" and on_changed:
+            try:
+                with connect() as conn:
+                    on_changed(conn)
+            except Exception:   # Google not reachable: the timer reads it later
+                pass
+        raise HTTPException(status_code=exc.status_code,
+                            detail={"message": str(exc), **exc.extra} if exc.extra else str(exc))
+    except DatabaseNotConfigured as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+    refresh()
+    return result
+
+
+def _user_of(request: Request):
+    return getattr(request.state, "user", None)
+
+
+def _order_sheet_or_503():
+    from app.order_sheet import OrderSheetNotConfigured, get_order_sheet
+    try:
+        return get_order_sheet()
+    except OrderSheetNotConfigured as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+
+
+def _sync_order_log(conn) -> None:
+    from app.dashboard import sync_order_log
+    sync_order_log(conn)
+
+
+def _sync_moves(conn) -> None:
+    from app.dashboard import sync_moves
+    sync_moves(conn)
+
+
+@app.get("/orders/edit")
+def order_edit_get(order: str, request: Request) -> dict:
+    """One punched order as Order_Log has it, what this login may change, and who changed what."""
+    from app.sheet_edit import EditError, order_for_edit
+    try:
+        with connect() as conn:
+            return order_for_edit(conn, order.strip()[:60], _user_of(request))
+    except EditError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc))
+
+
+@app.post("/orders/edit")
+def order_edit_save(body: OrderEditIn, request: Request) -> dict:
+    """Change a punched order in Order_Log (client, PO, items, cancel, add items). Staff: today / yesterday's orders;
+    admin: any; SKU change: admin only. Every row is checked by the sheet's script before anything is written."""
+    from app.sheet_edit import edit_order
+    sheet = _order_sheet_or_503()
+    data = body.model_dump()
+    return _edit_call(lambda conn: edit_order(conn, sheet, body.order_number.strip(), data, _user_of(request)),
+                      _refresh_order_log, _sync_order_log)
+
+
+@app.post("/edits/purchase-invoice")
+def purchase_invoice_fill(body: InvoiceFillIn, request: Request) -> dict:
+    """Type the supplier's invoice no. on a NEED INVOICE purchase (column J of its In rows)."""
+    from app.sheet_edit import fill_invoice
+    sheet = _lp_sheet()
+    return _edit_call(lambda conn: fill_invoice(conn, sheet, body.model_dump(), _user_of(request)),
+                      _refresh_after_save, _sync_moves)
+
+
+@app.get("/edits")
+def edits_history(q: str = "", tab: str = "", ref: str = "", limit: int = 300) -> dict:
+    """Who changed what from the platform, the newest first."""
+    from app.sheet_edit import history
+    with connect() as conn:
+        return {"edits": history(conn, q[:100], ref[:80], tab[:40], limit)}
+
+
+@app.post("/edits/undo")
+def edits_undo(body: UndoIn, request: Request) -> dict:
+    """Put back the old values of one Save (checked: a cell changed again since then is not touched)."""
+    from app.sheet_edit import undo
+
+    def done():
+        _refresh_order_log()
+        _refresh_after_save()
+    return _edit_call(lambda conn: undo(conn, body.request_id, _user_of(request), _order_sheet_or_503, _lp_sheet),
+                      done, lambda conn: (_sync_order_log(conn), _sync_moves(conn)))
+
+
+def _shortages() -> dict:
+    from app.dashboard import cached, shortages
+    with connect() as conn:
+        return cached(conn, "shortages", shortages)
+
+
+def _orders_board() -> dict:
+    from app.dashboard import cached, orders_board
+    with connect() as conn:
+        return cached(conn, "orders_board", orders_board)
+
+
+@app.get("/orders/board")
+async def orders_board_api() -> dict:
+    """Orders Dashboard: one card per punched order (newest first) with its items still to send. Read-only."""
+    return await run_in_threadpool(_orders_board)
+
+
+@app.get("/shortages")
+async def shortages_api() -> dict:
+    """Shortages tab: every punched order with items the stock can't cover (newest first), read-only."""
+    return await run_in_threadpool(_shortages)
+
+
+# ---------- local purchase: the "to buy" list (saved here only; the sheets are never changed) ----------
+class PurchaseItem(BaseModel):
+    sku: str = Field(min_length=1, max_length=40)
+    qty: float
+
+
+class PurchaseIn(BaseModel):
+    order_number: str = Field(min_length=1, max_length=60)
+    items: list[PurchaseItem] = Field(min_length=1, max_length=200)
+    note: str = Field(default="", max_length=300)
+
+
+class PurchaseStatusIn(BaseModel):
+    ids: list[int] = Field(min_length=1, max_length=500)
+    status: str
+
+
+class PurchaseQtyIn(BaseModel):
+    qty: float
+
+
+def _purchase(fn, *args):
+    from app.dashboard import DashboardError
+    try:
+        with connect() as conn:
+            return fn(conn, *args)
+    except DashboardError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+
+@app.post("/purchase/requests")
+def purchase_add(body: PurchaseIn) -> dict:
+    """Picklist: these short items of an order go on the Local Purchase list."""
+    from app.local_purchase import add_requests
+    return _purchase(add_requests, body.order_number, [i.model_dump() for i in body.items], body.note.strip())
+
+
+@app.get("/purchase/requests")
+def purchase_list(status: str = "open") -> dict:
+    from app.local_purchase import list_requests
+    return {"items": _purchase(list_requests, status if status in ("open", "done", "all") else "open")}
+
+
+@app.post("/purchase/requests/status")
+def purchase_status(body: PurchaseStatusIn) -> dict:
+    """Bought / remove (cancelled) / back on the list (open)."""
+    from app.local_purchase import set_status
+    return {"changed": _purchase(set_status, body.ids, body.status)}
+
+
+class PurchaseEntryItem(BaseModel):
+    sku: str = Field(min_length=1, max_length=40)
+    qty: float
+    unit_price: float | None = None
+    request_ids: list[int] = Field(default_factory=list, max_length=50)
+
+
+class PurchaseEntryIn(BaseModel):
+    request_id: str = Field(min_length=30, max_length=40)
+    party: str = Field(min_length=1, max_length=200)
+    invoice_no: str = Field(min_length=1, max_length=80)
+    invoice_date: str = Field(min_length=8, max_length=10)
+    items: list[PurchaseEntryItem] = Field(min_length=1, max_length=100)
+    confirm_duplicate: bool = False
+    check_only: bool = False
+
+
+def _lp_sheet():
+    from app.local_purchase_sheet import LocalPurchaseSheetNotConfigured, get_local_purchase_sheet
+    try:
+        return get_local_purchase_sheet()
+    except LocalPurchaseSheetNotConfigured as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+
+
+@app.get("/purchase/parties")
+def purchase_parties(skus: str = "", refresh: bool = False) -> dict:
+    """The Local Purchase Entry Form's party dropdown (without stock corrections / transfers), suppliers first."""
+    from app.local_purchase import parties
+    from app.local_purchase_sheet import LocalPurchaseSheetError
+    sheet = _lp_sheet()
+    try:
+        with connect() as conn:
+            return parties(sheet, conn, [s for s in skus.upper().split(",") if s][:100], refresh)
+    except LocalPurchaseSheetError as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
+
+
+def _refresh_order_log() -> None:
+    """Read Order_Log again in the background (read-only), right after an order is punched."""
+    import threading
+
+    def run():
+        try:
+            from app import dashboard
+            from app.stock_sync import _run_lock
+            with _run_lock, connect() as conn:
+                dashboard.sync_order_log(conn)
+        except Exception:  # the 15-minute timer will do it
+            pass
+    threading.Thread(target=run, daemon=True).start()
+
+
+def _refresh_after_save() -> None:
+    """Read In/Out and the stock again right away, so the platform shows the purchase without waiting 10 minutes."""
+    import threading
+
+    def run():
+        try:
+            from app.stock_sync import run_due
+            run_due(force=True)
+        except Exception:  # the timer will do it later
+            pass
+    threading.Thread(target=run, daemon=True).start()
+
+
+@app.post("/purchase/entries")
+def purchase_entry(body: PurchaseEntryIn) -> dict:
+    """Save a local purchase to In/Out (Manual)1 through the Local Purchase Entry Form's own script."""
+    from app.dashboard import DashboardError
+    from app.local_purchase import RequestReused, save_entry
+    from app.local_purchase_sheet import LocalPurchaseSheetError
+    sheet = _lp_sheet()
+    try:
+        with connect() as conn:
+            res = save_entry(conn, sheet, body.model_dump())
+    except RequestReused as exc:   # the page makes a new request id (like Punch Order / Import)
+        raise HTTPException(status_code=409, detail={"message": str(exc), "code": "request_reused"})
+    except DashboardError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    except LocalPurchaseSheetError as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
+    if res.get("status") == "ok" and not res.get("check_only") and not res.get("already"):
+        _refresh_after_save()
+    return res
+
+
+@app.get("/purchase/history")
+def purchase_history(q: str = "", days: int = 90) -> dict:
+    """Local purchases in In/Out (Manual)1 (read-only copy), one entry per party + invoice + date. days=0: all."""
+    from app.local_purchase import purchases
+    with connect() as conn:
+        return {"purchases": purchases(conn, q.strip()[:100], min(days, 36500) if days > 0 else None)}   # 100 years = all
+
+
+@app.get("/purchase/entries")
+def purchase_entries() -> dict:
+    from app.local_purchase import recent_entries
+    with connect() as conn:
+        return {"entries": recent_entries(conn)}
+
+
+@app.post("/purchase/requests/{rid}/qty")
+def purchase_qty(rid: int, body: PurchaseQtyIn) -> dict:
+    from app.local_purchase import set_qty
+    _purchase(set_qty, rid, body.qty)
+    return {"ok": True}
+
+
+def _import(rows, source: str) -> dict:
+    try:
+        with connect() as conn:
+            return run_import(conn, rows, source=source)
+    except DatabaseNotConfigured as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+    except SheetFormatError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+
+@app.post("/import")
+def import_from_google_sheet() -> dict:
+    """Read-only import from the configured Google Sheet."""
+    try:
+        rows = fetch_sheet_rows()
+    except SheetNotConfigured as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+    except Exception as exc:
+        log.exception("Reading Google Sheet failed")
+        raise HTTPException(status_code=502, detail=f"Could not read Google Sheet: {exc}")
+    return _import(rows, "google_sheet")
+
+
+@app.post("/import/csv")
+async def import_from_csv(file: UploadFile = File(...)) -> dict:
+    """Import from an uploaded CSV (same columns as the sheet). Useful before the sheet is connected."""
+    try:
+        text = (await file.read()).decode("utf-8-sig")
+    except UnicodeDecodeError:
+        raise HTTPException(status_code=400, detail="CSV must be UTF-8 encoded.")
+    rows = list(csv.reader(io.StringIO(text)))
+    return await run_in_threadpool(_import, rows, f"csv:{file.filename}")  # never block other users
+
+
+@app.get("/products/search")
+def products_search(q: str, limit: int = 20) -> dict:
+    """Search by part number, SKU code or description. Typo-tolerant; best results first."""
+    limit = max(1, min(limit, 100))
+    try:
+        with connect() as conn:
+            return search_products(conn, q, limit)
+    except DatabaseNotConfigured as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+
+class BulkLine(BaseModel):
+    query: str | None = None
+    qty: str | None = None
+
+
+class BulkSearchRequest(BaseModel):
+    lines: list[BulkLine] = Field(..., examples=[[{"query": "113-TF-93047", "qty": "2"}, {"query": "AE2834"}]])
+
+
+@app.post("/products/search/bulk")
+def products_search_bulk(req: BulkSearchRequest) -> dict:
+    """Search many part numbers / SKU codes at once. One result row per input line."""
+    try:
+        with connect() as conn:
+            lines = bulk_search(conn, [line.model_dump() for line in req.lines])
+    except DatabaseNotConfigured as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    summary = {s: sum(1 for x in lines if x["status"] == s) for s in ("found", "did_you_mean", "not_found")}
+    return {"summary": summary, "lines": lines}
+
+
+class StockRequest(BaseModel):
+    skus: list[str] = Field(default_factory=list, max_length=5000, examples=[["AE12151", "AE7739"]])
+
+
+@app.post("/products/stock")
+def products_stock(req: StockRequest) -> dict:
+    """The closing stock now (the platform's copy of the IMS tab, read every few minutes) of SKUs a page already
+    shows, so rows searched earlier don't keep an old stock. Read-only. null = not in the IMS tab / blank there."""
+    from app.stock_sync import stock_for
+
+    skus = sorted({s.strip().upper() for s in req.skus if s and s.strip()})
+    try:
+        with connect() as conn:
+            found = stock_for(conn, skus)
+    except DatabaseNotConfigured as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+    out: dict[str, int | float | None] = {}
+    for s in skus:
+        v = found.get(s)
+        out[s] = None if v is None else (int(v) if v == v.to_integral_value() else float(v))
+    return {"stock": out}
+
+
+@app.post("/invoices/extract")
+async def invoices_extract(file: UploadFile = File(...), reader: str | None = Form(None)) -> dict:
+    """Upload an invoice (PDF or image). It reads company, invoice number and the lines (part number,
+    qty, rate); each line is matched to a product. Nothing is saved. `reader` (optional): free, both,
+    gemini or claude; default INVOICE_READER in .env."""
+    data = await file.read(MAX_UPLOAD_BYTES + 1)  # never more than the limit in memory (bigger = refused below)
+
+    def work():
+        with connect() as conn:
+            return extract_invoice(conn, data, file.filename, file.content_type, reader=reader)
+    try:
+        # Reading a document (PDF, search, maybe Gemini for a minute) runs in a worker thread: done here
+        # directly, it froze the whole server, every page and every user, until it finished.
+        return await run_in_threadpool(work)
+    except ExtractionError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc))
+    except DatabaseNotConfigured as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+
+
+@app.get("/invoices/readers")
+def invoices_readers() -> dict:
+    """For the reader setting on the Upload document tab: the default from .env (INVOICE_READER) and
+    whether Gemini can be used (its key is in .env). Nothing secret is returned."""
+    try:
+        default = {"local": "free", "auto": "both"}.get(reader_mode(), reader_mode())
+    except ExtractionError:
+        default = "free"
+    return {"default": default, "gemini_ready": ai_available("gemini")}
+
+
+class TextExtractRequest(BaseModel):
+    text: str = Field(..., examples=["Dear sir, please find our rates: 5D9344 seal 10 pcs @ 2.36 USD"])
+    reader: str | None = Field(None, description="free, both, gemini or claude; default INVOICE_READER in .env")
+
+
+@app.post("/documents/extract-text")
+def documents_extract_text(req: TextExtractRequest) -> dict:
+    """Read items typed in an email body (part number, qty, rate) with the AI reader; each line is
+    matched to a product. Used by the Supplier Hub. Nothing is saved."""
+    try:
+        with connect() as conn:
+            return extract_text(conn, req.text, reader=req.reader)
+    except ExtractionError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc))
+    except DatabaseNotConfigured as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+
+
+class PartItem(BaseModel):
+    description: str
+    quantity: float | None = None
+
+
+class PartSuggestRequest(BaseModel):
+    items: list[PartItem]
+    context: str = ""
+
+
+class PartApproveRequest(BaseModel):
+    description: str
+    part_number: str
+    brand: str | None = None
+    source_url: str | None = None
+
+
+@app.post("/parts/suggest")
+def parts_suggest(req: PartSuggestRequest) -> dict:
+    """Suggest part numbers for items written without one (approved before, else Gemini + Google
+    Search), each checked against the product list. Suggestions only: nothing is saved."""
+    from app.part_lookup import suggest
+
+    try:
+        with connect() as conn:
+            return {"items": suggest(conn, [i.model_dump() for i in req.items], req.context)}
+    except ExtractionError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc))
+    except DatabaseNotConfigured as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+
+
+@app.post("/parts/approve")
+def parts_approve(req: PartApproveRequest) -> dict:
+    """A person approved a part number for a description: remember it for next time."""
+    from app.part_lookup import approve
+
+    try:
+        with connect() as conn:
+            return approve(conn, req.description, req.part_number, req.brand, req.source_url)
+    except ExtractionError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc))
+    except DatabaseNotConfigured as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+
+
+# ---------- Punch Order (adds rows to Order_Log in "Order Mgmt System") ----------
+class PunchLine(BaseModel):
+    product_id: int
+    quoted_qty: Decimal | None = None   # empty = same as received
+    received_qty: Decimal
+    unit_price: Decimal
+
+
+class PunchRequest(BaseModel):
+    request_id: UUID                     # made once per form by the page; the same id = the same order
+    customer: str
+    po_number: str
+    po_date: date
+    order_date: date
+    enquiry_number: str = "AEE/ENQ/NA"
+    lines: list[PunchLine]
+    source: str | None = None
+    confirm_duplicate_po: bool = False
+
+
+class SendRequest(BaseModel):
+    confirm_duplicate_po: bool = False
+
+
+def _order_call(fn):
+    """Run fn(conn, sheet) and turn known problems into clear HTTP errors."""
+    try:
+        sheet = get_order_sheet()
+        with connect() as conn:
+            result = fn(conn, sheet)
+        if isinstance(result, dict) and result.get("status") == "sent" and type(sheet) is OrderSheet:
+            _refresh_order_log()   # the new order shows in Picklist / Delivery within seconds, not 15 minutes
+        return result
+    except OrderError as exc:
+        raise HTTPException(status_code=exc.status_code, detail={"message": str(exc), "problems": exc.problems,
+                                                                 "code": exc.code} if exc.problems or exc.code else str(exc))
+    except OrderSheetError as exc:  # includes "not connected"
+        raise HTTPException(status_code=503, detail=str(exc))
+    except DatabaseNotConfigured as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+
+
+@app.get("/orders/clients")
+def orders_clients(refresh: bool = False) -> dict:
+    """Client names: column A (from A2) of the client tab of the PICKLIST spreadsheet (cached 10 minutes)."""
+    try:
+        return client_names(get_order_sheet(), refresh=refresh)
+    except OrderSheetError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+
+
+class NewClientIn(BaseModel):
+    name: str = Field(max_length=200)
+
+
+@app.post("/orders/clients")
+def orders_add_client(req: NewClientIn) -> dict:
+    """A new client typed in Punch Order, added on the user's click: APPENDED under the client list in the sheet
+    (nothing written when it is already there). The activity log keeps who did it."""
+    try:
+        return orders.add_client(get_order_sheet(), req.name)
+    except OrderError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc))
+    except OrderSheetError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+
+
+@app.post("/orders")
+def orders_punch(req: PunchRequest) -> dict:
+    """Punch an order: checked, saved here, then added to Order_Log. The answer's status is
+    'sent' (with order_number) or 'failed' (with error; Retry is safe)."""
+    def run(conn, sheet):
+        clients = client_names(sheet)["clients"]
+        return orders.create_and_send(conn, sheet, req.model_dump(), clients)
+    return _order_call(run)
+
+
+@app.post("/orders/{order_id}/send")
+def orders_send(order_id: int, req: SendRequest | None = None) -> dict:
+    """Retry a failed order (safe: rows are never added twice), or punch anyway after a duplicate PO warning."""
+    confirm = bool(req and req.confirm_duplicate_po)
+    return _order_call(lambda conn, sheet: orders.send(conn, sheet, order_id, confirm))
+
+
+@app.post("/orders/{order_id}/removed")
+def orders_removed(order_id: int, reenter: bool = True) -> dict:
+    """The order was deleted from Order_Log by hand: read Order_Log again, and if it is really gone mark it here
+    (platform only) so it can be punched again, corrected. Read-only for the sheet."""
+    def read_log(conn):
+        from app import dashboard
+        from app.stock_sync import _run_lock
+        with _run_lock:
+            dashboard.sync_order_log(conn)
+    try:
+        with connect() as conn:
+            return orders.mark_removed(conn, order_id, read_log, reenter)
+    except OrderError as exc:
+        raise HTTPException(status_code=exc.status_code, detail={"message": str(exc), "code": exc.code} if exc.code else str(exc))
+    except DatabaseNotConfigured as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+    except Exception as exc:  # Google not reachable, an incomplete read (guard), ...: nothing was marked
+        raise HTTPException(status_code=503, detail=f"Could not read Order_Log to check, nothing was changed: {exc}. Try again in a minute.")
+
+
+@app.post("/orders/{order_id}/cancel")
+def orders_cancel(order_id: int) -> dict:
+    """Cancel an order stopped as a duplicate PO (it was never written to the sheet)."""
+    try:
+        with connect() as conn:
+            return orders.cancel(conn, order_id)
+    except OrderError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc))
+    except DatabaseNotConfigured as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+
+
+@app.get("/orders")
+def orders_recent(limit: int = 20) -> dict:
+    try:
+        with connect() as conn:
+            return {"orders": orders.recent(conn, max(1, min(limit, 100)))}
+    except DatabaseNotConfigured as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+
+
+@app.get("/orders/{order_id}")
+def orders_get(order_id: int) -> dict:
+    try:
+        with connect() as conn:
+            return orders.get_order(conn, order_id)
+    except OrderError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc))
+    except DatabaseNotConfigured as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+
+
+# ---------- Import Stock Entry (adds rows to IMPORT IN + location tab, via the Import form's script) ----------
+class ImportLine(BaseModel):
+    product_id: int
+    received_date: date
+    quantity: Decimal
+    unit_price: Decimal
+    currency: str
+    weight: Decimal | None = None        # required when record_weight is ticked
+
+
+class ImportRequest(BaseModel):
+    request_id: UUID                     # made once per form by the page; the same id = the same entry
+    party: str
+    invoice_no: str
+    invoice_date: date
+    eway_bill: str
+    lines: list[ImportLine]
+    source: str | None = None
+    record_weight: bool = False          # ticked: every row's weight goes to IMPORT IN column S
+    confirm_duplicate: bool = False
+
+
+class ImportSendRequest(BaseModel):
+    confirm_duplicate: bool = False
+
+
+def _import_call(fn):
+    try:
+        sheet = get_import_sheet()
+        with connect() as conn:
+            return fn(conn, sheet)
+    except ImportError_ as exc:
+        raise HTTPException(status_code=exc.status_code, detail={"message": str(exc), "problems": exc.problems,
+                                                                 "code": exc.code} if exc.problems or exc.code else str(exc))
+    except ImportSheetError as exc:  # includes "not connected"
+        raise HTTPException(status_code=503, detail=str(exc))
+    except DatabaseNotConfigured as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+
+
+@app.get("/imports/options")
+def imports_options(refresh: bool = False) -> dict:
+    """Party list from the Import form's dropdown (cached 10 minutes), the fixed currency list, and for each
+    party whether "Record weight" starts ticked."""
+    try:
+        data = imports.options(get_import_sheet(), refresh=refresh)
+    except ImportSheetError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+    try:
+        with connect() as conn:
+            data["record_weight"] = imports.weight_defaults(conn, data["parties"])
+            data["record_weight_rules"] = imports.weight_rules(conn)
+    except Exception:  # database not reachable: the lists still work, only the automatic weight ticks are missing
+        log.exception("weight settings not loaded")
+        data["record_weight"], data["record_weight_rules"] = {}, []
+    return data
+
+
+@app.get("/imports/weights")
+def imports_weights(ids: str = "") -> dict:
+    """Latest known weight per product (kg per piece), for pre-filling the Weight boxes. ids = "12,34,56"."""
+    product_ids = [int(x) for x in ids.split(",") if x.strip().isdigit()]
+    try:
+        with connect() as conn:
+            return {"weights": {str(k): v for k, v in imports.last_weights(conn, product_ids).items()}}
+    except DatabaseNotConfigured as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+
+
+@app.post("/imports")
+def imports_save(req: ImportRequest) -> dict:
+    """Save a supplier invoice: checked, saved here, then added to IMPORT IN and the location tab made."""
+    def run(conn, sheet):
+        return imports.create_and_send(conn, sheet, req.model_dump(), imports.options(sheet))
+    return _import_call(run)
+
+
+@app.post("/imports/{entry_id}/send")
+def imports_send(entry_id: int, req: ImportSendRequest | None = None) -> dict:
+    """Retry (safe: never added twice), save anyway after a duplicate warning, or retry only the location tab."""
+    confirm = bool(req and req.confirm_duplicate)
+    return _import_call(lambda conn, sheet: imports.send(conn, sheet, entry_id, confirm))
+
+
+@app.post("/imports/{entry_id}/cancel")
+def imports_cancel(entry_id: int) -> dict:
+    try:
+        with connect() as conn:
+            return imports.cancel(conn, entry_id)
+    except ImportError_ as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc))
+    except DatabaseNotConfigured as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+
+
+@app.get("/imports")
+def imports_recent(limit: int = 20) -> dict:
+    try:
+        with connect() as conn:
+            return {"entries": imports.recent(conn, max(1, min(limit, 100)))}
+    except DatabaseNotConfigured as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+
+
+@app.get("/imports/{entry_id}")
+def imports_get(entry_id: int) -> dict:
+    try:
+        with connect() as conn:
+            return imports.get_entry(conn, entry_id)
+    except ImportError_ as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc))
+    except DatabaseNotConfigured as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+
+
+class MatchRequest(BaseModel):
+    part_number: str | None = Field(None, examples=["AB-1236"])
+    description: str | None = Field(None, examples=["hex bolt m8"])
+    client_id: int | None = None
+
+
+@app.post("/match")
+def match(req: MatchRequest) -> dict:
+    """Find the product for a typed part number. Read-only: returns suggestions, changes nothing."""
+    if not (req.part_number or "").strip() and not (req.description or "").strip():
+        raise HTTPException(status_code=422, detail="Give a part number or a description to match.")
+    try:
+        with connect() as conn:
+            return match_part(conn, req.part_number, req.description, req.client_id).to_dict()
+    except DatabaseNotConfigured as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))

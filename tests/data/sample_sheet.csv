@@ -1,0 +1,8 @@
+Part Number,Description,SKU,Unit,Brand
+AB-1001,Hex bolt M8x40,SKU-001,PCS,Acme
+ab 1002,Hex nut M8,SKU-002,PCS,Acme
+,Washer without part number,SKU-003,PCS,Acme
+AB1001,Duplicate of first row,SKU-004,PCS,Acme
+,,,,
+00123,Gasket 2in,SKU-005,M,
+CD.2001/A,Cable 3 core,SKU-006,M,Volt
