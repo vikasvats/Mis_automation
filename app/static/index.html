@@ -617,9 +617,10 @@
       </select>
       <input id="lp_find" type="text" autocomplete="off" placeholder="Find SKU, part, order, client, supplier"
              style="margin:0;max-width:340px;padding:8px 10px;font-size:15px">
-      <button id="lp_reload">Reload</button>
+      <button id="lp_reload" title="Reads In/Out (Manual)1 and IMPORT IN from the sheet now (read-only), then shows the lists again">Reload</button>
       <button id="lp_new" title="A purchase for stock, not from the to-buy list">+ New purchase</button>
       <span class="hint" id="lp_count"></span>
+      <span class="hint" id="lp_reload_note" aria-live="polite"></span>
     </div>
     <div class="bar" id="lp_bulk" hidden>
       <button id="lp_enter" class="primary" title="Fill party and invoice here and save to In/Out (Manual)1">🧾 Enter purchase</button>
@@ -691,7 +692,8 @@
             <option value="30">Last 30 days</option><option value="90" selected>Last 90 days</option>
             <option value="365">Last 1 year</option><option value="0">All</option>
           </select>
-          <button id="lph_reload">Reload</button>
+          <button id="lph_reload" title="Reads In/Out (Manual)1 and IMPORT IN from the sheet now (read-only), then shows the lists again">Reload</button>
+          <span class="hint" id="lph_reload_note" aria-live="polite"></span>
         </div>
         <div class="legend"><span>Every purchase in In/Out (Manual)1: saved here <b>and</b> entered with the Local Purchase form.
           Returns, old stock and transfers are not shown. Click a purchase to see its items.</span></div>
@@ -4664,7 +4666,30 @@ $("lph_rows").addEventListener("click", (e) => {
 });
 $("lph_q").addEventListener("input", () => { clearTimeout(lphTimer); lphTimer = setTimeout(loadLph, 300); });
 $("lph_days").addEventListener("input", loadLph);
-$("lph_reload").addEventListener("click", loadLph);
+// Both "Reload" buttons of Local Purchase: read In/Out (Manual)1 + IMPORT IN from the sheet NOW (read-only), so a
+// purchase typed straight into the sheet shows at once (before, Reload only re-read the platform's copy, which is
+// read from the sheet every 10 minutes, and showed nothing while it worked). Then both lists are shown again.
+let lpReloading = false;
+async function lpReloadNow() {
+  if (lpReloading) return;
+  lpReloading = true;
+  const btns = [$("lp_reload"), $("lph_reload")], notes = [$("lp_reload_note"), $("lph_reload_note")];
+  btns.forEach((b) => { b.disabled = true; b.textContent = "Reading In/Out…"; });
+  notes.forEach((n) => { n.textContent = ""; n.style.color = ""; });
+  let msg = "", bad = false;
+  try {
+    const d = await api("/purchase/reload", { method: "POST" });
+    const at = d.last_ok_at ? new Date(d.last_ok_at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit", second: "2-digit" }) : "";
+    msg = `✓ In/Out read from the sheet${at ? " at " + at : ""}${d.skipped ? " (just now)" : ""}`;
+  } catch (e) { msg = `Could not read In/Out now (${e.message}): showing the last copy.`; bad = true; }
+  try { await Promise.all([loadLp(), loadLph()]); }
+  finally {
+    btns.forEach((b) => { b.disabled = false; b.textContent = "Reload"; });
+    notes.forEach((n) => { n.textContent = msg; n.style.color = bad ? "var(--bad)" : "var(--ok)"; });
+    lpReloading = false;
+  }
+}
+$("lph_reload").addEventListener("click", lpReloadNow);
 async function loadLp() {
   try {
     lpItems = (await api(`/purchase/requests?status=${$("lp_status").value}`)).items;
@@ -4792,7 +4817,7 @@ $("lp_remove").addEventListener("click", () => lpSetStatus([...lpTicked], "cance
 $("lp_reopen").addEventListener("click", () => lpSetStatus([...lpTicked], "open"));
 $("lp_status").addEventListener("input", () => { lpTicked.clear(); loadLp(); });
 $("lp_find").addEventListener("input", renderLp);
-$("lp_reload").addEventListener("click", loadLp);
+$("lp_reload").addEventListener("click", lpReloadNow);
 
 // ---- Enter purchase: saved to In/Out (Manual)1 by the Local Purchase Entry Form's own script ----
 let lpf = null;   // {requestId, rows: [{sku, part, repl, desc, make, loc, orders, qty, price, lastRate, request_ids, fixed}]}

@@ -229,6 +229,30 @@ def run_due(force: bool = False) -> dict[str, Any]:
     return done
 
 
+def sync_moves_now(min_age_seconds: float = 20) -> dict[str, Any]:
+    """Local Purchase "Reload": read In/Out (Manual)1 + IMPORT IN from the sheet now (read-only), so a purchase typed
+    straight into the sheet shows without waiting for the 10-minute timer. Read at most once per min_age_seconds
+    (many people pressing Reload together = one read). {"rows"} or {"skipped": True}; "last_ok_at" in both."""
+    from app import dashboard
+    from app.db import connect
+
+    with _run_lock, connect() as conn:
+        r = conn.execute("SELECT last_ok_at FROM sync_status WHERE name = 'moves'").fetchone()
+        last = r["last_ok_at"] if r else None
+        if last is not None and (datetime.now().astimezone() - last).total_seconds() < min_age_seconds:
+            return {"skipped": True, "last_ok_at": last.isoformat()}
+        done = dashboard.sync_moves(conn)
+        try:  # Local Purchase: items whose full quantity came In are marked bought (platform only)
+            from app.local_purchase import mark_received
+            done["received"] = mark_received(conn)
+        except Exception as exc:
+            conn.rollback()
+            log.warning("local purchase check failed: %s", exc)
+        r = conn.execute("SELECT last_ok_at FROM sync_status WHERE name = 'moves'").fetchone()
+        done["last_ok_at"] = r["last_ok_at"].isoformat() if r and r["last_ok_at"] else None
+        return done
+
+
 def _loop() -> None:
     time.sleep(20)  # let the server start first
     while True:

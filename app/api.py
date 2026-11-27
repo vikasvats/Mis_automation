@@ -594,6 +594,16 @@ def purchase_history(q: str = "", days: int = 90) -> dict:
         return {"purchases": purchases(conn, q.strip()[:100], min(days, 36500) if days > 0 else None)}   # 100 years = all
 
 
+@app.post("/purchase/reload")
+def purchase_reload() -> dict:
+    """Local Purchase "Reload": read In/Out (Manual)1 + IMPORT IN from the sheet now (read-only; at most every 20 s)."""
+    from app.stock_sync import sync_moves_now
+    try:
+        return sync_moves_now()
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Could not read In/Out from the sheet: {exc}")
+
+
 @app.get("/purchase/entries")
 def purchase_entries() -> dict:
     from app.local_purchase import recent_entries

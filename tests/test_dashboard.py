@@ -964,3 +964,31 @@ def test_learned_k_list_with_the_old_script(data, monkeypatch):
                                "confirm_recent": True}, today)
     assert r2["status"] == "ok" and sheet.calls[-1][1]["client"] == "NEW PARTY"
     ps.clear_options_cache()
+
+
+def test_purchase_reload_reads_in_out_now(data, monkeypatch):
+    """Local Purchase "Reload": In/Out + IMPORT IN are read from the sheet at once (before, Reload only re-read the
+    platform's 10-minute copy); a second press within 20 seconds does not read the sheet again."""
+    import contextlib
+
+    import app.db
+    from fastapi.testclient import TestClient
+
+    from app import api
+    calls = []
+    real = d.sync_moves
+    monkeypatch.setattr(app.db, "connect", lambda: contextlib.nullcontext(data))
+    monkeypatch.setattr(d, "sync_moves", lambda conn: calls.append(1) or real(conn, manual=MANUAL, imported=IMPORT))
+    data.execute("UPDATE sync_status SET last_ok_at = now() - interval '5 minutes' WHERE name = 'moves'")
+    data.commit()
+    c = TestClient(api.app)
+    r = c.post("/purchase/reload")
+    assert r.status_code == 200 and calls == [1] and r.json()["rows"] > 0 and r.json()["last_ok_at"]
+    r2 = c.post("/purchase/reload").json()
+    assert calls == [1] and r2["skipped"] is True and r2["last_ok_at"]
+    # the sheet can't be read: a clear error, nothing else changes
+    data.execute("UPDATE sync_status SET last_ok_at = now() - interval '5 minutes' WHERE name = 'moves'")
+    data.commit()
+    monkeypatch.setattr(d, "sync_moves", lambda conn: (_ for _ in ()).throw(RuntimeError("Google did not answer")))
+    r3 = c.post("/purchase/reload")
+    assert r3.status_code == 502 and "Google did not answer" in r3.json()["detail"]
