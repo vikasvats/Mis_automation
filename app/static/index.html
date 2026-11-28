@@ -1319,6 +1319,19 @@ const cleanNum = (v) => String(v ?? "").trim()
   .replace(/\s*(nos?|pcs?|pieces?|sets?|kgs?|units?|ea)\.?$/i, "")
   .replace(/[,\s]/g, "");
 // The same as a number: null when empty, NaN when it is not a number.
+// A foreign-currency price (Import Stock Entry) written with a comma: "1,250.50" = 1250.50 and "1.250,50" = 1250.50
+// (both clear), but "179,502" is NOT clear: thousands (179502) or a European decimal comma (179.502)? Then it is
+// kept as typed (ask = true) and the form asks for it to be written with a point or without the comma.
+// (2026-11-27: invoice 2026-INV-0005224 was saved as 179502 USD instead of 179.502 EUR this way.)
+function foreignPrice(text) {
+  const s = String(text ?? "").trim().replace(/\s/g, "");
+  if (!s.includes(",")) return { value: s, ask: false };
+  if (/^\d{1,3}(,\d{2,3})*(,\d{3})\.\d+$/.test(s)) return { value: s.replace(/,/g, ""), ask: false };     // 1,250.50 / 1,79,502.00
+  if (/^\d{1,3}(,\d{2,3})+,\d{3}$/.test(s)) return { value: s.replace(/,/g, ""), ask: false };   // 1,79,502 / 1,234,567: thousands
+  if (/^\d{1,3}(\.\d{3})+,\d+$/.test(s)) return { value: s.replace(/\./g, "").replace(",", "."), ask: false };  // 1.250,50
+  return { value: s, ask: true };
+}
+const priceAsk = (text) => foreignPrice(text).ask;
 const looseNum = (v) => { const s = cleanNum(v); return s === "" ? null : NUM_OK.test(s) ? Number(s) : NaN; };
 const NUM_OK = /^\d+(\.\d+)?$/;
 
@@ -1328,7 +1341,7 @@ function parseLines(text) {
   while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
   return lines.map((l) => {
     const [query, qty, rate] = l.split("\t");
-    return { query: (query || "").trim(), qty: cleanNum(qty), rate: cleanNum(rate) };
+    return { query: (query || "").trim(), qty: cleanNum(qty), rate: cleanNum(rate), rateText: (rate || "").trim() };
   });
 }
 
@@ -1350,7 +1363,8 @@ async function runBulk() {
   try {
     const body = { lines: lines.map((l) => ({ query: l.query, qty: l.qty || null })) };
     const data = await api("/products/search/bulk", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-    bulk = data.lines.map((l, i) => ({ ...l, qty: lines[i]?.qty || "", rate: lines[i]?.rate || "", manual: false, pick: autoPick(l) }));
+    bulk = data.lines.map((l, i) => ({ ...l, qty: lines[i]?.qty || "", rate: lines[i]?.rate || "", rateText: lines[i]?.rateText || "",
+                                       manual: false, pick: autoPick(l) }));
     renderBulk();
   } catch (e) {
     $("bulkmsg").hidden = false; $("bulkmsg").textContent = "Search failed: " + e.message;
@@ -1510,7 +1524,7 @@ $("bulkrows").addEventListener("input", (e) => {
   const i = d.bulkQty != null ? +d.bulkQty : d.bulkRate != null ? +d.bulkRate : null;
   if (i == null) return;
   const l = bulk[i];
-  if (d.bulkQty != null) l.qty = cleanNum(e.target.value); else l.rate = cleanNum(e.target.value);
+  if (d.bulkQty != null) l.qty = cleanNum(e.target.value); else { l.rate = cleanNum(e.target.value); l.rateText = e.target.value.trim(); }
   const a = bulkAmount(l);
   $("bulkrows").querySelector(`[data-bulk-amount="${i}"]`).textContent = a == null ? "" : num(a);
   const sc = $("bulkrows").querySelector(`[data-bulk-stock="${i}"]`);
@@ -2646,7 +2660,7 @@ function fromBulk() {
     from: "Multiple search", msg: $("bulkmsg"), btn: $("bulksend"), totals: null, doc: null,
     rows: bulk.filter((l) => l.status !== "empty").map((l, i) => ({ label: `Row ${i + 1}${l.query ? " (" + l.query + ")" : ""}`,
       product: l.pick != null ? l.results[l.pick] : null,
-      qty: NUM_OK.test(l.qty) ? Number(l.qty) : null, rate: NUM_OK.test(l.rate) ? Number(l.rate) : null })),
+      qty: NUM_OK.test(l.qty) ? Number(l.qty) : null, rate: NUM_OK.test(l.rate) ? Number(l.rate) : null, rateText: l.rateText || "" })),
   };
 }
 // Every row must have a product with a SKU, a qty and a rate. Problems are shown on the sending screen.
@@ -2891,7 +2905,7 @@ function renderImLines() {
       <td><input class="po-in num" data-f="qty" inputmode="decimal" value="${esc(ln.qty)}"></td>
       ${im.recordWeight ? `<td><input class="po-in num${ln.weightAuto ? " hist" : ""}" data-f="weight" inputmode="decimal" value="${esc(ln.weight || "")}"
         title="Weight per piece in kg (IMPORT IN column S)${ln.weightAuto ? ". Filled from the last record: check it" : ""}"><div class="whint">${esc(weightHintText(ln))}</div></td>` : ""}
-      <td><input class="po-in num" data-f="price" inputmode="decimal" value="${esc(ln.price)}"></td>
+      <td><input class="po-in num${priceAsk(ln.price) ? " check" : ""}" data-f="price" inputmode="decimal" value="${esc(ln.price)}"></td>
       <td><select class="po-in" data-f="currency" style="width:auto">${curs.map((c) => `<option ${c === ln.currency ? "selected" : ""}>${esc(c)}</option>`).join("")}</select></td>
       <td class="num" data-amount>${amt == null ? "" : fmt2(amt)}</td>
       <td><button class="x" data-f="remove" title="Remove row ${i + 1}">✕</button></td></tr>`;
@@ -2932,7 +2946,11 @@ $("im_rows").addEventListener("input", (e) => {
   if (f === "find") { poSearch(e.target, (p) => imPick(i, p)); return; }
   if (f === "date") { ln.date = e.target.value; e.target.nextElementSibling.textContent = dateWords(ln.date); }
   if (f === "qty") ln.qty = v.replace(/,/g, "");
-  if (f === "price") ln.price = v.replace(/,/g, "");
+  if (f === "price") {   // a comma is not simply dropped: "179,502" could be 179.502 (see foreignPrice)
+    const p = foreignPrice(v);
+    ln.price = p.ask ? v : p.value;
+    e.target.classList.toggle("check", p.ask);
+  }
   if (f === "weight") { ln.weight = v.replace(/,/g, ""); ln.weightAuto = false; e.target.classList.remove("hist"); return; }
   const a = imAmount(ln);
   tr.querySelector("[data-amount]").textContent = a == null ? "" : fmt2(a);
@@ -2987,7 +3005,9 @@ function imProblems() {
     else if (ln.date > todayISO()) p.push(n + "Date can't be in the future.");
     else if (v("im_invdate") && ln.date < v("im_invdate")) p.push(n + "Date is before the Invoice Date.");
     if (!QTY.test(ln.qty) || Number(ln.qty) <= 0) p.push(n + "Quantity must be a number above 0 (max 3 decimals).");
-    if (!IM_PRICE.test(ln.price)) p.push(n + "Unit Price must be a number (max 4 decimals).");
+    if (priceAsk(ln.price)) p.push(n + `Unit Price "${ln.price}" has a comma: is it a decimal point? Write ${ln.price.replace(",", ".")} ` +
+      `for decimals (European invoices), or ${ln.price.replace(/,/g, "")} if the comma separates thousands.`);
+    else if (!IM_PRICE.test(ln.price)) p.push(n + "Unit Price must be a number (max 4 decimals).");
     // Weight is optional: blank (or 0) = not known, saved with column S empty. Only a typo is refused.
     if (im.recordWeight && String(ln.weight || "").trim() !== "" && !WEIGHT.test(String(ln.weight).trim()))
       p.push(n + "Weight must be a number (kg, max 3 decimals). Leave it empty if the weight is not known.");
@@ -3232,7 +3252,16 @@ async function sendToImport(src) {
       : cur ? `Currency ${cur} on the document is not in the form's list: choose the currency on every row.` : "Currency: not found on the document. Check it on every row.");
     cur = fallback;
   }
-  im.lines = src.rows.map((r) => ({ product: r.product, date: $("im_recdate").value, qty: String(r.qty), price: String(r.rate), currency: cur }));
+  // a rate written like "179,502" stays as written: the form asks whether the comma is a decimal point (see foreignPrice)
+  const priceOf = (r) => {
+    if (!String(r.rateText || "").includes(",")) return String(r.rate);
+    const f = foreignPrice(r.rateText);
+    return f.ask ? String(r.rateText).trim() : f.value;   // "1.250,50" -> 1250.50 (cleaning alone made it 1.25050)
+  };
+  const asked = src.rows.filter((r) => priceAsk(r.rateText)).length;
+  im.lines = src.rows.map((r) => ({ product: r.product, date: $("im_recdate").value, qty: String(r.qty), price: priceOf(r), currency: cur }));
+  if (asked) notes.push(`Unit Price: ${asked} rate${asked > 1 ? "s were" : " was"} written with a comma (yellow). Write each one with a point ` +
+    `for decimals (179.502) or without the comma (179502).`);
   im.source = src.from === "Multiple search" ? "Multiple search" : src.from;
   renderImLines();
   applyPartyWeight();  // the party's "Record weight"; known weights are filled in (yellow = from the last record)
