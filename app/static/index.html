@@ -4462,6 +4462,7 @@ $("sh_reload").addEventListener("click", () => { shMsg(""); loadShort(); });
   $("who_role").textContent = `${me.username} · ${{ admin: "Admin", accounts: "Accounts" }[me.role] || "Staff"}`;
   $("whoami").hidden = false;
   $("nav_users").hidden = me.role !== "admin";
+  $("bom_upl").hidden = me.role !== "admin";   // the BOM page may have opened before the role was known
   $("nav_accounts").hidden = !["admin", "accounts"].includes(me.role);
   if (me.role === "accounts") {   // the accountant's login: the Accounts page only
     for (const p of ["dash", "board", "work", "edits", "bom"]) document.querySelector(`.snav [data-page="${p}"]`).hidden = true;
@@ -5308,6 +5309,7 @@ function restoreDraft() {
   if (s?.page === "dash" || s?.tab === "dash") showPage("dash");
   if (s?.page === "board") showPage("board");
   if (s?.page === "edits") showPage("edits");
+  if (s?.page === "bom") showPage("bom");
   if (s?.page === "users" || s?.page === "accounts") setTimeout(() => showPage(s.page), 800);   // after /auth/me says the role
 }
 // ---------- edits from the platform: Edit order (Order_Log), invoice no. of a NEED INVOICE purchase, Edit history ----------
