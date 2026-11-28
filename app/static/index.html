@@ -886,10 +886,11 @@
     <div id="bom_parents_box">
       <div class="card"><table>
         <thead><tr><th>Parent SKU</th><th>Part No.</th><th>Description</th><th>Make</th><th class="num">Child items</th>
-          <th class="num">Stock</th><th class="num" title="How many could be made from the child items' stock now">Can make</th><th>Check</th></tr></thead>
+          <th class="num" title="Ready-made BOM products: the IMS closing stock of the parent SKU itself">Ready (IMS)</th>
+          <th class="num" title="How many more could be made from the child items in stock now">Can make from child items</th><th>Check</th></tr></thead>
         <tbody id="bom_rows"><tr><td colspan="8" class="hint">Loading…</td></tr></tbody>
       </table></div>
-      <p class="hint">Click a BOM product to see its child items. <b>Can make</b> = how many the stock of the child items is enough for now.
+      <p class="hint">Click a BOM product to see its child items. <b>Ready (IMS)</b> = finished BOM products in stock (the parent SKU's own IMS stock: 0 until a kit is made). <b>Can make from child items</b> = how many could be made from the child items in stock now.
         In In/Out (Manual)1 a kit is made by taking the child items Out with <b>BOM</b> in the reference column; the parent then goes Out to the client.
         The list comes from the <b>Raw</b> tab of the AEE BOM / Full Kitting sheet; fix a BOM there, then upload the sheet again.</p>
     </div>
