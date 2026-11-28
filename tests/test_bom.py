@@ -113,3 +113,30 @@ def test_bom_api(items, monkeypatch):
     assert c.get("/bom/products", params={"only": "parents"}).json()["products"][0]["sku"] == "AE11322"
     bad = c.post("/bom/import", files={"file": ("x.xlsx", b"nope", "application/octet-stream")})
     assert bad.status_code == 422 and "not an Excel" in bad.json()["detail"]
+
+
+def test_bom_written_twice_is_not_merged(items):
+    """The same parent in two separate groups of Raw rows (often with other child items): which one is right is not
+    known, so both are kept apart, marked to fix, and "Can make" is not worked out."""
+    rows = [["D85ESS.TT KIT.ITR", "AE11322", "07155-00820", "AE2511", "Nos", 2, None, 0],
+            ["Other", "AE703", "150-30-13442", "AE3590", "Nos", 1, None, 0],
+            ["D85ESS.TT KIT.ITR", "AE11322", "150-30-13442", "AE3590", "Nos", 1, None, 0]]
+    r = bom.import_xlsx(items, xlsx(rows), "admin", "b.xlsx")
+    assert r["parents"] == 2 and r["problems"] == 2
+    kit = next(p for p in bom.parents(items) if p["sku"] == "AE11322")
+    assert kit["blocks"] == 2 and [c["block"] for c in kit["children"]] == [1, 2]
+    assert kit["can_make"] is None and kit["problems"] == 2
+    assert "written 2 times in the Raw tab (rows 2, 4)" in kit["children"][0]["problem"]
+    other = next(p for p in bom.parents(items) if p["sku"] == "AE703")
+    assert other["blocks"] == 1 and other["can_make"] == 2 and other["problems"] == 0
+
+
+def test_can_make_adds_up_a_child_listed_twice_and_uses_exact_decimals(items):
+    stock_sync.sync_stock(items, rows=[["SKU CODE", "Closing Stock"], ["AE2511", "0.3"], ["AE3590", "9"]])
+    rows = [["D85ESS.TT KIT.ITR", "AE11322", "07155-00820", "AE2511", "Kg", 0.1, None, 0],
+            ["D85ESS.TT KIT.ITR", "AE11322", "150-30-13442", "AE3590", "Nos", 2, None, 0],
+            ["D85ESS.TT KIT.ITR", "AE11322", "150-30-13442", "AE3590", "Nos", 2, None, 0]]   # same child twice: 4 per kit
+    bom.import_xlsx(items, xlsx(rows), "admin", "b.xlsx")
+    kit = bom.parents(items)[0]
+    assert [c["enough_for"] for c in kit["children"]] == [3, 4, 4]   # 0.3 / 0.1 = 3 (not 2.999 -> 2)
+    assert kit["can_make"] == 2                                     # AE3590: 9 in stock, 2 + 2 per kit

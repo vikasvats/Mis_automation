@@ -3341,6 +3341,8 @@ function openBom() {
   $("bom_upl").hidden = me.auth !== false && me.role !== "admin";   // uploading replaces the list: admins only
   loadBom();
   if (bomView === "all") loadBomAll();
+  else if (!$("bom_na").textContent)   // the count on the "All products" tab before it is opened
+    api("/bom/products?limit=1").then((d) => { if (!$("bom_na").textContent) $("bom_na").textContent = d.total; }).catch(() => {});
 }
 async function loadBom() {
   const my = ++bomSeq;
@@ -3361,6 +3363,14 @@ function bomMatch(p, q) {
 }
 function bomChildRows(p) {
   return p.children.map((c, i) => {
+    // a BOM written twice in the Raw tab: each group of rows under its own heading (not merged into one list)
+    const head = p.blocks > 1 && (i === 0 || c.block !== p.children[i - 1].block)
+      ? `<tr><td colspan="11" class="hint" style="background:var(--warn-bg);color:var(--warn)"><b>Written ${c.block === 1 ? "first" : "again"} in the Raw tab</b>: ` +
+        `rows ${(() => { const r = p.children.filter((x) => x.block === c.block).map((x) => x.sheet_row); return r.length > 1 ? `${r[0]}–${r[r.length - 1]}` : r[0]; })()}</td></tr>` : "";
+    return head + bomChildRow(c, i);
+  }).join("");
+}
+function bomChildRow(c, i) {
     const sku = c.sku ? `<b>${esc(c.sku)}</b>` : `<span class="chip dym" title="Several SKUs have this part no.: write the right one in the sheet">not clear</span>`;
     const cands = c.candidates.length ? `<div class="sup">one of: ${c.candidates.map((x) =>
       `<b>${esc(x.sku)}</b> ${esc(x.make || "")}${x.stock != null ? ` (stock ${num(x.stock)})` : ""}`).join(" · ")}</div>` : "";
@@ -3370,7 +3380,6 @@ function bomChildRows(p) {
       <td class="num">${c.sku ? stockCell(c.stock) : ""}</td><td class="num">${c.enough_for == null ? "" : num(c.enough_for)}</td>
       <td class="desc">${c.problem ? `<div class="warn">⚠ ${esc(c.problem)}</div>` : ""}${cands}${c.note ? `<div class="sup">${esc(c.note)}</div>` : ""}
         <div class="sup">Raw row ${c.sheet_row}</div></td></tr>`;
-  }).join("");
 }
 function renderBom() {
   const d = bomData;
@@ -3382,7 +3391,7 @@ function renderBom() {
     : "No BOM list yet. An admin uploads the AEE BOM / Full Kitting sheet (.xlsx) here.";
   $("bom_np").textContent = d.parents.length;
   const q = $("bom_q").value.trim().toUpperCase(), show = $("bom_show").value;
-  const list = d.parents.filter((p) => bomMatch(p, q) && (show !== "problems" || p.problems) && (show !== "short" || !(p.can_make > 0)));
+  const list = d.parents.filter((p) => bomMatch(p, q) && (show !== "problems" || p.problems) && (show !== "short" || p.can_make === 0));
   if (bomView === "parents") $("bom_count").textContent = `${list.length} of ${d.parents.length} BOM products`;
   $("bom_rows").innerHTML = list.map((p) => {
     const k = bomKey(p), open = bomOpen.has(k);
@@ -3391,7 +3400,7 @@ function renderBom() {
       <td>${esc(p.part_number || p.name)}${p.sku && p.part_number && p.part_number !== p.name ? `<div class="sup">sheet: ${esc(p.name)}</div>` : ""}</td>
       <td class="desc">${esc(p.description || "")}</td><td>${esc(p.make || "")}</td><td class="num">${p.children.length}</td>
       <td class="num">${p.sku ? stockCell(p.stock) : ""}</td>
-      <td class="num">${p.can_make == null ? `<span class="hint" title="A child item is not clear or has no stock figure">–</span>` : `<b>${num(p.can_make)}</b>`}</td>
+      <td class="num">${p.can_make == null ? `<span class="hint" title="Not known: a child item is not clear, has no quantity or no stock figure, or the BOM is written twice in the sheet">–</span>` : `<b>${num(p.can_make)}</b>`}</td>
       <td>${p.problems ? `<span class="chip dym">${p.problems} to fix</span>` : `<span class="chip ok">OK</span>`}</td></tr>`;
     if (open) h += `<tr class="rec-detail"><td colspan="8"><div class="rec-box"><table><thead><tr><th>#</th><th>Child SKU</th><th>Part No.</th>
       <th>Description</th><th>Make</th><th>Location</th><th class="num">Qty per 1</th><th>Unit</th><th class="num">Stock now</th>
@@ -3417,7 +3426,7 @@ async function loadBomAll(more = false) {
   } catch (e) { $("bom_all").innerHTML = `<tr><td colspan="7" class="hint">Could not load the products: ${esc(e.message)}</td></tr>`; }
 }
 function renderBomAll() {
-  $("bom_na").textContent = bomAllTotal;
+  if (!$("bom_q").value.trim() && $("bom_only").value === "all") $("bom_na").textContent = bomAllTotal;   // the tab: every product
   if (bomView === "all") $("bom_count").textContent = `${bomAllTotal} product${bomAllTotal === 1 ? "" : "s"}`;
   $("bom_all").innerHTML = bomAll.map((p) => `<tr><td><b>${esc(p.sku)}</b>${bomTag(p.sku)}</td><td>${esc(p.part_number)}</td>
     <td class="desc">${esc(p.description || "")}</td><td>${esc(p.make || "")}</td><td>${esc(p.location || "")}</td><td class="num">${stockCell(p.stock)}</td>

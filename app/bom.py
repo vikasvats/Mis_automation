@@ -122,9 +122,13 @@ def _resolve(code: str, name: str, by_sku: dict, by_norm: dict) -> tuple[str, li
     return "", [], f"{name} is not in the ITEM LIST (the sheet shows #N/A)", ""
 
 
+def _ranges(rows: list[int]) -> str:
+    return f"{rows[0]}–{rows[-1]}" if len(rows) > 1 else str(rows[0])
+
+
 def parse(conn, raw_rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     by_sku, by_norm = _products(conn)
-    lines, seen = [], {}
+    lines, seen, blocks, last_key = [], {}, {}, None
     for r in raw_rows:
         pname, cname = _text(r["parent_name"]), _text(r["child_name"])
         if not pname or not cname:
@@ -136,11 +140,25 @@ def parse(conn, raw_rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         notes = [n for n in ("parent: " + pnote if pnote else "", cnote) if n]
         key = psku or "name:" + pname.upper()
         seen[key] = seen.get(key, 0) + 1
+        if key != last_key:   # a new group of rows; the same parent again later = written twice
+            blocks[key] = blocks.get(key, 0) + 1
+        last_key = key
         lines.append({"parent_sku": psku, "parent_name": pname, "line_no": seen[key], "child_sku": csku, "child_name": cname,
                       "qty": qty, "unit": _text(r["unit"]) if not _bad(_text(r["unit"])) else "", "sheet_cost": _num(r["cost"]),
-                      "sheet_row": r["sheet_row"], "candidates": cands, "problem": "; ".join(problems), "note": "; ".join(notes)})
+                      "sheet_row": r["sheet_row"], "candidates": cands, "problems": problems, "note": "; ".join(notes),
+                      "key": key, "block": blocks[key]})
     if not lines:
         raise BomError("The Raw tab has no BOM rows (Used In FG + Item Name).")
+    # a BOM written more than once: which group is right is not known -> to fix in the sheet (both groups are kept)
+    for key in (k for k, n in blocks.items() if n > 1):
+        mine = [ln for ln in lines if ln["key"] == key]
+        groups = [_ranges([ln["sheet_row"] for ln in mine if ln["block"] == b]) for b in range(1, blocks[key] + 1)]
+        msg = f"this BOM is written {blocks[key]} times in the Raw tab (rows {', '.join(groups)}): keep only one in the sheet"
+        for ln in mine:
+            ln["problems"].append(msg)
+    for ln in lines:
+        ln["problem"] = "; ".join(ln.pop("problems"))
+        ln.pop("key")
     return lines
 
 
@@ -154,11 +172,11 @@ def save(conn, lines: list[dict[str, Any]], username: str, file_name: str) -> di
         conn.execute("DELETE FROM bom_lines")
         with conn.cursor() as cur:
             cur.executemany("""INSERT INTO bom_lines (import_id, parent_sku, parent_name, line_no, child_sku, child_name, qty, unit,
-                                   sheet_cost, sheet_row, candidates, problem, note)
-                               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+                                   sheet_cost, sheet_row, candidates, problem, note, block)
+                               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
                             [(imp["id"], ln["parent_sku"], ln["parent_name"], ln["line_no"], ln["child_sku"], ln["child_name"], ln["qty"],
-                              ln["unit"], ln["sheet_cost"], ln["sheet_row"], Jsonb(ln["candidates"]), ln["problem"], ln["note"])
-                             for ln in lines])
+                              ln["unit"], ln["sheet_cost"], ln["sheet_row"], Jsonb(ln["candidates"]), ln["problem"], ln["note"],
+                              ln["block"]) for ln in lines])
     return {"import_id": imp["id"], "parents": len(parents), "lines": len(lines), "problems": problems,
             "problem_lines": [{"sheet_row": ln["sheet_row"], "parent": ln["parent_name"], "child": ln["child_name"],
                                "problem": ln["problem"], "candidates": ln["candidates"]} for ln in lines if ln["problem"]][:200]}
@@ -218,15 +236,25 @@ def parents(conn) -> list[dict[str, Any]]:
             "sku": ln["child_sku"], "name": ln["child_name"], "qty": _num_out(ln["qty"]), "unit": ln["unit"] or cp.get("unit") or "",
             "part_number": cp.get("part_number"), "description": cp.get("description"), "make": cp.get("make"),
             "location": cp.get("location"), "stock": _num_out(st), "sheet_row": ln["sheet_row"], "problem": ln["problem"],
-            "note": ln["note"],
-            "enough_for": (math.floor(st / ln["qty"]) if st is not None and ln["qty"] and ln["qty"] > 0 else None),
+            "note": ln["note"], "block": ln["block"],
+            "enough_for": (max(0, math.floor(Decimal(st) / ln["qty"])) if st is not None and ln["qty"] and ln["qty"] > 0 else None),
             "candidates": [{"sku": c, "part_number": prods.get(c, {}).get("part_number"), "make": prods.get(c, {}).get("make"),
                             "stock": _num_out(stock.get(c))} for c in ln["candidates"]]})
         if ln["problem"]:
             p["problems"] += 1
     for p in out.values():
-        can = [c["enough_for"] for c in p["children"]]
-        p["can_make"] = None if not can or any(x is None for x in can) else max(0, min(can))
+        p["blocks"] = max(c["block"] for c in p["children"])
+        # the same child twice in one BOM: its quantities together; a BOM written twice in the sheet: not known
+        need: dict[str, Decimal] = {}
+        have: dict[str, Decimal] = {}
+        unknown = p["blocks"] > 1
+        for c in p["children"]:
+            if not c["sku"] or c["qty"] is None or c["qty"] <= 0 or c["stock"] is None:
+                unknown = True
+            else:   # exact decimals: 0.3 / 0.1 must be 3, not 2
+                need[c["sku"]] = need.get(c["sku"], Decimal(0)) + Decimal(str(c["qty"]))
+                have[c["sku"]] = Decimal(str(c["stock"]))
+        p["can_make"] = None if unknown or not need else max(0, min(math.floor(have[s] / q) for s, q in need.items()))
     return list(out.values())
 
 
