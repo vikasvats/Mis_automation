@@ -31,7 +31,8 @@ PUBLIC = {"/login", "/auth/login", "/health"}
 HALF_LOGIN = {"/auth/totp", "/auth/setup", "/auth/logout", "/auth/me"}
 # Actions only an admin may do (method, path pattern). Everything under /admin/ is admin-only too.
 ADMIN_ONLY = [("POST", re.compile(r"^/orders/\d+/removed$")), ("POST", re.compile(r"^/dashboard/decision$")),
-              ("POST", re.compile(r"^/import(/csv)?$")), ("POST", re.compile(r"^/parts/approve$"))]
+              ("POST", re.compile(r"^/import(/csv)?$")), ("POST", re.compile(r"^/parts/approve$")),
+              ("POST", re.compile(r"^/bom/import$"))]
 # Another program (e.g. Supplier Hub) may call these with the X-Service-Token header (SERVICE_TOKEN in .env).
 SERVICE_PATHS = {"/invoices/extract", "/documents/extract-text", "/parts/suggest", "/products/search",
                  "/products/search/bulk"}

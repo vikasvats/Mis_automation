@@ -604,6 +604,50 @@ def purchase_reload() -> dict:
         raise HTTPException(status_code=502, detail=f"Could not read In/Out from the sheet: {exc}")
 
 
+@app.get("/bom")
+def bom_list() -> dict:
+    """BOM page: every BOM parent with its children (stock now, how many can be made) and the last upload."""
+    from app import bom
+    with connect() as conn:
+        return {"import": bom.last_import(conn), "parents": bom.parents(conn)}
+
+
+@app.get("/bom/skus")
+def bom_skus() -> dict:
+    """The SKUs that are BOM parents (the "BOM" tag in Punch Order, Picklist, the order lists)."""
+    from app import bom
+    with connect() as conn:
+        return {"skus": bom.parent_skus(conn)}
+
+
+@app.get("/bom/products")
+def bom_products(q: str = "", only: str = "all", limit: int = 100, offset: int = 0) -> dict:
+    """The item list with each SKU's place in the BOMs (parent / child of ...). only = all | parents | children."""
+    from app import bom
+    with connect() as conn:
+        return bom.products(conn, q[:100], only if only in ("all", "parents", "children") else "all",
+                            max(1, min(limit, 500)), max(0, offset))
+
+
+@app.post("/bom/import")
+async def bom_import(request: Request, file: UploadFile = File(...)) -> dict:
+    """Admin: upload the AEE BOM / Full Kitting sheet (.xlsx). Its Raw tab replaces the whole BOM list.
+    The Google Sheet is not changed."""
+    from app import bom
+    data = await file.read(MAX_UPLOAD_BYTES + 1)
+    if len(data) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail=f"The file is bigger than {MAX_UPLOAD_BYTES // (1024 * 1024)} MB.")
+    user = _user_of(request)
+
+    def run() -> dict:
+        with connect() as conn:
+            return bom.import_xlsx(conn, data, (user or {}).get("username", ""), file.filename or "")
+    try:
+        return await run_in_threadpool(run)
+    except bom.BomError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+
 @app.get("/purchase/entries")
 def purchase_entries() -> dict:
     from app.local_purchase import recent_entries

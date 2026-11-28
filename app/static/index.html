@@ -16,6 +16,7 @@
     --accent:#2563eb; --accent-ink:#1d4ed8; --accent-bg:#e2ebfe; --on-accent:#fff; --focus:#2563eb2e;
     --ok:#13773a; --ok-bg:#e7f6ec; --ok-line:#a6dbb9; --warn:#92600a; --warn-bg:#fff3d6; --warn-line:#ecc764; --warn-mark:#e0a800;
     --bad:#b42318; --bad-bg:#fdecea; --bad-line:#f1b5ae; --placeholder:#848ea3; --disabled:#f1f3f7; --shadow:#0f1d3a26; --rowno:#34425f;
+    --bom:#6d28d9; --bom-bg:#f1e9ff; --bom-line:#c4b0f5;
     --side-bg:#0f1d3a; --side-ink:#e8edf8; --side-muted:#a9b6d3; --side-line:#23345a; --side-hover:#1a2b50; --side-on:#2563eb; --side-on-ink:#fff; }
   :root[data-ui="classic"] { --font:system-ui, "Segoe UI", sans-serif;
     --ink:#1d2433; --ink-soft:#3b4a6b; --muted:#5d6577; --line:#e3e6ec; --line-strong:#c6cddb; --bg:#f6f7f9;
@@ -44,6 +45,7 @@
     --accent:#3b9cff; --accent-ink:#7cc4ff; --accent-bg:#1d3550; --on-accent:#06121f; --focus:#3b9cff40;
     --ok:#4ade80; --ok-bg:#12301f; --ok-line:#1f5c39; --warn:#fbbf24; --warn-bg:#33270b; --warn-line:#6b5314; --warn-mark:#fbbf24;
     --bad:#f87171; --bad-bg:#3a1618; --bad-line:#6e2a2d; --placeholder:#5d687a; --disabled:#1a212c; --shadow:#0008; --rowno:#344054;
+    --bom:#c4a5ff; --bom-bg:#2a1f45; --bom-line:#5b4596;
     --side-bg:#0a0e14; --side-ink:#e6ebf2; --side-muted:#8d98aa; --side-line:#1d242f; --side-hover:#151c26; --side-on:#1d3550; --side-on-ink:#7cc4ff; }
   ::placeholder { color:var(--placeholder); opacity:1; }   /* every empty box's hint, readable in each theme */
   /* theme switch */
@@ -334,6 +336,8 @@
   .tag { display:inline-block; padding:1px 6px; border-radius:5px; font-size:11px; font-weight:700; letter-spacing:.03em; vertical-align:1px; }
   .tag.sample { background:var(--bad-bg); color:var(--bad); border:1px solid var(--bad-line); }
   .tag.make { background:var(--ok-bg); color:var(--ok); border:1px solid var(--ok-line); }
+  /* a BOM product (kit / assembly made from child items, see the BOM page) */
+  .tag.bom { background:var(--bom-bg); color:var(--bom); border:1px solid var(--bom-line); }
   /* the MAKE of a choice (ITR, INDIAN, CTP…): stands out so two SKUs with one part number are told apart */
   .tag.mk { background:var(--accent-bg); color:var(--accent-ink); border:1px solid var(--accent); font-size:12.5px;
     padding:1px 7px; letter-spacing:.02em; text-transform:uppercase; }
@@ -510,6 +514,7 @@
     <button data-page="dash" title="Dashboard"><span class="ico">&#9638;</span><span class="lbl">Dashboard</span></button>
     <button data-page="board" title="Orders Dashboard"><span class="ico">&#9707;</span><span class="lbl">Orders Dashboard</span></button>
     <button data-page="work" title="Orders &amp; IMS" class="on"><span class="ico">&#9776;</span><span class="lbl">Orders &amp; IMS</span></button>
+    <button data-page="bom" title="BOM: the child items of each kit / assembly" id="nav_bom"><span class="ico">&#10070;</span><span class="lbl">BOM</span></button>
     <button data-page="edits" title="Edit history: who changed what in the sheets from the platform" id="nav_edits"><span class="ico">&#9998;</span><span class="lbl">Edit history</span></button>
     <button data-page="accounts" title="Accounts: enter in Tally" hidden id="nav_accounts"><span class="ico">&#8377;</span><span class="lbl">Accounts</span></button>
     <button data-page="users" title="Users (admin)" hidden id="nav_users"><span class="ico">&#9881;</span><span class="lbl">Users</span></button>
@@ -854,6 +859,47 @@
       <b>Undo</b> puts the old values back; the sheet checks first that nobody changed those cells since. Added items are never
       deleted: cancel them instead. Changes typed straight into the sheet are not listed here (Google's own
       <i>Version history</i> has them). Staff can undo their own changes (orders of today and yesterday); admins any.</p>
+  </section>
+
+  <!-- BOM: the child items of each BOM parent (kit / assembly), from the Raw tab of the AEE BOM / Full Kitting sheet -->
+  <section id="tab-bom" hidden>
+    <nav class="dtabs" id="bom_tabs">
+      <button data-bomv="parents" class="on">BOM products <span class="cnt" id="bom_np"></span></button>
+      <button data-bomv="all">All products <span class="cnt" id="bom_na"></span></button>
+    </nav>
+    <div class="bar" style="margin-top:12px">
+      <input id="bom_q" type="text" autocomplete="off" placeholder="Find SKU, part no. or name" style="margin:0;max-width:340px;padding:8px 10px;font-size:15px">
+      <select id="bom_only" class="po-in" style="width:auto" hidden>
+        <option value="all">All products</option><option value="parents">Only BOM parents</option><option value="children">Only BOM child items</option>
+      </select>
+      <select id="bom_show" class="po-in" style="width:auto">
+        <option value="all">All BOMs</option><option value="problems">Only BOMs to fix in the sheet</option><option value="short">Only BOMs that can't be made now</option>
+      </select>
+      <button id="bom_reload">Reload</button>
+      <span class="hint" id="bom_count"></span>
+      <span style="flex:1"></span>
+      <label class="po-in" id="bom_upl" hidden style="width:auto;cursor:pointer;padding:8px 12px" title="Admin: the Raw tab of this file replaces the whole BOM list. The Google Sheet is not changed.">
+        ⬆ Upload BOM sheet (.xlsx)<input type="file" id="bom_file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden></label>
+    </div>
+    <div class="hint" id="bom_src"></div>
+    <div id="bom_msg" class="msg" hidden></div>
+    <div id="bom_parents_box">
+      <div class="card"><table>
+        <thead><tr><th>Parent SKU</th><th>Part No.</th><th>Description</th><th>Make</th><th class="num">Child items</th>
+          <th class="num">Stock</th><th class="num" title="How many could be made from the child items' stock now">Can make</th><th>Check</th></tr></thead>
+        <tbody id="bom_rows"><tr><td colspan="8" class="hint">Loading…</td></tr></tbody>
+      </table></div>
+      <p class="hint">Click a BOM product to see its child items. <b>Can make</b> = how many the stock of the child items is enough for now.
+        In In/Out (Manual)1 a kit is made by taking the child items Out with <b>BOM</b> in the reference column; the parent then goes Out to the client.
+        The list comes from the <b>Raw</b> tab of the AEE BOM / Full Kitting sheet; fix a BOM there, then upload the sheet again.</p>
+    </div>
+    <div id="bom_all_box" hidden>
+      <div class="card"><table>
+        <thead><tr><th>SKU</th><th>Part No.</th><th>Description</th><th>Make</th><th>Location</th><th class="num">Stock</th><th>In the BOMs</th></tr></thead>
+        <tbody id="bom_all"></tbody>
+      </table></div>
+      <div class="bar" style="margin-top:8px"><button id="bom_more" hidden>Show more</button><span class="hint" id="bom_all_note"></span></div>
+    </div>
   </section>
 
   <!-- ORDERS DASHBOARD: one card per punched order (read-only; "add" puts short items on the to-buy list) -->
@@ -1225,7 +1271,7 @@ function setPageChrome(p) {
   page = p;
   document.querySelectorAll(".snav button").forEach((x) => x.classList.toggle("on", x.dataset.page === p));
   const title = { dash: "Dashboard", board: "Orders Dashboard", users: "Users", accounts: "Accounts: enter in Tally",
-                  edits: "Edit history" }[p] || "Orders & IMS";
+                  edits: "Edit history", bom: "BOM" }[p] || "Orders & IMS";
   $("pagetitle").textContent = title;
   document.title = title + " · AEE";
   $("worktabs").hidden = p !== "work";
@@ -1235,16 +1281,17 @@ function setPageChrome(p) {
   if (p !== "users" && typeof usSecretHide === "function") usSecretHide();   // no one-time password left on screen
   $("tab-accounts").hidden = p !== "accounts";
   $("tab-edits").hidden = p !== "edits";
+  $("tab-bom").hidden = p !== "bom";
 }
 function showPage(p) {
   if (me.role === "accounts") p = "accounts";                  // the accountant sees the Accounts page only
   if (p === "users" && $("nav_users").hidden) p = "work";      // only admins have the Users page
   if (p === "accounts" && $("nav_accounts").hidden) p = "work";
-  if (p === "dash" || p === "board" || p === "users" || p === "accounts" || p === "edits") {
+  if (p === "dash" || p === "board" || p === "users" || p === "accounts" || p === "edits" || p === "bom") {
     setPageChrome(p);
     for (const t of WORK_TABS) $("tab-" + t).hidden = true;
     if (p === "dash") openDash(); else if (p === "board") openBoard(); else if (p === "users") openUsers();
-    else if (p === "edits") loadEdits(); else openAccounts();
+    else if (p === "edits") loadEdits(); else if (p === "bom") openBom(); else openAccounts();
   } else {
     (document.querySelector("#worktabs button.on") || document.querySelector("#worktabs button")).click();
   }
@@ -1265,7 +1312,7 @@ $("refresh").addEventListener("click", () => navOpen(false));
 // Each cell gets its column name (data-label, from the table head) so the phone layout can show it above the box.
 // The computer layout is unchanged: it only uses the table head.
 const STACK_TBODIES = ["po_rows", "im_rows", "invrows", "bulkrows", "pk_rows", "lp_rows", "lpf_rows", "oe_rows",
-                       "po_recent", "im_recent", "pk_recent", "lph_rows", "us_rows"];   // + the recent-entry lists and Users
+                       "po_recent", "im_recent", "pk_recent", "lph_rows", "us_rows", "bom_all", "bom_rows"];   // + the recent-entry lists and Users
 const STACK_FULL = /^(item|searched|on document|description|delivery|client)/i;   // these cells take the card's whole width
 function stackLabels(tbody) {
   const table = tbody.closest("table"), head = table?.tHead?.rows[0];
@@ -2064,7 +2111,7 @@ function renderLines() {
     return `<tr data-i="${i}" data-row="${i + 1}" class="${p ? "found" : ""}">
       <td><span class="rowno">${i + 1}</span></td>
       <td><input class="po-in find" data-f="find" placeholder="Row ${i + 1}: ${p ? "change item…" : "e.g. AE11248 or 47680438"}" autocomplete="off">${sameProductNote(prods, i)}</td>
-      <td><b>${esc(p?.sku)}</b>${p && isSample(p) ? tags({ is_sample: true }) : ""}</td><td data-stock>${stockHtml(p, ln.received)}</td>
+      <td><b>${esc(p?.sku)}</b>${bomTag(p?.sku)}${p && isSample(p) ? tags({ is_sample: true }) : ""}</td><td data-stock>${stockHtml(p, ln.received)}</td>
       <td>${esc(p?.part_number)}</td><td class="desc">${esc(p?.description)}</td><td>${esc(x["MAKE"])}</td>
       <td><input class="po-in num" data-f="quoted" inputmode="decimal" value="${esc(ln.quoted)}"></td>
       <td><input class="po-in num" data-f="received" inputmode="decimal" value="${esc(ln.received)}"></td>
@@ -2137,7 +2184,7 @@ function poSearch(input, onPick, needSku = true) {
       poDrop.innerHTML = (rowNo ? `<div class="drop-head">Row ${esc(rowNo)}: choose the product for this row</div>` : "") +
         (poDropResults.length ? poDropResults.map((p, j) => {
           const x = p.extra || {};
-          return `<button data-j="${j}" ${p.sku || !needSku ? "" : "disabled"}><b>${esc(p.sku || "no SKU")}</b>${makeTag(p)} · ${esc(p.part_number)} · ${esc(p.description)}` +
+          return `<button data-j="${j}" ${p.sku || !needSku ? "" : "disabled"}><b>${esc(p.sku || "no SKU")}</b>${makeTag(p)}${bomTag(p.sku)} · ${esc(p.part_number)} · ${esc(p.description)}` +
             `${x["LOCATION"] ? " · " + esc(x["LOCATION"]) : ""}${stockText(p)}${viaRepl(p)}${tags(p)}</button>`;
         }).join("") : `<div class="hint" style="padding:8px 10px">No product found for "${esc(q)}"</div>`);
       placeDrop(poDrop, input, 0, 320);
@@ -2462,7 +2509,7 @@ async function showOrderDetails(id) {
     <div class="rec-info">${info.map(([k, v]) => `<span><small>${k}</small>${esc(v ?? "—")}</span>`).join("")}</div>
     <table><thead><tr><th>#</th><th>SKU Code</th><th>Part No.</th><th>Description</th><th>Make</th>
       <th class="num">Quoted</th><th class="num">Received</th><th class="num">Unit Price</th><th class="num">Amount</th></tr></thead>
-    <tbody>${o.lines.map((l) => `<tr><td>${l.line_no}</td><td><b>${esc(l.sku)}</b></td><td>${esc(l.part_number)}</td>
+    <tbody>${o.lines.map((l) => `<tr><td>${l.line_no}</td><td><b>${esc(l.sku)}</b>${bomTag(l.sku)}</td><td>${esc(l.part_number)}</td>
       <td class="desc">${esc(l.description)}</td><td>${esc(l.make)}</td><td class="num">${money(l.quoted_qty)}</td>
       <td class="num">${money(l.received_qty)}</td><td class="num">${money(l.unit_price)}</td>
       <td class="num">${money(Number(l.received_qty) * Number(l.unit_price))}</td></tr>`).join("")}
@@ -3274,6 +3321,155 @@ async function sendToImport(src) {
   window.scrollTo(0, 0);
 }
 
+// ---------- BOM page ----------
+// "BOM products": every BOM parent; click one to see its child items (SKU, qty per 1, stock, how many it is enough for).
+// "All products": the item list, with what each SKU is in the BOMs (a parent, or a child of which parents).
+// The list is the Raw tab of the AEE BOM / Full Kitting sheet, uploaded as Excel by an admin (the sheet is not changed).
+let bomSkus = new Set(), bomData = null, bomOpen = new Set(), bomView = "parents";
+let bomAll = [], bomAllTotal = 0, bomSeq = 0, bomAllSeq = 0, bomTimer = null;
+// the "BOM" tag next to a SKU that is a BOM parent (Punch Order, Picklist, the order lists)
+const bomTag = (sku) => sku && bomSkus.has(String(sku).toUpperCase())
+  ? ` <span class="tag bom" title="BOM product: made from child items (see the BOM page)">BOM</span>` : "";
+async function loadBomSkus() {
+  try {
+    bomSkus = new Set((await api("/bom/skus")).skus);
+    if (typeof po !== "undefined" && po) renderLines();   // tags for what is on screen already
+    if (typeof pick !== "undefined" && pick) renderPick();
+  } catch (e) { /* no tags: everything else works */ }
+}
+function openBom() {
+  $("bom_upl").hidden = me.auth !== false && me.role !== "admin";   // uploading replaces the list: admins only
+  loadBom();
+  if (bomView === "all") loadBomAll();
+}
+async function loadBom() {
+  const my = ++bomSeq;
+  try {
+    const d = await api("/bom");
+    if (my !== bomSeq) return;
+    bomData = d;
+    bomSkus = new Set(d.parents.filter((p) => p.sku).map((p) => p.sku));
+    renderBom();
+  } catch (e) { $("bom_rows").innerHTML = `<tr><td colspan="8" class="hint">Could not load the BOMs: ${esc(e.message)}</td></tr>`; }
+}
+const bomKey = (p) => p.sku || "name:" + p.name;
+function bomMatch(p, q) {
+  if (!q) return true;
+  const t = [p.sku, p.name, p.part_number, p.description, p.make,
+    ...p.children.flatMap((c) => [c.sku, c.name, c.part_number, c.description, ...c.candidates.map((x) => x.sku)])].join(" ").toUpperCase();
+  return q.split(/\s+/).every((w) => t.includes(w));
+}
+function bomChildRows(p) {
+  return p.children.map((c, i) => {
+    const sku = c.sku ? `<b>${esc(c.sku)}</b>` : `<span class="chip dym" title="Several SKUs have this part no.: write the right one in the sheet">not clear</span>`;
+    const cands = c.candidates.length ? `<div class="sup">one of: ${c.candidates.map((x) =>
+      `<b>${esc(x.sku)}</b> ${esc(x.make || "")}${x.stock != null ? ` (stock ${num(x.stock)})` : ""}`).join(" · ")}</div>` : "";
+    return `<tr><td>${i + 1}</td><td>${sku}${bomTag(c.sku)}</td><td>${esc(c.part_number || c.name)}${c.sku && c.part_number && c.part_number !== c.name ? `<div class="sup">sheet: ${esc(c.name)}</div>` : ""}</td>
+      <td class="desc">${esc(c.description || "")}</td><td>${esc(c.make || "")}</td><td>${esc(c.location || "")}</td>
+      <td class="num"><b>${c.qty == null ? "–" : num(c.qty)}</b></td><td>${esc(c.unit || "")}</td>
+      <td class="num">${c.sku ? stockCell(c.stock) : ""}</td><td class="num">${c.enough_for == null ? "" : num(c.enough_for)}</td>
+      <td class="desc">${c.problem ? `<div class="warn">⚠ ${esc(c.problem)}</div>` : ""}${cands}${c.note ? `<div class="sup">${esc(c.note)}</div>` : ""}
+        <div class="sup">Raw row ${c.sheet_row}</div></td></tr>`;
+  }).join("");
+}
+function renderBom() {
+  const d = bomData;
+  if (!d) return;
+  const imp = d.import;
+  $("bom_src").innerHTML = imp ? `From <b>${esc(imp.file_name || "the BOM sheet")}</b>, uploaded ${new Date(imp.at).toLocaleString("en-IN")}` +
+    `${imp.username ? " by " + esc(imp.username) : ""}: ${imp.parents} BOM products, ${imp.lines} child lines` +
+    `${imp.problems ? `, <b style="color:var(--warn)">${imp.problems} lines to fix in the sheet</b>` : ""}.`
+    : "No BOM list yet. An admin uploads the AEE BOM / Full Kitting sheet (.xlsx) here.";
+  $("bom_np").textContent = d.parents.length;
+  const q = $("bom_q").value.trim().toUpperCase(), show = $("bom_show").value;
+  const list = d.parents.filter((p) => bomMatch(p, q) && (show !== "problems" || p.problems) && (show !== "short" || !(p.can_make > 0)));
+  if (bomView === "parents") $("bom_count").textContent = `${list.length} of ${d.parents.length} BOM products`;
+  $("bom_rows").innerHTML = list.map((p) => {
+    const k = bomKey(p), open = bomOpen.has(k);
+    let h = `<tr class="rec${open ? " open" : ""}" data-bomk="${esc(k)}" title="Click to see the child items">
+      <td><span class="caret">${open ? "▾" : "▸"}</span> ${p.sku ? `<b>${esc(p.sku)}</b>` : `<span class="chip bad" title="The sheet has no SKU for this BOM product">no SKU</span>`}</td>
+      <td>${esc(p.part_number || p.name)}${p.sku && p.part_number && p.part_number !== p.name ? `<div class="sup">sheet: ${esc(p.name)}</div>` : ""}</td>
+      <td class="desc">${esc(p.description || "")}</td><td>${esc(p.make || "")}</td><td class="num">${p.children.length}</td>
+      <td class="num">${p.sku ? stockCell(p.stock) : ""}</td>
+      <td class="num">${p.can_make == null ? `<span class="hint" title="A child item is not clear or has no stock figure">–</span>` : `<b>${num(p.can_make)}</b>`}</td>
+      <td>${p.problems ? `<span class="chip dym">${p.problems} to fix</span>` : `<span class="chip ok">OK</span>`}</td></tr>`;
+    if (open) h += `<tr class="rec-detail"><td colspan="8"><div class="rec-box"><table><thead><tr><th>#</th><th>Child SKU</th><th>Part No.</th>
+      <th>Description</th><th>Make</th><th>Location</th><th class="num">Qty per 1</th><th>Unit</th><th class="num">Stock now</th>
+      <th class="num" title="How many BOM products this child item's stock is enough for">Enough for</th><th>Note</th></tr></thead>
+      <tbody>${bomChildRows(p)}</tbody></table></div></td></tr>`;
+    return h;
+  }).join("") || `<tr><td colspan="8" class="hint">${d.parents.length ? "No BOM product matches." : "No BOM list yet."}</td></tr>`;
+}
+$("bom_rows").addEventListener("click", (e) => {
+  const tr = e.target.closest("tr[data-bomk]");
+  if (!tr) return;
+  const k = tr.dataset.bomk;
+  bomOpen.has(k) ? bomOpen.delete(k) : bomOpen.add(k);
+  renderBom();
+});
+async function loadBomAll(more = false) {
+  const my = ++bomAllSeq, off = more ? bomAll.length : 0;
+  try {
+    const d = await api(`/bom/products?q=${encodeURIComponent($("bom_q").value.trim())}&only=${$("bom_only").value}&limit=100&offset=${off}`);
+    if (my !== bomAllSeq) return;
+    bomAll = more ? bomAll.concat(d.products) : d.products; bomAllTotal = d.total;
+    renderBomAll();
+  } catch (e) { $("bom_all").innerHTML = `<tr><td colspan="7" class="hint">Could not load the products: ${esc(e.message)}</td></tr>`; }
+}
+function renderBomAll() {
+  $("bom_na").textContent = bomAllTotal;
+  if (bomView === "all") $("bom_count").textContent = `${bomAllTotal} product${bomAllTotal === 1 ? "" : "s"}`;
+  $("bom_all").innerHTML = bomAll.map((p) => `<tr><td><b>${esc(p.sku)}</b>${bomTag(p.sku)}</td><td>${esc(p.part_number)}</td>
+    <td class="desc">${esc(p.description || "")}</td><td>${esc(p.make || "")}</td><td>${esc(p.location || "")}</td><td class="num">${stockCell(p.stock)}</td>
+    <td class="desc">${p.bom_children ? `<a data-bomgo="${esc(p.sku)}" style="cursor:pointer;color:var(--accent-ink);font-weight:600">BOM product: ${p.bom_children} child item${p.bom_children > 1 ? "s" : ""} ▸</a>` : ""}
+      ${p.used_in.length ? `<div class="sup">child item of ${p.used_in.map((s) => `<a data-bomgo="${esc(s)}" style="cursor:pointer;color:var(--accent-ink)">${esc(s)}</a>`).join(", ")}</div>` : ""}</td></tr>`).join("")
+    || `<tr><td colspan="7" class="hint">No product matches.</td></tr>`;
+  $("bom_more").hidden = bomAll.length >= bomAllTotal;
+  $("bom_all_note").textContent = bomAll.length < bomAllTotal ? `${bomAll.length} of ${bomAllTotal} shown` : "";
+}
+$("bom_all").addEventListener("click", (e) => {   // open that BOM product in "BOM products"
+  const a = e.target.closest("[data-bomgo]");
+  if (!a) return;
+  const sku = a.dataset.bomgo;
+  const p = bomData?.parents.find((x) => x.sku === sku || x.name === sku);
+  if (p) bomOpen.add(bomKey(p));
+  $("bom_q").value = sku; bomSetView("parents"); window.scrollTo(0, 0);
+});
+function bomSetView(v) {
+  bomView = v;
+  $("bom_tabs").querySelectorAll("button").forEach((b) => b.classList.toggle("on", b.dataset.bomv === v));
+  $("bom_parents_box").hidden = v !== "parents"; $("bom_all_box").hidden = v !== "all";
+  $("bom_show").hidden = v !== "parents"; $("bom_only").hidden = v !== "all";
+  if (v === "parents") renderBom(); else loadBomAll();
+}
+$("bom_tabs").addEventListener("click", (e) => { const b = e.target.closest("button[data-bomv]"); if (b) bomSetView(b.dataset.bomv); });
+$("bom_q").addEventListener("input", () => {
+  clearTimeout(bomTimer);
+  bomTimer = setTimeout(() => (bomView === "parents" ? renderBom() : loadBomAll()), 250);
+});
+$("bom_show").addEventListener("change", renderBom);
+$("bom_only").addEventListener("change", () => loadBomAll());
+$("bom_more").addEventListener("click", () => loadBomAll(true));
+$("bom_reload").addEventListener("click", () => { $("bom_msg").hidden = true; loadBom(); if (bomView === "all") loadBomAll(); });
+$("bom_file").addEventListener("change", async (e) => {
+  const f = e.target.files[0];
+  e.target.value = "";
+  if (!f) return;
+  if (!confirm(`Replace the whole BOM list with the Raw tab of "${f.name}"?\n\nThe Google Sheet is not changed.`)) return;
+  const m = $("bom_msg");
+  m.className = "msg"; m.hidden = false; m.textContent = `Reading ${f.name}…`;
+  try {
+    const fd = new FormData(); fd.append("file", f);
+    const r = await api("/bom/import", { method: "POST", body: fd });
+    m.className = r.problems ? "msg dup" : "msg ok";
+    m.innerHTML = `✓ Loaded <b>${r.parents}</b> BOM products with <b>${r.lines}</b> child lines from ${esc(f.name)}.` +
+      (r.problems ? ` <b>${r.problems}</b> line${r.problems > 1 ? "s" : ""} to fix in the sheet (marked "to fix" below).` : "");
+    await loadBom(); loadBomSkus();
+    if (bomView === "all") loadBomAll();
+  } catch (err) { m.className = "msg err"; m.textContent = "Not loaded: " + err.message; }
+});
+loadBomSkus();
+
 // ---------- theme switch (sidebar): remembered on this computer only ----------
 const UI_THEMES = [
   { id: "steel", name: "Steel Blue", note: "Navy sidebar, blue", dots: ["#0f1d3a", "#2563eb", "#f5f7fb"] },
@@ -3558,7 +3754,7 @@ function renderPending() {
       const openSkus = o.lines.filter((l) => !l.closed).map((l) => l.sku), closedSkus = o.lines.filter((l) => l.closed).map((l) => l.sku);
       html += `<tr><td colspan="9"><div class="rec-box"><table>
         <thead><tr><th>SKU</th><th>Part No.</th><th>Description</th><th>Ordered</th><th>Sent</th><th>Pending</th><th>Stock now</th><th>Last sent</th><th></th></tr></thead><tbody>
-        ${o.lines.map((l) => `<tr class="${l.closed ? "closed" : ""}"><td>${esc(l.sku)}</td><td>${esc(l.part_number)}</td><td class="wrapc">${esc(l.description)}</td>
+        ${o.lines.map((l) => `<tr class="${l.closed ? "closed" : ""}"><td>${esc(l.sku)}${bomTag(l.sku)}</td><td>${esc(l.part_number)}</td><td class="wrapc">${esc(l.description)}</td>
           <td class="num">${num(l.ordered)}</td><td class="num">${num(l.sent)}</td><td class="num"><b>${num(l.pending)}</b></td>
           <td>${stockCell(l.stock)} ${l.closed ? "" : canChip(l.can)}</td><td>${fmtDate(l.last_sent)}<div class="sup">${esc(WHY[l.why] || "")}</div>
             ${l.repeated ? `<div class="sup">this SKU is on several rows of this order (counted together)</div>` : ""}</td>
@@ -3772,7 +3968,7 @@ function renderPick() {
   });
   $("pk_rows").innerHTML = pick.lines.map((l, i) => !PICK_VIEW_OK[pickView](l) ? "" :
     $("pk_nogodown").checked && isGodown(l.location) ? "" :
-    `<tr class="${PICK_ROW[l.status] || ""}${canSend(l) && !pickSend[i]?.on ? " pk-off" : ""}"><td>${buyCell(l, i)}</td><td>${sendCell(l, i)}</td><td>${i + 1}</td><td><b>${esc(l.sku)}</b>${l.known ? "" : `<div class="short">not in ITEM LIST</div>`}</td>
+    `<tr class="${PICK_ROW[l.status] || ""}${canSend(l) && !pickSend[i]?.on ? " pk-off" : ""}"><td>${buyCell(l, i)}</td><td>${sendCell(l, i)}</td><td>${i + 1}</td><td><b>${esc(l.sku)}</b>${bomTag(l.sku)}${l.known ? "" : `<div class="short">not in ITEM LIST</div>`}</td>
     <td>${esc(l.part_number)}</td><td title="${esc(l.repl_no)}">${esc(shortRepl(l.repl_no))}</td><td>${esc(l.description)}</td><td>${esc(l.make)}</td><td>${esc(l.location)}</td>
     <td class="num">${l.unit_price != null ? rs(l.unit_price) : ""}</td><td class="num">${num(l.ordered)}</td>
     <td class="num">${l.sent ? num(l.sent) : ""}${l.last_sent ? `<div class="sup">${fmtDate(l.last_sent)}</div>` : ""}</td>
@@ -4258,7 +4454,7 @@ $("sh_reload").addEventListener("click", () => { shMsg(""); loadShort(); });
   $("nav_users").hidden = me.role !== "admin";
   $("nav_accounts").hidden = !["admin", "accounts"].includes(me.role);
   if (me.role === "accounts") {   // the accountant's login: the Accounts page only
-    for (const p of ["dash", "board", "work", "edits"]) document.querySelector(`.snav [data-page="${p}"]`).hidden = true;
+    for (const p of ["dash", "board", "work", "edits", "bom"]) document.querySelector(`.snav [data-page="${p}"]`).hidden = true;
     $("refresh").hidden = true;
     showPage("accounts");
   }
@@ -4565,7 +4761,7 @@ function obCard(o) {
   const pct = o.items ? Math.round((o.sent_items + (o.closed_items || 0) + (o.cancelled_items || 0)) / o.items * 100) : 0;   // won't-deliver / cancelled items are done too
   const canBuy = o.lines.filter((l) => l.kind !== "ready" && l.known && (l.buying || 0) < l.short);
   const rows = list.map((l) => {
-    return `<tr><td><span class="ob-dot ${l.kind}"></span><b>${esc(l.sku)}</b>${l.location ? `<span class="ob-sub"> · ${esc(l.location)}</span>` : ""}
+    return `<tr><td><span class="ob-dot ${l.kind}"></span><b>${esc(l.sku)}</b>${bomTag(l.sku)}${l.location ? `<span class="ob-sub"> · ${esc(l.location)}</span>` : ""}
         <div class="ob-sub">${esc(l.part_number)} · ${esc(l.description)}</div>${l.known ? "" : `<div class="ob-sub" style="color:var(--bad)">not in ITEM LIST: fix the SKU in Order_Log</div>`}</td>
       <td>${num(l.ordered)}</td><td>${num(l.sent)}</td>
       <td>${l.free == null ? "—" : num(l.free)}</td>
