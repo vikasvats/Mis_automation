@@ -663,6 +663,7 @@ class KitIn(BaseModel):
     po_number: str = Field(default="", max_length=100)
     children: list[KitChildIn] = Field(default_factory=list, max_length=60)
     check_only: bool = False
+    kind: str = Field(default="make", pattern="^(make|apart)$")   # apart = Take kit apart (REVERSE BOM)
 
 
 @app.get("/bom/kit/plan")
@@ -681,7 +682,7 @@ def bom_kit_plan(sku: str, qty: float | None = None) -> dict:
 
 @app.post("/bom/kit")
 def bom_kit_make(body: KitIn, request: Request) -> dict:
-    """Make kit: written through the PICKLIST sheet's own script (append only)."""
+    """Make kit, or take kits apart (kind apart): written through the PICKLIST sheet's own script (append only)."""
     from app import bom_kit
     from app.local_purchase_sheet import LocalPurchaseSheetError, LocalPurchaseSheetNotConfigured
     from app.picklist_sheet import get_picklist_sheet
@@ -692,7 +693,7 @@ def bom_kit_make(body: KitIn, request: Request) -> dict:
     user = _user_of(request)
     try:
         with connect() as conn:
-            res = bom_kit.make(conn, sheet, body.model_dump(), (user or {}).get("username", ""))
+            res = bom_kit.make(conn, sheet, body.model_dump(), (user or {}).get("username", ""), kind=body.kind)
     except bom_kit.RequestReused as exc:
         raise HTTPException(status_code=409, detail={"message": str(exc), "code": "request_reused"})
     except bom_kit.KitError as exc:

@@ -42,10 +42,11 @@ class PicklistSheet(LocalPurchaseSheet):
         except requests.RequestException as exc:
             raise LocalPurchaseSheetError(f"Could not reach the PICKLIST sheet: {exc}") from None
 
-    def save_kit(self, request_id: str, kit: dict[str, Any], check_only: bool = False) -> dict[str, Any]:
+    def save_kit(self, request_id: str, kit: dict[str, Any], check_only: bool = False, apart: bool = False) -> dict[str, Any]:
         """Make kit: child Out rows in In/Out (Manual)1 ("BOM" in J), then the parent In row in In/Out (Form).
-        {"status": "ok", "out_first_row", "out_rows", "in_row", "warning"?} or {"status": "client_not_in_list", ...}."""
-        body = {"action": "kit", "request_id": request_id, "kit": kit, "check_only": bool(check_only),
+        apart=True ("Take kit apart"): the parent Out, then the children back In, all in In/Out (Manual)1 ("REVERSE BOM").
+        {"status": "ok", "out_first_row", "out_rows", "in_row"?, "warning"?} or {"status": "client_not_in_list", ...}."""
+        body = {"action": "unkit" if apart else "kit", "request_id": request_id, "kit": kit, "check_only": bool(check_only),
                 **({"token": self.token} if self.token else {})}
         try:
             return self._answer(requests.post(self.url, json=body, timeout=self.timeout))

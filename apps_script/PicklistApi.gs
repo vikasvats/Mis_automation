@@ -34,7 +34,11 @@
  *                            every target cell must be empty, and the dropdowns are checked BEFORE anything is
  *                            written. If the sheet refuses a value, every cell this save wrote (in both tabs) is
  *                            emptied again. check_only: true -> everything is checked, nothing is written.
- *   GET  ?action=ping / options -> also "features": ["kit"]: this version can make kits.
+ *   POST action=unkit     -> "Take kit apart" (the user's answers, 2026-11-30): ALL in In/Out (Manual)1, after the last
+ *                            SKU: first the PARENT "Out", then one "In" row per CHILD item put back:
+ *                              A Timestamp, B SKU, C Out / In, D Date, E Qty, J "REVERSE BOM", K Party (only if given).
+ *                            Same checks and undo as "kit". check_only works the same.
+ *   GET  ?action=ping / options -> also "features": ["kit", "unkit"]: this version can make kits and take them apart.
  *
  * Safety:
  *   - Same script lock as the sheet's own buttons in this project, so two saves never mix.
@@ -66,7 +70,7 @@ function doGet(e) {
   return PKAPI_respond_(function () {
     const p = (e && e.parameter) || {};
     PKAPI_checkToken_(p.token);
-    if (p.action === 'ping') return { status: 'ok', features: ['kit'] };
+    if (p.action === 'ping') return { status: 'ok', features: ['kit', 'unkit'] };
     if (p.action === 'options') {
       // customer_reqs: CUSTOMER REQ. dropdown (B2); clients: the names column K of In/Out (Manual)1 accepts
       let clients = null;
@@ -75,7 +79,7 @@ function doGet(e) {
         if (dest) clients = PKAPI_clientList_(dest, PKAPI_rowAfterLastSku_(dest));
       } catch (err) { clients = null; }
       // k_checked: this version checks column K before writing (the platform only saves through such a version)
-      return { status: 'ok', customer_reqs: PKAPI_dropdown_('B2'), clients: clients, k_checked: true, features: ['kit'] };
+      return { status: 'ok', customer_reqs: PKAPI_dropdown_('B2'), clients: clients, k_checked: true, features: ['kit', 'unkit'] };
     }
     throw new Error('Unknown action.');
   });
@@ -92,6 +96,7 @@ function doPost(e) {
     PKAPI_checkToken_(body.token);
     if (body.action === 'save') return PKAPI_save_(body);
     if (body.action === 'kit') return PKAPI_kit_(body);
+    if (body.action === 'unkit') return PKAPI_unkit_(body);
     throw new Error('Unknown action.');
   });
 }
@@ -285,6 +290,82 @@ function PKAPI_kit_(body) {
                String(backIn).trim() === kit.parent_sku;
     if (!ok) result.warning = 'In/Out (Manual)1 rows ' + outRow + '-' + (outRow + n - 1) + ' or In/Out (Form) row ' + inRow +
                               ' do not read back as saved. Please check them.';
+    PKAPI_remember_(props, key, { at: Date.now(), result: result });
+    return result;
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/* ---------- "Take kit apart": the parent Out, then its child items back In, all in In/Out (Manual)1 ---------- */
+function PKAPI_unkit_(body) {
+  const requestId = String(body.request_id || '');
+  if (!/^[0-9a-fA-F-]{36}$/.test(requestId)) throw new Error('Missing request_id.');
+  const checkOnly = body.check_only === true;
+
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(PKAPI.LOCK_WAIT_MS)) {
+    throw new Error('Another save is in progress. Please retry in a moment.');
+  }
+  try {
+    const props = PropertiesService.getScriptProperties();
+    const key = 'unkit:' + requestId;
+    const seen = props.getProperty(key);
+    if (seen && !checkOnly) return JSON.parse(seen).result;   // already saved: same answer, nothing added
+
+    const kit = PKAPI_checkKit_(body.kit);
+    const book = SpreadsheetApp.openById(PKAPI.IMS_ID);
+    const out = book.getSheetByName(PKAPI.TAB);
+    if (!out) throw new Error('Tab "' + PKAPI.TAB + '" was not found.');
+    PKAPI_checkHeads_(out, PKAPI.TAB, PKAPI.OUT_HEAD);
+    const tz = book.getSpreadsheetTimeZone();
+
+    // the parent first, then each child item: one block of rows after the last SKU
+    const lines = [{ sku: kit.parent_sku, quantity: kit.quantity, dir: 'Out' }].concat(
+      kit.children.map(function (c) { return { sku: c.sku, quantity: c.quantity, dir: 'In' }; }));
+    const C = PKAPI.COL;
+    const n = lines.length;
+    const row = PKAPI_rowAfterLastSku_(out);
+    PKAPI_checkEmpty_(out, PKAPI.TAB, row, n, [C.ts, C.sku, C.inout, C.date, C.qty, C.po, C.client]);
+    if (kit.party) {
+      const clients = PKAPI_clientList_(out, row);
+      if (clients) {
+        const same = clients.indexOf(kit.party) >= 0 ? kit.party
+          : clients.filter(function (c) { return PKAPI_key_(c) === PKAPI_key_(kit.party); })[0];
+        if (!same) return { status: 'client_not_in_list', client: kit.party, clients: clients };
+        kit.party = same;
+      }
+    }
+    const now = new Date();
+    const date = Utilities.parseDate(kit.date, tz, 'yyyy-MM-dd');
+    const cols = [
+      [C.ts, lines.map(function () { return [now]; })],
+      [C.sku, lines.map(function (l) { return [PKAPI_text_(l.sku)]; })],
+      [C.inout, lines.map(function (l) { return [l.dir]; })],
+      [C.date, lines.map(function () { return [date]; })],
+      [C.qty, lines.map(function (l) { return [l.quantity]; })],
+      [C.po, lines.map(function () { return ['REVERSE BOM']; })]
+    ];
+    if (kit.party) cols.unshift([C.client, lines.map(function () { return [kit.party]; })]);
+    PKAPI_checkDropdownsIn_(out, PKAPI.TAB, row, cols.filter(function (c) { return c[0] !== C.client; }));
+    if (checkOnly) return { status: 'ok', check_only: true, out_first_row: row, out_rows: n };
+
+    if (row + n - 1 > out.getMaxRows()) out.insertRowsAfter(out.getMaxRows(), row + n - 1 - out.getMaxRows());
+    const done = [];
+    try {
+      cols.forEach(function (c) { out.getRange(row, c[0], n, 1).setValues(c[1]); done.push(c[0]); });
+      SpreadsheetApp.flush();
+    } catch (err) {
+      done.forEach(function (col) { out.getRange(row, col, n, 1).clearContent(); });
+      SpreadsheetApp.flush();
+      throw new Error('The sheet refused it: ' + ((err && err.message) || err) +
+                      ' Nothing was kept (the cells this save had written were emptied again).');
+    }
+    const result = { status: 'ok', out_first_row: row, out_rows: n, party: kit.party };
+    const back = out.getRange(row, C.sku, n, 1).getDisplayValues();
+    if (!back.every(function (r, i) { return String(r[0]).trim() === String(lines[i].sku); })) {
+      result.warning = 'In/Out (Manual)1 rows ' + row + '-' + (row + n - 1) + ' do not read back as saved. Please check them.';
+    }
     PKAPI_remember_(props, key, { at: Date.now(), result: result });
     return result;
   } finally {

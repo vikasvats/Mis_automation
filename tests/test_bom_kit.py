@@ -13,15 +13,16 @@ from tests.test_bom import product, xlsx
 
 
 class FakeSheet:
-    def __init__(self, features=("kit",), clients=None):
+    def __init__(self, features=("kit", "unkit"), clients=None):
         self.features, self.clients, self.saved, self.calls = list(features), clients, {}, []
         self.fail = None
 
     def options(self):
         return {"customer_reqs": ["REGULAR"], "clients": self.clients, "k_checked": True, "features": self.features}
 
-    def save_kit(self, rid, kit, check_only=False):
+    def save_kit(self, rid, kit, check_only=False, apart=False):
         self.calls.append((rid, kit, check_only))
+        self.apart = apart
         if self.fail:
             raise self.fail
         if check_only:
@@ -226,3 +227,32 @@ def test_party_names(kit_db):
             break
         time.sleep(0.05)
     assert bom_kit.parties(kit_db, strict) == {"names": ["A", "B"], "strict": True}
+
+
+
+def test_take_kit_apart(kit_db):
+    """The parent Out, the children back In, all in In/Out (Manual)1 with REVERSE BOM (the user's answers, 2026-11-30).
+    Only the parent needs stock; the makes of the last kit made here come preselected; stock counts it at once."""
+    sheet = FakeSheet()
+    made = bom_kit.make(kit_db, sheet, body(quantity=1, children=LJ), "staff")
+    assert made["kit"]["kind"] == "make"
+    clear_options_cache()                           # an old script (no "unkit"): nothing is taken apart
+    with pytest.raises(bom_kit.KitError, match="must be updated"):
+        bom_kit.make(kit_db, FakeSheet(features=("kit",)), body(quantity=1), "staff", kind="apart")
+    pl = bom_kit.plan(kit_db, "AE2853")
+    assert pl["parent"]["stock"] == 2 and pl["last_made"]["other_makes"] == {"AE11566": "AE12308"}
+    with pytest.raises(bom_kit.KitError, match="AE2853 needs 3, has 2"):        # only the parent is checked
+        bom_kit.make(kit_db, sheet, body(quantity=3), "staff", kind="apart")
+    b = body(quantity=2, children=LJ, po_number="ignored", party="Internal Stock")
+    r = bom_kit.make(kit_db, sheet, b, "staff", kind="apart")
+    assert sheet.apart is True and r["kit"]["kind"] == "apart" and r["kit"]["po_number"] == "REVERSE BOM"
+    _, kit, _ = sheet.calls[-1]
+    assert kit["parent_sku"] == "AE2853" and kit["quantity"] == 2.0 and kit["po_number"] == "REVERSE BOM"
+    assert kit["children"] == [{"sku": "AE2024", "quantity": 2}, {"sku": "AE3396", "quantity": 78}, {"sku": "AE12308", "quantity": 312}]
+    by = {c["sku"]: c["stock"] for c in bom_kit.plan(kit_db, "AE2853")["children"]}
+    assert bom_kit.plan(kit_db, "AE2853")["parent"]["stock"] == 0                # 1 + 1 made - 2 taken apart
+    assert by["AE2024"] == 6 and by["AE3396"] == 139                             # 5 - 1 + 2, 100 - 39 + 78
+    # the same request for "make" is another thing: refused
+    with pytest.raises(bom_kit.RequestReused):
+        bom_kit.make(kit_db, sheet, b, "staff", kind="make")
+    assert [k["kind"] for k in bom_kit.recent(kit_db)] == ["apart", "make"]

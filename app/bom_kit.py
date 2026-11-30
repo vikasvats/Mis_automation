@@ -29,7 +29,7 @@ from app.utils import normalize_part_number
 
 MAX_KITS = Decimal(10000)
 NOT_WRITTEN = "is not in the Client list of column K"   # refused BEFORE writing: a changed retry is safe
-OLD_SCRIPT = ("The PICKLIST sheet's script (PicklistApi.gs) must be updated before kits can be made from the platform. "
+OLD_SCRIPT = ("The PICKLIST sheet's script (PicklistApi.gs) must be updated before kits can be made or taken apart here. "
               "Nothing was saved. Paste the new PicklistApi.gs and deploy a New version (same link).")
 
 
@@ -94,13 +94,14 @@ def _since_stock_read(conn) -> dict[str, Decimal]:
         return {}
     ok, tried = r["last_ok_at"], r["last_try_at"]
     started = tried if tried and tried <= ok else ok - timedelta(minutes=5)   # a later try failed: start not known
-    rows = conn.execute("SELECT parent_sku, quantity, children FROM bom_kits WHERE status = 'sent' AND sent_at > %s",
+    rows = conn.execute("SELECT kind, parent_sku, quantity, children FROM bom_kits WHERE status = 'sent' AND sent_at > %s",
                         (started - READ_MARGIN,)).fetchall()
     change: dict[str, Decimal] = {}
     for k in rows:
-        change[k["parent_sku"]] = change.get(k["parent_sku"], Decimal(0)) + Decimal(k["quantity"])
+        sign = Decimal(-1) if k["kind"] == "apart" else Decimal(1)   # taken apart: parent -, children +
+        change[k["parent_sku"]] = change.get(k["parent_sku"], Decimal(0)) + sign * Decimal(k["quantity"])
         for c in k["children"]:
-            change[c["sku"]] = change.get(c["sku"], Decimal(0)) - Decimal(str(c["qty"]))
+            change[c["sku"]] = change.get(c["sku"], Decimal(0)) - sign * Decimal(str(c["qty"]))
     return change
 
 
@@ -161,9 +162,15 @@ def plan(conn, parent_sku: str, kits: Decimal | int | None = None) -> dict[str, 
                          "alternatives": [{"sku": a, "part_number": by_sku[a]["part_number"], "make": by_sku[a]["make"],
                                            "description": by_sku[a]["description"], "stock": _f(stock.get(a))}
                                           for a in r["alternatives"]]})
+    last = conn.execute("""SELECT created_at, children FROM bom_kits WHERE kind = 'make' AND status = 'sent'
+                           AND parent_sku = %s ORDER BY created_at DESC LIMIT 1""", (sku,)).fetchone()
+    last_made = None
+    if last:   # the makes used in the last kit made from the platform (preselected when taking one apart)
+        used = {c["bom_sku"]: c["sku"] for c in last["children"] if c.get("sku") and c["sku"] != c.get("bom_sku")}
+        last_made = {"at": last["created_at"].astimezone().isoformat(), "other_makes": used}
     r = conn.execute("SELECT last_ok_at FROM sync_status WHERE name = 'stock'").fetchone()
     conn.commit()
-    return {"parent": {"sku": sku, "name": p["name"], "part_number": p["part_number"], "description": p["description"],
+    return {"last_made": last_made, "parent": {"sku": sku, "name": p["name"], "part_number": p["part_number"], "description": p["description"],
                        "make": p["make"], "stock": _f(stock.get(sku))},
             "ok": not why, "why": why, "kits": _f(n), "children": children,
             "stock_at": r["last_ok_at"].astimezone().isoformat() if r and r["last_ok_at"] else None}
@@ -174,33 +181,35 @@ def _text(v: Any, n: int) -> str:
     return " ".join(str(v or "").split())[:n]
 
 
-def _key(parent: str, kits: Any, d: Any, party: str, po: str, children: list[dict]) -> tuple:
+def _key(kind: str, parent: str, kits: Any, d: Any, party: str, po: str, children: list[dict]) -> tuple:
     def num(v):
         try:
             return Decimal(str(v))
         except (InvalidOperation, ValueError):
             return Decimal(-1)
-    return (parent.upper(), num(kits), str(d), party.upper(), po.upper(),
+    return (kind, parent.upper(), num(kits), str(d), party.upper(), po.upper(),
             tuple(sorted((str(c.get("sku") or "").upper(), num(c.get("qty"))) for c in children)))
 
 
 def _out(r) -> dict[str, Any]:
-    return {"id": r["id"], "created_at": r["created_at"].astimezone().isoformat(), "username": r["username"],
+    return {"id": r["id"], "kind": r["kind"], "created_at": r["created_at"].astimezone().isoformat(), "username": r["username"],
             "parent_sku": r["parent_sku"], "parent_name": r["parent_name"], "quantity": _f(Decimal(r["quantity"])),
             "kit_date": r["kit_date"].isoformat(), "party": r["party"], "po_number": r["po_number"],
             "children": r["children"], "status": r["status"], "out_first_row": r["out_first_row"],
             "out_rows": r["out_rows"], "in_row": r["in_row"], "warning": r["warning"], "error": r["error"]}
 
 
-def check(conn, data: dict[str, Any], today: date | None = None) -> dict[str, Any]:
-    """Everything the platform can check before the sheet: the kit to write, or KitError."""
+def check(conn, data: dict[str, Any], today: date | None = None, kind: str = "make") -> dict[str, Any]:
+    """Everything the platform can check before the sheet: the kit to write, or KitError.
+    kind "make": every child item needs the stock; "apart": the parent needs the stock (the children come back)."""
     today = today or date.today()
+    what = "Kits to take apart" if kind == "apart" else "Kits to make"
     try:
         kits = Decimal(str(data.get("quantity")))
     except (InvalidOperation, ValueError):
-        raise KitError("Kits to make: give a number.") from None
+        raise KitError(f"{what}: give a number.") from None
     if not kits.is_finite() or kits <= 0 or kits != kits.to_integral_value() or kits > MAX_KITS:
-        raise KitError(f"Kits to make must be a whole number from 1 to {MAX_KITS}.")
+        raise KitError(f"{what} must be a whole number from 1 to {MAX_KITS}.")
     try:
         d = date.fromisoformat(str(data.get("date") or today.isoformat()))
     except ValueError:
@@ -233,7 +242,9 @@ def check(conn, data: dict[str, Any], today: date | None = None) -> dict[str, An
                     "other_make": use != c["sku"], "same_part": use == c["sku"] or use in {a["sku"] for a in c["alternatives"]},
                     "make": by_sku[use]["make"], "part_number": by_sku[use]["part_number"]})
         need[use] = need.get(use, Decimal(0)) + qty
-    stock = _stock(conn, list(need))
+    if kind == "apart":   # only the parent goes out
+        need = {parent: kits}
+    stock = _stock(conn, list(need) + [c["sku"] for c in out])
     conn.commit()
     short = [f"{s} needs {_f(q)}, has {_f(stock.get(s)) if stock.get(s) is not None else 'no stock figure'}"
              for s, q in need.items() if stock.get(s) is None or stock[s] < q]
@@ -243,12 +254,18 @@ def check(conn, data: dict[str, Any], today: date | None = None) -> dict[str, An
     for c in out:
         c["stock"] = _f(stock.get(c["sku"]))
     return {"parent_sku": parent, "parent_name": pl["parent"]["name"], "quantity": kits, "date": d,
-            "party": _text(data.get("party"), 200), "po_number": _text(data.get("po_number"), 100), "children": out}
+            "party": _text(data.get("party"), 200),
+            "po_number": "REVERSE BOM" if kind == "apart" else _text(data.get("po_number"), 100), "children": out}
 
 
-def make(conn, sheet, data: dict[str, Any], username: str = "", today: date | None = None) -> dict[str, Any]:
-    """Make kits: check, then the sheet's script writes the child Out rows and the parent In row.
+def make(conn, sheet, data: dict[str, Any], username: str = "", today: date | None = None, kind: str = "make") -> dict[str, Any]:
+    """Make kits (kind "make"): the child Out rows, then the parent In row. Take kits apart (kind "apart", the user's
+    answers 2026-11-30): the parent Out, then the children back In, all in In/Out (Manual)1 with "REVERSE BOM".
     {"status": "ok", "kit"} / {"status": "client_not_in_list", "clients"} / check_only; KitError when refused."""
+    if kind not in ("make", "apart"):
+        raise KitError("Unknown kind.")
+    button = "Take apart" if kind == "apart" else "Make kit"
+    feature = "unkit" if kind == "apart" else "kit"
     from app.local_purchase_sheet import LocalPurchaseSheetError
     from app.picklist_save import _same_name, clear_options_cache, sheet_options
     from app.picklist_sheet import KitSheetNoAnswer
@@ -259,25 +276,25 @@ def make(conn, sheet, data: dict[str, Any], username: str = "", today: date | No
         raise KitError("Missing request id: reload the page.") from None
     old = conn.execute("SELECT * FROM bom_kits WHERE request_id = %s", (rid,)).fetchone()
     conn.commit()
-    mine = _key(str(data.get("parent_sku") or ""), data.get("quantity"), data.get("date") or today.isoformat(),
-                _text(data.get("party"), 200), _text(data.get("po_number"), 100),
+    mine = _key(kind, str(data.get("parent_sku") or ""), data.get("quantity"), data.get("date") or today.isoformat(),
+                _text(data.get("party"), 200), "REVERSE BOM" if kind == "apart" else _text(data.get("po_number"), 100),
                 [{"sku": c.get("sku") or c.get("bom_sku"), "qty": None} for c in data.get("children") or []])
     if old:
-        theirs = _key(old["parent_sku"], old["quantity"], old["kit_date"].isoformat(), old["party"], old["po_number"],
+        theirs = _key(old["kind"], old["parent_sku"], old["quantity"], old["kit_date"].isoformat(), old["party"], old["po_number"],
                       [{"sku": c["sku"], "qty": None} for c in old["children"]])
         if old["status"] == "sent":
             if mine != theirs:
-                raise RequestReused(f"This form was already used to make {_f(Decimal(old['quantity']))} × {old['parent_sku']}. "
-                                    "Nothing was saved now. Press Make kit again: it is saved as a new kit.")
+                raise RequestReused(f"This form was already used for {_f(Decimal(old['quantity']))} × {old['parent_sku']}. "
+                                    f"Nothing was saved now. Press {button} again: it is saved as a new one.")
             return {"status": "ok", "kit": _out(old), "already": True}
         if mine != theirs and NOT_WRITTEN not in (old["error"] or "") and not (old["error"] or "").startswith("not written:"):
             raise RequestReused("The last try of this kit did not finish, and it was changed since. Nothing was saved now. "
-                                "Check In/Out (Manual)1 and In/Out (Form) first, then press Make kit again.")
-    k = check(conn, data, today)
+                                f"Check In/Out (Manual)1 and In/Out (Form) first, then press {button} again.")
+    k = check(conn, data, today, kind)
     opts = sheet_options(sheet)
-    if "kit" not in (opts.get("features") or []):
+    if feature not in (opts.get("features") or []):
         opts = sheet_options(sheet, refresh=True)
-        if "kit" not in (opts.get("features") or []):
+        if feature not in (opts.get("features") or []):
             raise KitError(OLD_SCRIPT)
     clients = opts.get("clients")
     if k["party"] and clients is not None:
@@ -289,20 +306,20 @@ def make(conn, sheet, data: dict[str, Any], username: str = "", today: date | No
                  "party": k["party"], "po_number": k["po_number"],
                  "children": [{"sku": c["sku"], "quantity": c["qty"]} for c in k["children"]]}
     if data.get("check_only"):
-        return {**sheet.save_kit(rid, sheet_kit, check_only=True), "check_only": True}
-    fields = (username[:60], k["parent_sku"], k["parent_name"][:300], k["quantity"], k["date"], k["party"], k["po_number"],
+        return {**sheet.save_kit(rid, sheet_kit, check_only=True, apart=kind == "apart"), "check_only": True}
+    fields = (kind, username[:60], k["parent_sku"], k["parent_name"][:300], k["quantity"], k["date"], k["party"], k["po_number"],
               json.dumps(k["children"]))
     with conn.transaction():
         if old:
             if old["status"] == "sending" and old["updated_at"] > datetime.now(old["updated_at"].tzinfo) - timedelta(minutes=3):
                 raise KitError("This kit is being saved right now. Wait a moment, then reload.")
-            conn.execute("""UPDATE bom_kits SET username = %s, parent_sku = %s, parent_name = %s, quantity = %s, kit_date = %s,
+            conn.execute("""UPDATE bom_kits SET kind = %s, username = %s, parent_sku = %s, parent_name = %s, quantity = %s, kit_date = %s,
                             party = %s, po_number = %s, children = %s, status = 'sending', attempts = attempts + 1,
                             error = NULL, updated_at = now() WHERE id = %s""", (*fields, old["id"]))
             kid = old["id"]
         else:
-            kid = conn.execute("""INSERT INTO bom_kits (username, parent_sku, parent_name, quantity, kit_date, party, po_number,
-                                  children, request_id) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id""",
+            kid = conn.execute("""INSERT INTO bom_kits (kind, username, parent_sku, parent_name, quantity, kit_date, party,
+                                  po_number, children, request_id) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id""",
                                (*fields, rid)).fetchone()["id"]
 
     def failed(msg: str) -> None:
@@ -310,10 +327,10 @@ def make(conn, sheet, data: dict[str, Any], username: str = "", today: date | No
         conn.execute("UPDATE bom_kits SET status = 'failed', error = %s, updated_at = now() WHERE id = %s", (msg[:500], kid))
         conn.commit()
     try:
-        ans = sheet.save_kit(rid, sheet_kit)
+        ans = sheet.save_kit(rid, sheet_kit, apart=kind == "apart")
     except KitSheetNoAnswer as exc:
         failed(str(exc))
-        raise KitError(f"No clear answer from the sheet ({exc}). The kit may or may not be written: press Make kit "
+        raise KitError(f"No clear answer from the sheet ({exc}). It may or may not be written: press {button} "
                        "again with nothing changed (it can't be saved twice).") from None
     except LocalPurchaseSheetError as exc:
         if "unknown action" in str(exc).lower():
