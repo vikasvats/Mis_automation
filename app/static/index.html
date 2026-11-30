@@ -3516,10 +3516,12 @@ async function openKit(sku) {
     $("kit_stock_at").textContent = d.stock_at ? `Stock as read from the IMS sheet at ${new Date(d.stock_at).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })}, less kits made since.` : "";
     renderKit();
   } catch (e) { if (my === kitSeq) kitMsg(esc(e.message), "err"); }
-  if (kitClients === null) {   // the names column K of In/Out takes (null = any name)
-    api("/picklist/options?customer=").then((o) => {
-      kitClients = o.clients || [];
+  if (kitClients === null) {   // column K's list, or (K takes any name) the names already used in In/Out
+    kitClients = [];
+    api("/bom/kit/parties").then((o) => {
+      kitClients = o.names || [];
       $("kit_parties").innerHTML = kitClients.map((c) => `<option value="${esc(c)}">`).join("");
+      $("kit_party").placeholder = o.strict ? "optional: a name from the list" : "optional: pick or type a name";
     }).catch(() => { kitClients = null; });
   }
 }

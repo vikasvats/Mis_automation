@@ -336,6 +336,44 @@ def make(conn, sheet, data: dict[str, Any], username: str = "", today: date | No
     return {"status": "ok", "kit": _out(row)}
 
 
+def parties(conn, sheet) -> dict[str, Any]:
+    """Names for the Party box. Column K of In/Out (Manual)1 with a strict dropdown: only its names (strict=True).
+    K takes any name ("Show a warning", the sheet today): the names already written in K (most used first), then the
+    names of K's dropdown the platform learned earlier; a new name can still be typed.
+    Never waits for Google (asking the script takes ~10 s): its last answer if the platform has one, else it is asked
+    in the background for next time. Saving checks column K anyway (the platform, then the script)."""
+    import threading
+    import time
+
+    from app.picklist_save import _opts_cache, known_k_list, sheet_options
+    clients = None
+    if sheet is not None:
+        cached = _opts_cache.get("data")
+        if cached is not None:
+            clients = cached.get("clients")
+        if cached is None or time.time() - _opts_cache.get("at", 0) > 300:
+            def ask():
+                try:
+                    sheet_options(sheet, refresh=True)
+                except Exception:   # not reachable now: the names in the platform still help
+                    pass
+            threading.Thread(target=ask, daemon=True).start()
+    if clients:
+        return {"names": clients, "strict": True}
+    used = [r["p"] for r in conn.execute("""SELECT mode() WITHIN GROUP (ORDER BY trim(party)) AS p FROM stock_moves WHERE source = 'manual'
+                                            AND coalesce(trim(party), '') <> '' GROUP BY upper(trim(party))
+                                            ORDER BY count(*) DESC, 1 LIMIT 2000""").fetchall()]
+    learned = known_k_list(conn) or []
+    seen, names = set(), []
+    for n in used + sorted(learned, key=str.upper):
+        k = " ".join(n.split()).upper()
+        if k and k not in seen:
+            seen.add(k)
+            names.append(" ".join(n.split()))
+    conn.commit()
+    return {"names": names, "strict": False}
+
+
 def recent(conn, limit: int = 50) -> list[dict[str, Any]]:
     rows = conn.execute("SELECT * FROM bom_kits ORDER BY created_at DESC LIMIT %s", (limit,)).fetchall()
     conn.commit()

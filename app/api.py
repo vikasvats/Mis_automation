@@ -704,6 +704,20 @@ def bom_kit_make(body: KitIn, request: Request) -> dict:
     return res
 
 
+@app.get("/bom/kit/parties")
+def bom_kit_parties() -> dict:
+    """Names for the Make kit Party box (column K's list, or the names used in In/Out when K takes any name)."""
+    from app import bom_kit
+    from app.local_purchase_sheet import LocalPurchaseSheetNotConfigured
+    from app.picklist_sheet import get_picklist_sheet
+    try:
+        sheet = get_picklist_sheet()
+    except LocalPurchaseSheetNotConfigured:
+        sheet = None
+    with connect() as conn:
+        return bom_kit.parties(conn, sheet)
+
+
 @app.get("/bom/kits")
 def bom_kits(limit: int = 50) -> dict:
     """Kits made from the platform, the newest first."""

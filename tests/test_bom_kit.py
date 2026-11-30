@@ -204,3 +204,25 @@ def test_kit_api(kit_db, monkeypatch):
     assert r.status_code == 200 and r.json()["kit"]["status"] == "sent"
     assert c.post("/bom/kit", json=body(quantity=5)).status_code == 422          # short of stock
     assert c.get("/bom/kits").json()["kits"][0]["parent_sku"] == "AE2853"
+
+
+def test_party_names(kit_db):
+    """Column K takes any name (the sheet today): the names used in In/Out (most used first), then K's learned list."""
+    from app.picklist_save import learn_k_list
+    for i, p in enumerate(["Internal Stock", "MEGHA ENGG", "internal stock ", "Internal Stock"]):
+        kit_db.execute("INSERT INTO stock_moves (source, sheet_row, sku, direction, party) VALUES ('manual', %s, 'AE1', 'out', %s)", (i + 2, p))
+    kit_db.commit()
+    learn_k_list(kit_db, ["ZETA LTD", "MEGHA ENGG"], "test")
+    import time
+    r = bom_kit.parties(kit_db, FakeSheet(clients=None))
+    assert r == {"names": ["Internal Stock", "MEGHA ENGG", "ZETA LTD"], "strict": False}
+    assert bom_kit.parties(kit_db, None)["names"][0] == "Internal Stock"
+    clear_options_cache()
+    strict = FakeSheet(clients=["A", "B"])
+    first = bom_kit.parties(kit_db, strict)        # never waits for the script: the platform's names first ...
+    assert first["strict"] is False and first["names"][0] == "Internal Stock"
+    for _ in range(50):                             # ... the script is asked in the background
+        if bom_kit.parties(kit_db, strict)["strict"]:
+            break
+        time.sleep(0.05)
+    assert bom_kit.parties(kit_db, strict) == {"names": ["A", "B"], "strict": True}
