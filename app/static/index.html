@@ -866,7 +866,32 @@
     <nav class="dtabs" id="bom_tabs">
       <button data-bomv="parents" class="on">BOM products <span class="cnt" id="bom_np"></span></button>
       <button data-bomv="all">All products <span class="cnt" id="bom_na"></span></button>
+      <button data-bomv="kits">Kits made</button>
     </nav>
+    <!-- Make kit: the child items go Out in In/Out (Manual)1 with "BOM" in P.O. NUMBER, then the parent comes In
+         through In/Out (Form) (the user's process, 2026-11-30). Written through the PICKLIST sheet's script. -->
+    <div class="card" id="kit_box" hidden style="margin-top:12px;border:2px solid var(--accent)">
+      <div class="bar" style="align-items:baseline">
+        <h3 style="margin:0">🔧 Make kit: <span id="kit_title"></span></h3>
+        <span class="hint" id="kit_sub"></span><span style="flex:1"></span>
+        <button id="kit_close" title="Close without saving">✕ Close</button>
+      </div>
+      <div class="bar" style="margin-top:8px">
+        <label>Kits to make <input id="kit_qty" type="number" min="1" step="1" value="1" class="po-in" style="width:90px"></label>
+        <label>Date <input id="kit_date" type="date" class="po-in" style="width:auto"></label>
+        <label title="Optional. In/Out (Manual)1 column K and In/Out (Form) PARTY NAME. Column K only takes the names of its dropdown.">Party
+          <input id="kit_party" list="kit_parties" autocomplete="off" placeholder="optional, e.g. Internal Stock" class="po-in" style="width:240px"></label>
+        <datalist id="kit_parties"></datalist>
+        <label title="Optional. The P.O. NUMBER of the parent's In row in In/Out (Form). The child rows always get BOM.">P.O. no. (parent row)
+          <input id="kit_po" autocomplete="off" placeholder="optional" class="po-in" style="width:170px"></label>
+      </div>
+      <table style="margin-top:8px"><thead><tr><th>#</th><th>Child item to take out</th><th>Part No. · Make</th><th class="num">Per kit</th>
+        <th class="num">Need</th><th class="num" title="IMS stock as last read, less the kits made since">Stock</th><th class="num">Left after</th></tr></thead>
+        <tbody id="kit_rows"></tbody></table>
+      <p class="hint" id="kit_what"></p>
+      <div class="bar"><button id="kit_save" class="primary">Save to sheet</button><span class="hint" id="kit_stock_at"></span></div>
+      <div id="kit_msg" class="msg" hidden></div>
+    </div>
     <div class="bar" style="margin-top:12px">
       <input id="bom_q" type="text" autocomplete="off" placeholder="Find SKU, part no. or name" style="margin:0;max-width:340px;padding:8px 10px;font-size:15px">
       <select id="bom_only" class="po-in" style="width:auto" hidden>
@@ -891,7 +916,7 @@
         <tbody id="bom_rows"><tr><td colspan="8" class="hint">Loading…</td></tr></tbody>
       </table></div>
       <p class="hint">Click a BOM product to see its child items. <b>Ready (IMS)</b> = finished BOM products in stock (the parent SKU's own IMS stock: 0 until a kit is made). <b>Can make from child items</b> = how many could be made from the child items in stock now.
-        In In/Out (Manual)1 a kit is made by taking the child items Out with <b>BOM</b> in the reference column; the parent then goes Out to the client.
+        <b>Make kit</b> (inside a BOM product) takes the child items Out in In/Out (Manual)1 with <b>BOM</b> in P.O. NUMBER, then puts the parent In through In/Out (Form).
         The list comes from the <b>Raw</b> tab of the AEE BOM / Full Kitting sheet; fix a BOM there, then upload the sheet again.</p>
     </div>
     <div id="bom_all_box" hidden>
@@ -900,6 +925,13 @@
         <tbody id="bom_all"></tbody>
       </table></div>
       <div class="bar" style="margin-top:8px"><button id="bom_more" hidden>Show more</button><span class="hint" id="bom_all_note"></span></div>
+    </div>
+    <div id="bom_kits_box" hidden>
+      <div class="card"><table>
+        <thead><tr><th>When</th><th>Who</th><th>Kit (parent In)</th><th class="num">Kits</th><th>Child items taken Out</th><th>Party · P.O.</th><th>Sheet rows</th><th>Status</th></tr></thead>
+        <tbody id="bom_kits"></tbody>
+      </table></div>
+      <p class="hint">Kits made from the platform (the newest first). Kits made by hand in the sheet are not listed here.</p>
     </div>
   </section>
 
@@ -1313,7 +1345,7 @@ $("refresh").addEventListener("click", () => navOpen(false));
 // Each cell gets its column name (data-label, from the table head) so the phone layout can show it above the box.
 // The computer layout is unchanged: it only uses the table head.
 const STACK_TBODIES = ["po_rows", "im_rows", "invrows", "bulkrows", "pk_rows", "lp_rows", "lpf_rows", "oe_rows",
-                       "po_recent", "im_recent", "pk_recent", "lph_rows", "us_rows", "bom_all", "bom_rows"];   // + the recent-entry lists and Users
+                       "po_recent", "im_recent", "pk_recent", "lph_rows", "us_rows", "bom_all", "bom_rows", "kit_rows", "bom_kits"];   // + the recent-entry lists and Users
 const STACK_FULL = /^(item|searched|on document|description|delivery|client)/i;   // these cells take the card's whole width
 function stackLabels(tbody) {
   const table = tbody.closest("table"), head = table?.tHead?.rows[0];
@@ -1986,7 +2018,7 @@ setInterval(refreshDateWords, 500);
 for (const id of DATE_BOXES) $(id).addEventListener("input", refreshDateWords);
 
 // A random id (UUID v4). crypto.randomUUID() exists only on https / localhost; teammates open the platform
-// over plain http on the office Wi-Fi (http://192.168.1.22:8000), so build it from getRandomValues there.
+// over plain http on the office Wi-Fi (http://<this PC>:8000), so build it from getRandomValues there.
 const newId = () => {
   if (window.crypto && typeof crypto.randomUUID === "function") { try { return crypto.randomUUID(); } catch { /* not a secure page */ } }
   const b = crypto.getRandomValues(new Uint8Array(16));
@@ -3342,7 +3374,8 @@ function openBom() {
   $("bom_upl").hidden = me.auth !== false && me.role !== "admin";   // uploading replaces the list: admins only
   loadBom();
   if (bomView === "all") loadBomAll();
-  else if (!$("bom_na").textContent)   // the count on the "All products" tab before it is opened
+  else if (bomView === "kits") loadKits();
+  if (bomView !== "all" && !$("bom_na").textContent)   // the count on the "All products" tab before it is opened
     api("/bom/products?limit=1").then((d) => { if (!$("bom_na").textContent) $("bom_na").textContent = d.total; }).catch(() => {});
 }
 async function loadBom() {
@@ -3403,7 +3436,12 @@ function renderBom() {
       <td class="num">${p.sku ? stockCell(p.stock) : ""}</td>
       <td class="num">${p.can_make == null ? `<span class="hint" title="Not known: a child item is not clear, has no quantity or no stock figure, or the BOM is written twice in the sheet">–</span>` : `<b>${num(p.can_make)}</b>`}</td>
       <td>${p.problems ? `<span class="chip dym">${p.problems} to fix</span>` : `<span class="chip ok">OK</span>`}</td></tr>`;
-    if (open) h += `<tr class="rec-detail"><td colspan="8"><div class="rec-box"><table><thead><tr><th>#</th><th>Child SKU</th><th>Part No.</th>
+    const canKit = p.sku && !p.problems && p.blocks === 1;
+    if (open) h += `<tr class="rec-detail"><td colspan="8"><div class="rec-box">
+      <div class="bar" style="margin-bottom:8px">${canKit
+        ? `<button class="primary" data-kit="${esc(p.sku)}" title="Take the child items Out (BOM) and put ${esc(p.sku)} In">🔧 Make kit</button>`
+        : `<span class="hint">${p.sku ? "Fix this BOM in the Kitting sheet (and upload it again) before making kits here." : "This BOM product has no SKU in the sheet: kits can't be made here."}</span>`}</div>
+      <table><thead><tr><th>#</th><th>Child SKU</th><th>Part No.</th>
       <th>Description</th><th>Make</th><th>Location</th><th class="num">Qty per 1</th><th>Unit</th><th class="num">Stock now</th>
       <th class="num" title="How many BOM products this child item's stock is enough for">Enough for</th><th>Note</th></tr></thead>
       <tbody>${bomChildRows(p)}</tbody></table></div></td></tr>`;
@@ -3411,6 +3449,8 @@ function renderBom() {
   }).join("") || `<tr><td colspan="8" class="hint">${d.parents.length ? "No BOM product matches." : "No BOM list yet."}</td></tr>`;
 }
 $("bom_rows").addEventListener("click", (e) => {
+  const kb = e.target.closest("[data-kit]");
+  if (kb) { openKit(kb.dataset.kit); return; }
   const tr = e.target.closest("tr[data-bomk]");
   if (!tr) return;
   const k = tr.dataset.bomk;
@@ -3448,9 +3488,150 @@ $("bom_all").addEventListener("click", (e) => {   // open that BOM product in "B
 function bomSetView(v) {
   bomView = v;
   $("bom_tabs").querySelectorAll("button").forEach((b) => b.classList.toggle("on", b.dataset.bomv === v));
-  $("bom_parents_box").hidden = v !== "parents"; $("bom_all_box").hidden = v !== "all";
-  $("bom_show").hidden = v !== "parents"; $("bom_only").hidden = v !== "all";
-  if (v === "parents") renderBom(); else loadBomAll();
+  $("bom_parents_box").hidden = v !== "parents"; $("bom_all_box").hidden = v !== "all"; $("bom_kits_box").hidden = v !== "kits";
+  $("bom_show").hidden = v !== "parents"; $("bom_only").hidden = v !== "all"; $("bom_q").hidden = v === "kits";
+  if (v === "parents") renderBom(); else if (v === "all") loadBomAll(); else loadKits();
+}
+
+// ---------- Make kit ----------
+// The plan comes from /bom/kit/plan (per kit, stock as last read less the kits made since, other makes of the same
+// part). Staff may take another make of a child (the user's answer, 2026-11-30): the other makes of the same part
+// are listed with their stock; "Other SKU…" takes any SKU of the ITEM LIST (checked when saving).
+let kitPlan = null, kitReqId = null, kitChoice = {}, kitSeq = 0, kitClients = null;
+async function openKit(sku) {
+  const my = ++kitSeq;
+  $("kit_box").hidden = false; $("kit_msg").hidden = true;
+  $("kit_title").textContent = sku; $("kit_sub").textContent = "Loading…"; $("kit_rows").innerHTML = "";
+  $("kit_qty").value = 1; $("kit_date").value = todayISO(); $("kit_date").max = todayISO();
+  $("kit_party").value = ""; $("kit_po").value = "";
+  kitReqId = newId(); kitChoice = {}; kitPlan = null;
+  $("kit_box").scrollIntoView({ behavior: "smooth", block: "start" });
+  try {
+    const d = await api(`/bom/kit/plan?sku=${encodeURIComponent(sku)}`);
+    if (my !== kitSeq) return;
+    kitPlan = d;
+    const p = d.parent;
+    $("kit_title").textContent = `${p.sku} · ${p.part_number || p.name}`;
+    $("kit_sub").textContent = `${p.description || ""}${p.make ? " · " + p.make : ""} · ready now: ${p.stock == null ? "–" : num(p.stock)}`;
+    $("kit_stock_at").textContent = d.stock_at ? `Stock as read from the IMS sheet at ${new Date(d.stock_at).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })}, less kits made since.` : "";
+    renderKit();
+  } catch (e) { if (my === kitSeq) kitMsg(esc(e.message), "err"); }
+  if (kitClients === null) {   // the names column K of In/Out takes (null = any name)
+    api("/picklist/options?customer=").then((o) => {
+      kitClients = o.clients || [];
+      $("kit_parties").innerHTML = kitClients.map((c) => `<option value="${esc(c)}">`).join("");
+    }).catch(() => { kitClients = null; });
+  }
+}
+function kitMsg(html, cls) { const m = $("kit_msg"); m.hidden = !html; m.className = "msg" + (cls ? " " + cls : ""); m.innerHTML = html; }
+const kitQty = () => { const n = Number($("kit_qty").value); return Number.isInteger(n) && n > 0 && n <= 10000 ? n : null; };
+function kitRowsNow() {   // [{c, use, alt, stock, need}] for what is chosen now
+  const n = kitQty();
+  return (kitPlan?.children || []).map((c) => {
+    const use = kitChoice[c.sku] || c.sku;
+    const alt = use === c.sku ? null : c.alternatives.find((a) => a.sku === use) || { sku: use, other: true };
+    const stock = use === c.sku ? c.stock : alt.other ? null : alt.stock;
+    return { c, use, alt, stock, need: n == null ? null : Math.round(c.per_kit * n * 1000) / 1000 };
+  });
+}
+function renderKit() {
+  if (!kitPlan) return;
+  const rows = kitRowsNow();
+  // the same SKU chosen for two lines: their needs together against its stock
+  const total = {};
+  rows.forEach((r) => { total[r.use] = (total[r.use] || 0) + (r.need || 0); });
+  $("kit_rows").innerHTML = rows.map((r, i) => {
+    const c = r.c;
+    const opts = [`<option value="${esc(c.sku)}">${esc(c.sku)} · ${esc(c.make || "")} (BOM)</option>`]
+      .concat(c.alternatives.map((a) => `<option value="${esc(a.sku)}"${r.use === a.sku ? " selected" : ""}>${esc(a.sku)} · ${esc(a.make || "")} · stock ${a.stock == null ? "–" : num(a.stock)}</option>`))
+      .concat(r.alt?.other ? [`<option value="${esc(r.use)}" selected>${esc(r.use)} (typed)</option>`] : [])
+      .concat([`<option value="__other">Other SKU…</option>`]).join("");
+    const left = r.stock == null || r.need == null ? null : r.stock - total[r.use];
+    const short = r.need != null && (r.stock == null ? !r.alt?.other : left < 0);
+    const pn = r.alt ? (r.alt.other ? "checked when saving" : `${esc(r.alt.part_number || "")} · ${esc(r.alt.make || "")}`) : `${esc(c.part_number || c.name)} · ${esc(c.make || "")}`;
+    return `<tr${short ? ' style="background:var(--bad-bg)"' : ""}><td>${i + 1}</td>
+      <td><select class="po-in" data-kitc="${esc(c.sku)}" style="width:auto;max-width:100%">${opts}</select>
+        ${r.alt ? `<div class="sup"><span class="chip dym">other make</span> instead of ${esc(c.sku)}</div>` : ""}</td>
+      <td class="desc">${pn}<div class="sup">${esc(c.description || "")}</div></td>
+      <td class="num">${num(c.per_kit, 3)}</td><td class="num"><b>${r.need == null ? "–" : num(r.need, 3)}</b></td>
+      <td class="num">${r.alt?.other ? `<span class="hint">?</span>` : stockCell(r.stock)}</td>
+      <td class="num">${left == null ? "" : short ? `<span class="chip bad">short ${num(-left, 3)}</span>` : num(left, 3)}</td></tr>`;
+  }).join("");
+  const n = kitQty(), anyShort = rows.some((r) => r.need != null && (r.stock == null ? !r.alt?.other : r.stock - total[r.use] < 0));
+  $("kit_what").innerHTML = !kitPlan.ok ? `<span class="warn">⚠ ${esc(kitPlan.why)}</span>` : n == null ? "Kits to make: a whole number from 1." :
+    `Saving writes <b>${rows.length} row${rows.length > 1 ? "s" : ""} Out</b> in In/Out (Manual)1 (the child items, <b>BOM</b> in P.O. NUMBER), ` +
+    `then <b>1 row In</b> in In/Out (Form): ${esc(kitPlan.parent.sku)} × ${n}.` + (anyShort ? ` <b style="color:var(--bad)">Not enough stock: nothing can be saved.</b>` : "");
+  $("kit_save").disabled = !kitPlan.ok || n == null || anyShort;
+}
+$("kit_rows").addEventListener("change", (e) => {
+  const s = e.target.closest("select[data-kitc]");
+  if (!s) return;
+  const bomSku = s.dataset.kitc;
+  if (s.value === "__other") {
+    const t = (prompt(`SKU to take out instead of ${bomSku} (it must be in the ITEM LIST):`, "") || "").trim().toUpperCase();
+    if (t && t !== bomSku) kitChoice[bomSku] = t; else if (t === bomSku) delete kitChoice[bomSku];
+  } else if (s.value === bomSku) delete kitChoice[bomSku];
+  else kitChoice[bomSku] = s.value;
+  kitReqId = newId();   // what is written changed: a new save
+  renderKit();
+});
+for (const id of ["kit_qty", "kit_date", "kit_party", "kit_po"]) $(id).addEventListener("input", () => { kitReqId = newId(); if (id === "kit_qty") renderKit(); });
+$("kit_close").addEventListener("click", () => { kitSeq++; kitPlan = null; $("kit_box").hidden = true; });
+$("kit_save").addEventListener("click", async () => {
+  if (!kitPlan) return;
+  const n = kitQty();
+  if (n == null) { kitMsg("Kits to make: a whole number from 1.", "err"); return; }
+  const rows = kitRowsNow(), party = $("kit_party").value.trim();
+  const others = rows.filter((r) => r.alt).map((r) => `${r.use} instead of ${r.c.sku}`);
+  if (!confirm(`Make ${n} × ${kitPlan.parent.sku}?\n\nOut in In/Out (Manual)1 (BOM):\n` +
+               rows.map((r) => `  ${r.use} × ${num(r.need, 3)}`).join("\n") +
+               `\n\nIn in In/Out (Form):\n  ${kitPlan.parent.sku} × ${n}` + (party ? `\n\nParty: ${party}` : "") +
+               (others.length ? `\n\nOther make: ${others.join(", ")}` : ""))) return;
+  const body = { request_id: kitReqId, parent_sku: kitPlan.parent.sku, quantity: n, date: $("kit_date").value || todayISO(),
+    party, po_number: $("kit_po").value.trim(), children: rows.map((r) => ({ bom_sku: r.c.sku, sku: r.use })) };
+  const btn = $("kit_save"); btn.disabled = true; btn.textContent = "Saving…"; kitMsg("Saving to the sheet… please wait", "");
+  try {
+    const res = await poFetch("/bom/kit", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    if (!res.ok) {
+      const d = res.data.detail;
+      if (d && d.code === "request_reused") { kitReqId = newId(); kitMsg(esc(d.message), "err"); return; }
+      throw new Error(detailText(d) || "Error " + res.status);
+    }
+    const r = res.data;
+    if (r.status === "client_not_in_list") {
+      kitClients = r.clients; $("kit_parties").innerHTML = r.clients.map((c) => `<option value="${esc(c)}">`).join("");
+      kitMsg(`Nothing was saved: column K of In/Out (Manual)1 only takes the names of its dropdown, and "${esc(r.client)}" is not one of them. ` +
+             `Pick a name from the list in Party (or leave Party empty).`, "dup");
+      return;
+    }
+    const k = r.kit;
+    kitMsg(`✓ Saved${r.already ? " (already, earlier)" : ""}: <b>${num(k.quantity)} × ${esc(k.parent_sku)}</b>. ` +
+           `In/Out (Manual)1 rows ${k.out_first_row}–${k.out_first_row + k.out_rows - 1} (child items Out, BOM) · In/Out (Form) row ${k.in_row} (parent In).` +
+           (k.warning ? `<br>⚠ ${esc(k.warning)}` : ""), k.warning ? "dup" : "ok");
+    kitReqId = newId();
+    const sku = kitPlan.parent.sku;
+    loadBom();
+    try { const d = await api(`/bom/kit/plan?sku=${encodeURIComponent(sku)}`); if (kitPlan?.parent.sku === sku) { kitPlan = d; renderKit(); } } catch { /* the message stays */ }
+  } catch (e) {
+    kitMsg(esc(e.message), "err");
+  } finally {
+    btn.textContent = "Save to sheet"; if (kitPlan) renderKit();
+  }
+});
+async function loadKits() {
+  $("bom_count").textContent = "";
+  try {
+    const d = await api("/bom/kits?limit=100");
+    $("bom_count").textContent = `${d.kits.length} kit save${d.kits.length === 1 ? "" : "s"}`;
+    $("bom_kits").innerHTML = d.kits.map((k) => `<tr><td>${esc(new Date(k.created_at).toLocaleString("en-IN"))}<div class="sup">date ${esc(k.kit_date)}</div></td>
+      <td>${esc(k.username || "")}</td><td><b>${esc(k.parent_sku)}</b><div class="sup">${esc(k.parent_name || "")}</div></td><td class="num"><b>${num(k.quantity)}</b></td>
+      <td class="desc">${k.children.map((c) => `${esc(c.sku)} × ${num(c.qty, 3)}${c.other_make ? ` <span class="chip dym" title="instead of ${esc(c.bom_sku)}">other make</span>` : ""}`).join("<br>")}</td>
+      <td>${esc(k.party || "")}${k.po_number ? `<div class="sup">P.O. ${esc(k.po_number)}</div>` : ""}</td>
+      <td class="desc">${k.status === "sent" ? `Manual1 ${k.out_first_row}–${k.out_first_row + k.out_rows - 1}<br>Form ${k.in_row}` : ""}</td>
+      <td>${k.status === "sent" ? `<span class="chip ok">saved</span>` : k.status === "failed" ? `<span class="chip bad" title="${esc(k.error || "")}">not saved</span><div class="sup">${esc((k.error || "").slice(0, 120))}</div>` : `<span class="chip dym">saving…</span>`}
+        ${k.warning ? `<div class="warn">⚠ ${esc(k.warning)}</div>` : ""}</td></tr>`).join("")
+      || `<tr><td colspan="8" class="hint">No kits made from the platform yet.</td></tr>`;
+  } catch (e) { $("bom_kits").innerHTML = `<tr><td colspan="8" class="hint">Could not load: ${esc(e.message)}</td></tr>`; }
 }
 $("bom_tabs").addEventListener("click", (e) => { const b = e.target.closest("button[data-bomv]"); if (b) bomSetView(b.dataset.bomv); });
 $("bom_q").addEventListener("input", () => {
@@ -3460,7 +3641,7 @@ $("bom_q").addEventListener("input", () => {
 $("bom_show").addEventListener("change", renderBom);
 $("bom_only").addEventListener("change", () => loadBomAll());
 $("bom_more").addEventListener("click", () => loadBomAll(true));
-$("bom_reload").addEventListener("click", () => { $("bom_msg").hidden = true; loadBom(); if (bomView === "all") loadBomAll(); });
+$("bom_reload").addEventListener("click", () => { $("bom_msg").hidden = true; loadBom(); if (bomView === "all") loadBomAll(); if (bomView === "kits") loadKits(); });
 $("bom_file").addEventListener("change", async (e) => {
   const f = e.target.files[0];
   e.target.value = "";

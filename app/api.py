@@ -648,6 +648,70 @@ async def bom_import(request: Request, file: UploadFile = File(...)) -> dict:
         raise HTTPException(status_code=422, detail=str(exc))
 
 
+# ---------- Make kit: child items Out in In/Out (Manual)1 ("BOM" in J), then the parent In in In/Out (Form) ----------
+class KitChildIn(BaseModel):
+    bom_sku: str = Field(max_length=60)
+    sku: str = Field(default="", max_length=60)   # another make taken instead of bom_sku ("" = the BOM's own SKU)
+
+
+class KitIn(BaseModel):
+    request_id: str = Field(max_length=60)
+    parent_sku: str = Field(max_length=60)
+    quantity: float
+    date: str | None = Field(default=None, max_length=20)
+    party: str = Field(default="", max_length=200)
+    po_number: str = Field(default="", max_length=100)
+    children: list[KitChildIn] = Field(default_factory=list, max_length=60)
+    check_only: bool = False
+
+
+@app.get("/bom/kit/plan")
+def bom_kit_plan(sku: str, qty: float | None = None) -> dict:
+    """What making `qty` kits of this BOM parent takes: each child, its stock, and the other makes of the same part."""
+    from app import bom_kit
+    from decimal import Decimal
+    if qty is not None and not (0 < qty <= float(bom_kit.MAX_KITS)):
+        raise HTTPException(status_code=422, detail=f"Kits to make must be from 1 to {bom_kit.MAX_KITS}.")
+    try:
+        with connect() as conn:
+            return bom_kit.plan(conn, sku[:60], Decimal(str(qty)) if qty is not None else None)
+    except bom_kit.KitError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+
+@app.post("/bom/kit")
+def bom_kit_make(body: KitIn, request: Request) -> dict:
+    """Make kit: written through the PICKLIST sheet's own script (append only)."""
+    from app import bom_kit
+    from app.local_purchase_sheet import LocalPurchaseSheetError, LocalPurchaseSheetNotConfigured
+    from app.picklist_sheet import get_picklist_sheet
+    try:
+        sheet = get_picklist_sheet()
+    except LocalPurchaseSheetNotConfigured as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+    user = _user_of(request)
+    try:
+        with connect() as conn:
+            res = bom_kit.make(conn, sheet, body.model_dump(), (user or {}).get("username", ""))
+    except bom_kit.RequestReused as exc:
+        raise HTTPException(status_code=409, detail={"message": str(exc), "code": "request_reused"})
+    except bom_kit.KitError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    except LocalPurchaseSheetError as exc:   # the options could not be read: nothing was written
+        raise HTTPException(status_code=502, detail=str(exc))
+    if res.get("status") == "ok" and not res.get("check_only") and not res.get("already"):
+        _refresh_after_save()
+    return res
+
+
+@app.get("/bom/kits")
+def bom_kits(limit: int = 50) -> dict:
+    """Kits made from the platform, the newest first."""
+    from app import bom_kit
+    with connect() as conn:
+        return {"kits": bom_kit.recent(conn, max(1, min(limit, 300)))}
+
+
 @app.get("/purchase/entries")
 def purchase_entries() -> dict:
     from app.local_purchase import recent_entries

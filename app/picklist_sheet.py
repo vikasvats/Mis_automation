@@ -26,7 +26,8 @@ class PicklistSheet(LocalPurchaseSheet):
         clients = data.get("clients")
         return {"customer_reqs": [str(x) for x in data.get("customer_reqs") or []],
                 "clients": [str(x) for x in clients] if isinstance(clients, list) else None,
-                "k_checked": data.get("k_checked") is True}
+                "k_checked": data.get("k_checked") is True,
+                "features": [str(x) for x in data.get("features") or []]}   # "kit": this version can make kits
 
     def customer_reqs(self) -> list[str]:
         """The CUSTOMER REQ. dropdown (B2 of the PICKLIST tab)."""
@@ -40,6 +41,20 @@ class PicklistSheet(LocalPurchaseSheet):
             return self._answer(requests.post(self.url, json=body, timeout=self.timeout))
         except requests.RequestException as exc:
             raise LocalPurchaseSheetError(f"Could not reach the PICKLIST sheet: {exc}") from None
+
+    def save_kit(self, request_id: str, kit: dict[str, Any], check_only: bool = False) -> dict[str, Any]:
+        """Make kit: child Out rows in In/Out (Manual)1 ("BOM" in J), then the parent In row in In/Out (Form).
+        {"status": "ok", "out_first_row", "out_rows", "in_row", "warning"?} or {"status": "client_not_in_list", ...}."""
+        body = {"action": "kit", "request_id": request_id, "kit": kit, "check_only": bool(check_only),
+                **({"token": self.token} if self.token else {})}
+        try:
+            return self._answer(requests.post(self.url, json=body, timeout=self.timeout))
+        except requests.RequestException as exc:
+            raise KitSheetNoAnswer(f"Could not reach the PICKLIST sheet: {exc}") from None
+
+
+class KitSheetNoAnswer(LocalPurchaseSheetError):
+    """Sent, but no clear answer came back: the kit may or may not be in the sheet (a retry with the same id is safe)."""
 
 
 def get_picklist_sheet() -> PicklistSheet:
