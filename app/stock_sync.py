@@ -92,7 +92,8 @@ def parse_stock(rows: list[list[str]]) -> dict[str, Decimal | None]:
 
 
 def sync_stock(conn, rows: list[list[str]] | None = None) -> dict[str, Any]:
-    _status(conn, "stock", last_try_at=datetime.now().astimezone())
+    started = datetime.now().astimezone()   # what this read can contain: everything written before it started
+    _status(conn, "stock", last_try_at=started)
     try:
         stock = parse_stock(rows if rows is not None else fetch_ims_rows())
         # A cut-off read from Google must never wipe most of the stock: far fewer SKUs than last time = refused.
@@ -109,7 +110,7 @@ def sync_stock(conn, rows: list[list[str]] | None = None) -> dict[str, Any]:
             for sku, cs in stock.items():
                 copy.write_row((sku, cs))
     now = datetime.now().astimezone()
-    _status(conn, "stock", last_ok_at=now, rows=len(stock), message=f"{len(stock)} SKUs")
+    _status(conn, "stock", last_ok_at=now, ok_started_at=started, rows=len(stock), message=f"{len(stock)} SKUs")
     return {"rows": len(stock), "synced_at": now.isoformat()}
 
 

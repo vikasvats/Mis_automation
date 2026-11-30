@@ -82,20 +82,18 @@ def _catalog(conn) -> tuple[dict[str, dict], dict[str, list[str]]]:
 
 
 # ---------------------------------------------------------------- stock (the last read, less the kits made since)
-READ_MARGIN = timedelta(seconds=90)   # Google's export may not have a row written just before the read started
-
-
 def _since_stock_read(conn) -> dict[str, Decimal]:
-    """Kits saved after the last stock read STARTED (less a margin): what they changed (children -, parent +), maybe
-    not in the stock figures yet. Better to count a kit twice for a minute than to let the same stock be used twice.
-    Both times are this PC's clock (sent_at is written from Python, like the stock read times)."""
-    r = conn.execute("SELECT last_ok_at, last_try_at FROM sync_status WHERE name = 'stock'").fetchone()
+    """Kits saved after the last stock read STARTED: what they changed (children -, parent +), not in the stock
+    figures yet. (A margin here counted every kit twice until the next read: the platform reads the stock right
+    after a save, so that read already has it.) Both times are this PC's clock (sent_at is written from Python)."""
+    r = conn.execute("SELECT last_ok_at, ok_started_at FROM sync_status WHERE name = 'stock'").fetchone()
     if not r or not r["last_ok_at"]:
         return {}
-    ok, tried = r["last_ok_at"], r["last_try_at"]
-    started = tried if tried and tried <= ok else ok - timedelta(minutes=5)   # a later try failed: start not known
+    # sent_at is noted after the sheet's script answered (it flushes before answering): a read that started later has
+    # the kit already. Not known when the read started (before migration 027): the end, less 5 minutes.
+    started = r["ok_started_at"] or r["last_ok_at"] - timedelta(minutes=5)
     rows = conn.execute("SELECT kind, parent_sku, quantity, children FROM bom_kits WHERE status = 'sent' AND sent_at > %s",
-                        (started - READ_MARGIN,)).fetchall()
+                        (started,)).fetchall()
     change: dict[str, Decimal] = {}
     for k in rows:
         sign = Decimal(-1) if k["kind"] == "apart" else Decimal(1)   # taken apart: parent -, children +

@@ -992,3 +992,14 @@ def test_purchase_reload_reads_in_out_now(data, monkeypatch):
     monkeypatch.setattr(d, "sync_moves", lambda conn: (_ for _ in ()).throw(RuntimeError("Google did not answer")))
     r3 = c.post("/purchase/reload")
     assert r3.status_code == 502 and "Google did not answer" in r3.json()["detail"]
+
+
+def test_kit_child_rows_are_not_sent_to_the_client(db):
+    """A kit made for a client: its child items go Out with "BOM" (and often the client's name in K). They are not a
+    delivery of those items to the client: an order for the same child SKU stays pending."""
+    manual = [MH, m("AE1", "Out", "10/11/2026", "2", "PLR Projects Pvt Ltd", "BOM"),
+              m("AE1", "Out", "10/11/2026", "1", "PLR Projects Pvt Ltd", "REVERSE BOM")]
+    d.sync_moves(db, manual=manual, imported=IMPORT)
+    d.sync_order_log(db, answer={"header": OL_HEAD, "first_row": 2,
+                                 "rows": [ol("AEE/ORD/643", "2026-11-05", "PLR Projects Pvt Ltd", "75", "AE1", 2)]})
+    assert d._order_lines(db)[0]["sent"] == 0

@@ -38,9 +38,20 @@ NOT_PURCHASE = re.compile(r"STOCK\s*CORRECTION|OLD\s*STOCK|INTERNAL|STOCK\s*TRAN
                           r"OFFICE\s*USE|ITR\s*CONVERT|RETURN|REPLAC|RECOVERED", re.I)
 
 
-def not_a_supplier(party: str | None) -> bool:
-    """An In row from this party is not a purchase: no supplier invoice, not a 'last supplier', not 'came in'."""
-    return party_key(party or "") in NOT_SUPPLIERS or bool(NOT_PURCHASE.search(party or ""))
+# Kit rows: a kit made (child items Out, "BOM") or taken apart ("REVERSE BOM"), by the platform's Make kit / Take kit
+# apart (P.O. NUMBER, column J) or by hand (staff sometimes write it in PARTY NAME, column K). Stock moves only:
+# never a sale, a purchase, a supplier or a dispatch to the client, whatever client name is in K.
+KIT_ROW = re.compile(r"^\s*(REVERSE\s*)?BOM\b", re.I)
+
+
+def kit_row(ref: str | None, party: str | None = None) -> bool:
+    return bool(KIT_ROW.match(ref or "") or KIT_ROW.match(party or ""))
+
+
+def not_a_supplier(party: str | None, ref: str | None = None) -> bool:
+    """An In row from this party is not a purchase: no supplier invoice, not a 'last supplier', not 'came in'.
+    Also every kit row (ref or party "BOM" / "REVERSE BOM"). Out rows: not a sale either."""
+    return party_key(party or "") in NOT_SUPPLIERS or bool(NOT_PURCHASE.search(party or "")) or kit_row(ref, party)
 
 
 class DashboardError(RuntimeError):
@@ -314,7 +325,7 @@ def invoice_needed(conn) -> list[dict[str, Any]]:
                            "j": r["ref"]})
         g["value"] += (r["qty"] or 0) * (r["unit_price"] or 0)
         g["marked"] = g["marked"] or bool(r["ref"])
-    out = [g for g in groups.values() if not not_a_supplier(g["party"])]   # STOCK CORRECTION, OLD STOCK ...: no invoice
+    out = [g for g in groups.values() if not not_a_supplier(g["party"], g["items"][0]["j"])]   # STOCK CORRECTION, OLD STOCK ...: no invoice
     for g in out:
         g["value"] = _n(g["value"])
         rows_ = [i["row"] for i in g["items"]]
@@ -335,7 +346,7 @@ def suppliers(conn, skus: list[str]) -> dict[str, list[dict[str, Any]]]:
                         (keys,)).fetchall()
     out: dict[str, dict[str, dict[str, Any]]] = defaultdict(dict)
     for r in rows:
-        if not_a_supplier(r["party"]):            # STOCK CORRECTION, ITR CONVERT ... are never "the last supplier"
+        if not_a_supplier(r["party"], r["ref"]):   # STOCK CORRECTION, ITR CONVERT, kit rows ... are never "the last supplier"
             continue
         s = out[r["sku"]].get(party_key(r["party"]))
         if s is None:
@@ -358,9 +369,10 @@ def _order_lines(conn) -> list[dict[str, Any]]:
     the order date. Each Out quantity is used once, the oldest order first."""
     lines = conn.execute("""SELECT * FROM order_log_lines WHERE ordered_qty > 0
                             ORDER BY order_date NULLS LAST, sheet_row""").fetchall()
-    outs = conn.execute("""SELECT sku, move_date, qty, ref, party, invoice_no FROM stock_moves
-                           WHERE source = 'manual' AND direction = 'Out' AND qty > 0
-                           ORDER BY move_date NULLS LAST, sheet_row""").fetchall()
+    outs = [o for o in conn.execute("""SELECT sku, move_date, qty, ref, party, invoice_no FROM stock_moves
+                                       WHERE source = 'manual' AND direction = 'Out' AND qty > 0
+                                       ORDER BY move_date NULLS LAST, sheet_row""").fetchall()
+            if not kit_row(o["ref"], o["party"])]   # a kit's child items going Out ("BOM") are not sent to the client
     # One invoice = one dispatch: rows of an invoice without a PO number take the PO written on its other rows
     # (only when that invoice carries exactly one PO / enquiry number).
     inv_refs: dict[str, set[str]] = defaultdict(set)

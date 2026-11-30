@@ -97,7 +97,7 @@ def _received(conn, skus: list[str]) -> dict[int, list[dict[str, Any]]]:
                              FROM stock_moves WHERE direction = 'In' AND upper(sku) = ANY(%s) AND move_date >= %s
                              AND party <> '' AND qty > 0 AND ref !~* '^\\s*RETURN'
                              ORDER BY move_date, source, sheet_row""", (skus, since)).fetchall():
-        if not not_a_supplier(m["party"]):   # STOCK CORRECTION, OLD STOCK, ITR CONVERT ... never "came in" for a to-buy item
+        if not not_a_supplier(m["party"], m["ref"]):   # STOCK CORRECTION, OLD STOCK, ITR CONVERT, REVERSE BOM ... never "came in"
             pools[m["sku"].upper()].append({"m": m, "left": m["qty"]})
     out: dict[int, list[dict[str, Any]]] = {}
     for r in reqs:  # the oldest request first; each In row is used once
@@ -452,7 +452,7 @@ def purchases(conn, q: str = "", days: int | None = 90, limit: int = 150) -> lis
     words = [w for w in (q or "").upper().split() if w]
     groups: dict[tuple, dict[str, Any]] = {}
     for r in rows:
-        if not_a_supplier(r["party"]):
+        if not_a_supplier(r["party"], r["ref"]):
             continue
         inv = (r["invoice_no"] or "").strip() or (r["ref"] or "").strip()
         need = not (r["invoice_no"] or "").strip() and (not (r["ref"] or "").strip() or bool(re.match(r"\s*NEED\s*INV", r["ref"], re.I)))

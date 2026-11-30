@@ -256,3 +256,36 @@ def test_take_kit_apart(kit_db):
     with pytest.raises(bom_kit.RequestReused):
         bom_kit.make(kit_db, sheet, b, "staff", kind="make")
     assert [k["kind"] for k in bom_kit.recent(kit_db)] == ["apart", "make"]
+
+
+def test_stock_read_right_after_a_kit_is_not_counted_twice(kit_db):
+    """After a save the platform reads the stock at once (it already has the kit): the kit must not be taken off again."""
+    sheet = FakeSheet()
+    bom_kit.make(kit_db, sheet, body(quantity=1, children=LJ), "staff")
+    assert {c["sku"]: c["stock"] for c in bom_kit.plan(kit_db, "AE2853")["children"]}["AE2024"] == 4   # 5 - 1 (not read yet)
+    stock_sync.sync_stock(kit_db, rows=[["SKU CODE", "Closing Stock"], ["AE2853", "2"], ["AE2024", "4"], ["AE3396", "61"]])
+    pl = bom_kit.plan(kit_db, "AE2853")
+    assert {c["sku"]: c["stock"] for c in pl["children"]}["AE2024"] == 4 and pl["parent"]["stock"] == 2
+
+
+def test_kit_rows_are_not_sales_purchases_or_suppliers(kit_db):
+    """BOM / REVERSE BOM rows (J or K, by the platform or by hand) only move stock: not a sale on the Accounts page,
+    not a purchase, never "the last supplier" (30/11: K = "BOM" showed as a sale to the party "BOM")."""
+    from datetime import date
+
+    from app.accounts import _sales
+    from app.dashboard import kit_row, suppliers
+    from app.local_purchase import purchases
+    d = date.today()
+    rows = [(2, "AE2024", "Out", "BOM", "CALIBER MINING"), (3, "AE3396", "Out", "", "BOM"),
+            (4, "AE2024", "In", "REVERSE BOM", "CALIBER MINING"), (5, "AE3396", "In", "REVERSE BOM", ""),
+            (6, "AE2024", "Out", "5800013084", "CALIBER MINING"), (7, "AE3396", "In", "", "BOMBAY TRADERS")]
+    for r, sku, dirn, ref, party in rows:
+        kit_db.execute("""INSERT INTO stock_moves (source, sheet_row, sku, direction, move_date, qty, ref, party, invoice_no)
+                          VALUES ('manual', %s, %s, %s, %s, 2, %s, %s, '')""", (r, sku, dirn, d, ref, party))
+    kit_db.commit()
+    assert kit_row("BOM") and kit_row("reverse bom") and kit_row("", "BOM") and not kit_row("", "BOMBAY TRADERS")
+    assert [g["po"] for g in _sales(kit_db, d)] == ["5800013084"]                      # only the real dispatch
+    assert [g["party"] for g in purchases(kit_db, "", 30)] == ["BOMBAY TRADERS"]      # only the real purchase
+    assert [s["party"] for s in suppliers(kit_db, ["AE2024", "AE3396"]).get("AE3396", [])] == ["BOMBAY TRADERS"]
+    assert "AE2024" not in suppliers(kit_db, ["AE2024"])
