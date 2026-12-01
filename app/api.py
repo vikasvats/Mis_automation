@@ -738,6 +738,21 @@ def bom_kit_parties() -> dict:
         return bom_kit.parties(conn, sheet)
 
 
+# ---------- Quotation (SAMPLE): rate suggestions per SKU; nothing is saved yet ----------
+class QuotePricesIn(BaseModel):
+    party: str = Field(default="", max_length=200)
+    skus: list[str] = Field(default_factory=list, max_length=300)
+
+
+@app.post("/quotation/prices")
+def quotation_prices(body: QuotePricesIn) -> dict:
+    """For each SKU: last sold to this party, last sold to anyone (Order_Log), last purchase cost (In/Out, IMPORT IN),
+    stock and location. Read-only."""
+    from app import quotation
+    with connect() as conn:
+        return quotation.suggest(conn, body.party, [s[:60] for s in body.skus])
+
+
 @app.get("/bom/kits")
 def bom_kits(limit: int = 50) -> dict:
     """Kits made from the platform, the newest first."""

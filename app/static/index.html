@@ -515,6 +515,7 @@
     <button data-page="board" title="Orders Dashboard"><span class="ico">&#9707;</span><span class="lbl">Orders Dashboard</span></button>
     <button data-page="work" title="Orders &amp; IMS" class="on"><span class="ico">&#9776;</span><span class="lbl">Orders &amp; IMS</span></button>
     <button data-page="bom" title="BOM: the child items of each kit / assembly" id="nav_bom"><span class="ico">&#10070;</span><span class="lbl">BOM</span></button>
+    <button data-page="quote" title="Quotation (sample): make a quotation from the item list with rate suggestions" id="nav_quote"><span class="ico">&#8377;</span><span class="lbl">Quotation</span></button>
     <button data-page="edits" title="Edit history: who changed what in the sheets from the platform" id="nav_edits"><span class="ico">&#9998;</span><span class="lbl">Edit history</span></button>
     <button data-page="accounts" title="Accounts: enter in Tally" hidden id="nav_accounts"><span class="ico">&#8377;</span><span class="lbl">Accounts</span></button>
     <button data-page="users" title="Users (admin)" hidden id="nav_users"><span class="ico">&#9881;</span><span class="lbl">Users</span></button>
@@ -946,6 +947,48 @@
     </div>
   </section>
 
+  <!-- QUOTATION (SAMPLE, 2026-12-01): build a quotation from the item list with rate suggestions; nothing is saved or sent -->
+  <section id="tab-quote" hidden>
+    <div class="msg dup" style="margin:0 0 12px"><b>Sample.</b> Try it with real items: rates, stock and margins come from the platform's data.
+      Nothing is saved or sent yet: quotation numbers, approval and saving come once you decide how they should work.</div>
+    <div class="card" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:10px 14px">
+      <label>Party / client<input id="qt_party" list="qt_parties" autocomplete="off" class="po-in" placeholder="Choose or type the client"></label>
+      <datalist id="qt_parties"></datalist>
+      <label>City<input id="qt_city" class="po-in" autocomplete="off" placeholder="e.g. Hyderabad"></label>
+      <label>Quotation date<input id="qt_date" type="date" class="po-in"></label>
+      <label>Valid until<input id="qt_valid" type="date" class="po-in"></label>
+      <label>Quotation no.<input id="qt_no" class="po-in" disabled placeholder="given when saved (to decide)"></label>
+      <label>Indent / enquiry ref. (optional)<input id="qt_ref" class="po-in" autocomplete="off"></label>
+      <label>Payment terms<input id="qt_pay" class="po-in" value="30 Days"></label>
+      <label>Prices<input id="qt_prices" class="po-in" value="FOR Godown"></label>
+      <label>Freight terms<input id="qt_freight_t" class="po-in" value="Included"></label>
+    </div>
+    <div class="card" style="margin-top:12px">
+      <b>Add item</b> <span class="hint">search SKU, part no., REPL. NO. or description</span>
+      <input id="qt_q" class="po-in" autocomplete="off" placeholder="Type to search the item list…" style="margin-top:6px;width:100%;max-width:520px">
+      <div style="margin-top:10px;overflow-x:auto"><table>
+        <thead><tr><th>#</th><th>Item</th><th>Client part no.</th><th class="num">Qty</th><th>Rate ₹</th><th>Rate history (click to use)</th>
+          <th class="num">Stock</th><th>Delivery</th><th class="num">Amount</th><th></th></tr></thead>
+        <tbody id="qt_rows"><tr><td colspan="10" class="hint">No items yet: search above to add.</td></tr></tbody></table></div>
+      <div style="display:flex;justify-content:flex-end;margin-top:12px"><div style="min-width:300px;display:grid;grid-template-columns:1fr auto;gap:6px 14px;align-items:center">
+        <span>Subtotal</span><b id="qt_sub" class="num">₹0</b>
+        <span>Discount %</span><input id="qt_disc" type="number" min="0" max="100" step="0.5" value="0" class="po-in" style="width:90px;text-align:right">
+        <label style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="qt_gst_on" checked> GST 18%</label><b id="qt_gst" class="num">₹0</b>
+        <span>Freight ₹</span><input id="qt_freight" type="number" min="0" step="1" value="0" class="po-in" style="width:90px;text-align:right">
+        <span style="font-size:17px;border-top:2px solid var(--line);padding-top:6px"><b>Total</b></span><b id="qt_total" class="num" style="font-size:17px;border-top:2px solid var(--line);padding-top:6px">₹0</b>
+      </div></div>
+      <div class="bar" style="margin-top:12px;justify-content:flex-end">
+        <span class="hint" id="qt_warn"></span><span style="flex:1"></span>
+        <button id="qt_clear">Clear</button>
+        <button id="qt_preview" class="primary">Preview / print PDF</button>
+        <button disabled title="Saving comes once the quotation number and approval are decided">Save (not in the sample)</button>
+      </div>
+    </div>
+    <p class="hint">Rate history: <b>this client</b> = the last rate this client ordered at (Order_Log) · <b>others</b> = the newest order of this item by
+      another client · <b>cost</b> = the last purchase price (local purchase or IMPORT IN, ₹), with the margin of the rate you typed.
+      Delivery: <b>Ready</b> when the stock covers the qty, otherwise type the days.</p>
+  </section>
+
   <!-- ORDERS DASHBOARD: one card per punched order (read-only; "add" puts short items on the to-buy list) -->
   <section id="tab-board" hidden>
     <div class="ob-sum" id="ob_sum"></div>
@@ -1315,7 +1358,7 @@ function setPageChrome(p) {
   page = p;
   document.querySelectorAll(".snav button").forEach((x) => x.classList.toggle("on", x.dataset.page === p));
   const title = { dash: "Dashboard", board: "Orders Dashboard", users: "Users", accounts: "Accounts: enter in Tally",
-                  edits: "Edit history", bom: "BOM" }[p] || "Orders & IMS";
+                  edits: "Edit history", bom: "BOM", quote: "Quotation (sample)" }[p] || "Orders & IMS";
   $("pagetitle").textContent = title;
   document.title = title + " · AEE";
   $("worktabs").hidden = p !== "work";
@@ -1326,16 +1369,17 @@ function setPageChrome(p) {
   $("tab-accounts").hidden = p !== "accounts";
   $("tab-edits").hidden = p !== "edits";
   $("tab-bom").hidden = p !== "bom";
+  $("tab-quote").hidden = p !== "quote";
 }
 function showPage(p) {
   if (me.role === "accounts") p = "accounts";                  // the accountant sees the Accounts page only
   if (p === "users" && $("nav_users").hidden) p = "work";      // only admins have the Users page
   if (p === "accounts" && $("nav_accounts").hidden) p = "work";
-  if (p === "dash" || p === "board" || p === "users" || p === "accounts" || p === "edits" || p === "bom") {
+  if (p === "dash" || p === "board" || p === "users" || p === "accounts" || p === "edits" || p === "bom" || p === "quote") {
     setPageChrome(p);
     for (const t of WORK_TABS) $("tab-" + t).hidden = true;
     if (p === "dash") openDash(); else if (p === "board") openBoard(); else if (p === "users") openUsers();
-    else if (p === "edits") loadEdits(); else if (p === "bom") openBom(); else openAccounts();
+    else if (p === "edits") loadEdits(); else if (p === "bom") openBom(); else if (p === "quote") openQuote(); else openAccounts();
   } else {
     (document.querySelector("#worktabs button.on") || document.querySelector("#worktabs button")).click();
   }
@@ -1356,7 +1400,7 @@ $("refresh").addEventListener("click", () => navOpen(false));
 // Each cell gets its column name (data-label, from the table head) so the phone layout can show it above the box.
 // The computer layout is unchanged: it only uses the table head.
 const STACK_TBODIES = ["po_rows", "im_rows", "invrows", "bulkrows", "pk_rows", "lp_rows", "lpf_rows", "oe_rows",
-                       "po_recent", "im_recent", "pk_recent", "lph_rows", "us_rows", "bom_all", "bom_rows", "kit_rows", "bom_kits"];   // + the recent-entry lists and Users
+                       "po_recent", "im_recent", "pk_recent", "lph_rows", "us_rows", "bom_all", "bom_rows", "kit_rows", "bom_kits", "qt_rows"];   // + the recent-entry lists and Users
 const STACK_FULL = /^(item|searched|on document|description|delivery|client)/i;   // these cells take the card's whole width
 function stackLabels(tbody) {
   const table = tbody.closest("table"), head = table?.tHead?.rows[0];
@@ -4689,7 +4733,7 @@ $("sh_reload").addEventListener("click", () => { shMsg(""); loadShort(); });
   $("bom_upl").hidden = me.role !== "admin";   // the BOM page may have opened before the role was known
   $("nav_accounts").hidden = !["admin", "accounts"].includes(me.role);
   if (me.role === "accounts") {   // the accountant's login: the Accounts page only
-    for (const p of ["dash", "board", "work", "edits", "bom"]) document.querySelector(`.snav [data-page="${p}"]`).hidden = true;
+    for (const p of ["dash", "board", "work", "edits", "bom", "quote"]) document.querySelector(`.snav [data-page="${p}"]`).hidden = true;
     $("refresh").hidden = true;
     showPage("accounts");
   }
@@ -5540,6 +5584,7 @@ function restoreDraft() {
   if (s?.page === "board") showPage("board");
   if (s?.page === "edits") showPage("edits");
   if (s?.page === "bom") showPage("bom");
+  if (s?.page === "quote") showPage("quote");
   if (s?.page === "users" || s?.page === "accounts") setTimeout(() => showPage(s.page), 800);   // after /auth/me says the role
 }
 // ---------- edits from the platform: Edit order (Order_Log), invoice no. of a NEED INVOICE purchase, Edit history ----------
@@ -5838,6 +5883,157 @@ $("invform").addEventListener("submit", async (e) => {
     m.textContent = detailText(det) || "HTTP " + r.status; m.hidden = false;
   } catch (er) { m.className = "msg err"; m.textContent = er.message; m.hidden = false; }
   finally { btn.disabled = false; }
+});
+
+// ---------- Quotation (SAMPLE, 2026-12-01): nothing is saved or sent ----------
+// Items from the item list (the same search as Punch Order); for each line the rate history: the last rate THIS client
+// ordered at (Order_Log), the newest order by another client, the last purchase cost (In/Out, IMPORT IN) and the margin.
+// Kept in this browser only (so a refresh does not lose it). Numbering, approval and saving come later.
+const QT_KEY = "aee_quote_sample_v1";
+const QT_F = ["qt_party", "qt_city", "qt_date", "qt_valid", "qt_ref", "qt_pay", "qt_prices", "qt_freight_t", "qt_disc", "qt_freight"];
+let qt = { lines: [], info: {} }, qtOpened = false, qtSeq = 0;
+const qtPlus = (iso, n) => { const d = new Date(iso + "T00:00:00"); d.setDate(d.getDate() + n);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
+function qtKeep() {
+  const f = {}; for (const id of QT_F) f[id] = $(id).value; f.gst = $("qt_gst_on").checked;
+  try { localStorage.setItem(QT_KEY, JSON.stringify({ lines: qt.lines, f })); } catch { /* storage blocked: kept until reload */ }
+}
+function openQuote() {
+  if (!qtOpened) {
+    qtOpened = true;
+    try {
+      const k = JSON.parse(localStorage.getItem(QT_KEY) || "null");
+      if (k) { qt.lines = k.lines || []; for (const id of QT_F) if (k.f && k.f[id] != null) $(id).value = k.f[id]; $("qt_gst_on").checked = k.f?.gst !== false; }
+    } catch { /* nothing kept */ }
+    if (!$("qt_date").value) $("qt_date").value = todayISO();
+    if (!$("qt_valid").value) $("qt_valid").value = qtPlus($("qt_date").value, 10);
+    api("/orders/clients").then((d) => { $("qt_parties").innerHTML = (d.clients || []).map((c) => `<option value="${esc(c)}">`).join(""); }).catch(() => {});
+    qtPrices();
+  }
+  qtRender();
+}
+async function qtPrices() {
+  const skus = qt.lines.map((l) => l.sku);
+  if (!skus.length) { qt.info = {}; qtRender(); return; }
+  const my = ++qtSeq;
+  try {
+    const d = await api("/quotation/prices", jsonPost({ party: $("qt_party").value.trim(), skus }));
+    if (my === qtSeq) { qt.info = d.items || {}; qtRender(); }
+  } catch (e) { $("qt_warn").textContent = "Rate history not loaded: " + e.message; }
+}
+function qtAdd(p) {
+  $("qt_q").value = "";
+  const sku = (p.sku || "").toUpperCase();
+  const at = qt.lines.findIndex((l) => l.sku === sku);
+  if (at >= 0) { $("qt_warn").textContent = `${sku} is already in this quotation (line ${at + 1}).`; return; }
+  const x = p.extra || {};
+  qt.lines.push({ sku, part: p.part_number || "", desc: p.description || "", make: x.MAKE || "", cpart: p.part_number || "", qty: 1, rate: "", days: "" });
+  qtKeep(); qtPrices(); $("qt_q").focus();
+}
+const qtMargin = (rate, cost) => rate > 0 && cost > 0 ? Math.round((rate - cost) / rate * 100) : null;
+function qtRender() {
+  const rows = qt.lines.map((l, i) => {
+    const inf = qt.info[l.sku] || {}, rate = Number(l.rate) || 0, qty = Number(l.qty) || 0;
+    const use = (lbl, h, title) => h ? `<button class="chip" data-qtuse="${i}" data-rate="${h.rate}" title="${esc(title)}" style="cursor:pointer;margin:1px 2px 1px 0">${lbl} ${rs(h.rate)}</button>` : "";
+    const sp = inf.last_sold_party, sa = inf.last_sold_any, c = inf.last_cost;
+    const hist = [use("this client", sp, sp ? `${sp.order} · ${fmtDate(sp.date)} · qty ${num(sp.qty)}` : ""),
+                  use("others", sa, sa ? `${sa.customer} · ${sa.order} · ${fmtDate(sa.date)}` : "")].join("") || `<span class="hint">never sold</span>`;
+    const m = qtMargin(rate, c?.rate);
+    const costTxt = c ? `<div class="sup">cost ${rs(c.rate)} (${esc(c.source)}, ${fmtDate(c.date)})${m != null ? ` · <b style="color:var(--${m < 10 ? "bad" : m < 20 ? "warn" : "ok"})">margin ${m}%</b>` : ""}</div>` : `<div class="sup">no purchase cost found</div>`;
+    const ready = inf.stock != null && inf.stock >= qty && qty > 0;
+    return `<tr data-i="${i}"><td>${i + 1}</td>
+      <td><b>${esc(l.sku)}</b>${bomTag(l.sku)} · ${esc(l.part)}<div class="sup">${esc(l.desc)} · ${esc(l.make)}${inf.location ? " · " + esc(inf.location) : ""}</div></td>
+      <td><input class="po-in" data-qtf="cpart" value="${esc(l.cpart)}" style="width:140px"></td>
+      <td class="num"><input class="po-in" data-qtf="qty" type="number" min="1" step="1" value="${esc(l.qty)}" style="width:70px;text-align:right"></td>
+      <td><input class="po-in" data-qtf="rate" inputmode="decimal" value="${esc(l.rate)}" placeholder="rate" style="width:100px;text-align:right${rate > 0 && c && rate < c.rate ? ";border-color:var(--bad)" : ""}">${costTxt}</td>
+      <td>${hist}</td>
+      <td class="num">${stockCell(inf.stock)}</td>
+      <td>${ready ? `<span class="chip ok">Ready</span>` : `<input class="po-in" data-qtf="days" value="${esc(l.days)}" placeholder="days" style="width:64px">`}</td>
+      <td class="num">${rate && qty ? rs(rate * qty) : "–"}</td>
+      <td><button data-qtrm="${i}" title="Remove this item">✕</button></td></tr>`;
+  });
+  $("qt_rows").innerHTML = rows.join("") || `<tr><td colspan="10" class="hint">No items yet: search above to add.</td></tr>`;
+  qtTotals();
+}
+function qtCalc() {
+  const sub = qt.lines.reduce((a, l) => a + (Number(l.qty) || 0) * (Number(l.rate) || 0), 0);
+  const disc = sub * Math.min(Math.max(Number($("qt_disc").value) || 0, 0), 100) / 100, net = sub - disc;
+  const gst = $("qt_gst_on").checked ? net * 0.18 : 0, fr = Math.max(Number($("qt_freight").value) || 0, 0);
+  return { sub, disc, net, gst, fr, total: net + gst + fr };
+}
+function qtTotals() {
+  const t = qtCalc();
+  $("qt_sub").textContent = rs(t.sub); $("qt_gst").textContent = rs(Math.round(t.gst * 100) / 100); $("qt_total").textContent = rs(Math.round(t.total * 100) / 100);
+  const noRate = qt.lines.filter((l) => !(Number(l.rate) > 0)).length;
+  const below = qt.lines.filter((l) => { const c = qt.info[l.sku]?.last_cost; return c && Number(l.rate) > 0 && Number(l.rate) < c.rate; }).length;
+  $("qt_warn").innerHTML = [noRate ? `${noRate} item${noRate > 1 ? "s" : ""} without a rate` : "",
+                            below ? `<b style="color:var(--bad)">${below} item${below > 1 ? "s" : ""} below purchase cost</b>` : ""].filter(Boolean).join(" · ");
+}
+$("qt_q").addEventListener("input", () => poSearch($("qt_q"), qtAdd));
+$("qt_q").addEventListener("keydown", (e) => { if (e.key === "Enter" && !poDrop.hidden) { e.preventDefault(); pickFirst(); } if (e.key === "Escape") poDrop.hidden = true; });
+$("qt_rows").addEventListener("input", (e) => {
+  const f = e.target.dataset.qtf, tr = e.target.closest("tr[data-i]");
+  if (!f || !tr) return;
+  qt.lines[+tr.dataset.i][f] = f === "rate" ? e.target.value.trim().replace(/[₹,\s]/g, "") : e.target.value;
+  qtTotals(); qtKeep();
+});
+$("qt_rows").addEventListener("change", (e) => { if (e.target.dataset.qtf) qtRender(); });
+$("qt_rows").addEventListener("click", (e) => {
+  const u = e.target.closest("[data-qtuse]");
+  if (u) { qt.lines[+u.dataset.qtuse].rate = u.dataset.rate; qtKeep(); qtRender(); return; }
+  const r = e.target.closest("[data-qtrm]");
+  if (r) { qt.lines.splice(+r.dataset.qtrm, 1); qtKeep(); qtRender(); }
+});
+$("qt_party").addEventListener("change", () => { qtKeep(); qtPrices(); });
+$("qt_date").addEventListener("change", () => { if ($("qt_date").value) $("qt_valid").value = qtPlus($("qt_date").value, 10); qtKeep(); });
+for (const id of ["qt_city", "qt_valid", "qt_ref", "qt_pay", "qt_prices", "qt_freight_t"]) $(id).addEventListener("input", qtKeep);
+for (const id of ["qt_disc", "qt_freight"]) $(id).addEventListener("input", () => { qtTotals(); qtKeep(); });
+$("qt_gst_on").addEventListener("change", () => { qtTotals(); qtKeep(); });
+$("qt_clear").addEventListener("click", () => {
+  if (qt.lines.length && !confirm("Clear this quotation (party, items and rates)?")) return;
+  qt = { lines: [], info: {} };
+  for (const id of ["qt_party", "qt_city", "qt_ref"]) $(id).value = "";
+  $("qt_disc").value = 0; $("qt_freight").value = 0; $("qt_date").value = todayISO(); $("qt_valid").value = qtPlus(todayISO(), 10);
+  qtKeep(); qtRender();
+});
+// Preview: the quotation as the client gets it (the layout of the current AEE quotation), in a new window to print / save as PDF
+$("qt_preview").addEventListener("click", () => {
+  const party = $("qt_party").value.trim();
+  if (!party) { $("qt_warn").textContent = "Choose the party first."; $("qt_party").focus(); return; }
+  if (!qt.lines.length) { $("qt_warn").textContent = "Add at least one item."; return; }
+  const t = qtCalc(), d = (iso) => iso ? iso.split("-").reverse().join("-") : "";
+  const m2 = (v) => Number(v).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const rowsH = qt.lines.map((l, i) => {
+    const inf = qt.info[l.sku] || {}, qty = Number(l.qty) || 0, rate = Number(l.rate) || 0;
+    const dl = inf.stock != null && inf.stock >= qty && qty > 0 ? "Ready" : (l.days ? `${esc(l.days)} days` : "On order");
+    return `<tr><td>${i + 1}</td><td style="text-align:left">${esc(l.desc)}</td><td>${esc(l.cpart || l.part)}</td><td>${esc(inf.hsn || "84314990")}</td><td>${esc(l.sku)}</td>` +
+      `<td>${num(qty)}</td><td style="text-align:right">${rate ? m2(rate) : ""}</td><td style="text-align:right">${rate ? m2(rate * qty) : ""}</td><td>${esc(l.make)}</td><td>${dl}</td></tr>`;
+  }).join("");
+  const gstOn = $("qt_gst_on").checked;
+  const html = `<!doctype html><html><head><meta charset="utf-8"><title>Quotation ${esc(party)}</title><style>
+    body{font:12px Arial,sans-serif;color:#111;margin:24px} h1{font-size:18px;margin:0} .top{display:flex;justify-content:space-between;gap:20px;border-bottom:2px solid #14263d;padding-bottom:8px}
+    table{width:100%;border-collapse:collapse;margin-top:12px} th,td{border:1px solid #999;padding:5px;text-align:center;vertical-align:middle} th{background:#eef1f5}
+    .tot{margin-left:auto;width:300px;margin-top:10px} .tot td{border:0;text-align:right;padding:3px} .sample{color:#b42318;font-weight:bold}
+    @media print{.noprint{display:none}}</style></head><body>
+    <div class="noprint" style="margin-bottom:10px"><button onclick="print()">Print / Save as PDF</button> <span class="sample">SAMPLE: not saved, no quotation number yet</span></div>
+    <div class="top"><div><h1>AGARWAL EARTHMOVING ENTERPRISES</h1><div>111-D, KAMLA NAGAR, DELHI - 110007</div><div>GST Number: 07AALPG2743F1ZW</div>
+      <div>Mobile: +91-9811376055, +91-9811589195</div></div>
+      <div style="text-align:right"><div style="font-size:16px;font-weight:bold;letter-spacing:2px">QUOTATION</div><div>Date: <b>${d($("qt_date").value)}</b></div>
+      <div>Quote Ref No.: <b class="sample">(sample)</b></div><div>Indent No.: ${esc($("qt_ref").value)}</div><div>Valid until: <b>${d($("qt_valid").value)}</b></div></div></div>
+    <div style="margin-top:10px"><b>CLIENT NAME</b><div style="font-size:14px;font-weight:bold">${esc(party)}</div><div>${esc($("qt_city").value)}</div></div>
+    <table><thead><tr><th>S No.</th><th>Description</th><th>Part No</th><th>HSN</th><th>SKU Code</th><th>QTY</th><th>Unit Price</th><th>Total Price</th><th>Make</th><th>Delivery</th></tr></thead>
+    <tbody>${rowsH}</tbody></table>
+    <table class="tot"><tr><td>Basic Amount:</td><td><b>${m2(t.sub)}</b></td></tr>` +
+    (t.disc ? `<tr><td>Discount (${num($("qt_disc").value)}%):</td><td>-${m2(t.disc)}</td></tr>` : "") +
+    (gstOn ? `<tr><td>GST @ 18%:</td><td>${m2(t.gst)}</td></tr>` : "") + (t.fr ? `<tr><td>Freight:</td><td>${m2(t.fr)}</td></tr>` : "") +
+    `<tr><td style="border-top:2px solid #111"><b>Final Amount:</b></td><td style="border-top:2px solid #111"><b>${m2(Math.round(t.total * 100) / 100)}</b></td></tr></table>
+    <div style="margin-top:14px"><b>TERMS &amp; CONDITION</b><div>1. PAYMENT :- ${esc($("qt_pay").value)}</div><div>2. PRICES :- ${esc($("qt_prices").value)}</div>
+      <div>3. FREIGHT :- ${esc($("qt_freight_t").value)}</div><div>4. GST :- ${gstOn ? "18% (included above)" : "Extra as actual"}</div></div>
+    <div style="margin-top:28px">Regards<br><b>${esc(me.full_name || me.username || "")}</b></div></body></html>`;
+  const w = window.open("", "_blank");
+  if (!w) { $("qt_warn").textContent = "The browser blocked the preview window: allow pop-ups for this site."; return; }
+  w.document.write(html);
+  w.document.close();
 });
 
 // ---- the price of purchase rows saved at ₹0 (Local Purchase list, Accounts) ----
