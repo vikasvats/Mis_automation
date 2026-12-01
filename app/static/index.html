@@ -3875,6 +3875,12 @@ const dashOpen = new Set(), invOpenSet = new Set();
 const daysWord = (n) => n == null ? "" : n <= 0 ? "today" : n === 1 ? "1 day" : `${n} days`;
 const clockOf = (iso) => iso ? new Date(iso).toLocaleString([], { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }) : "";
 const rs = (v) => v == null ? "" : "₹" + money(v);
+// When an item was sent: one date, or each dispatch ("4 · 19/11/2026", "6 · 01/12/2026") when it went in parts
+const sentDates = (l) => {
+  const s = l.sends || [];
+  if (s.length > 1) return `<div class="sup" title="Sent in ${s.length} parts">${s.map((x) => `${num(x.qty)} · ${x.date ? fmtDate(x.date) : "no date"}`).join("<br>")}</div>`;
+  return l.last_sent ? `<div class="sup">${fmtDate(l.last_sent)}</div>` : "";
+};
 const stockCell = (v) => v == null ? `<span class="hint">–</span>` : `<span class="stock${v <= 0 ? " zero" : ""}">${num(v)}</span>`;
 
 function openDash() { if (!dash || Date.now() - dashLoadedAt > 60000) loadDash(); }
@@ -3984,7 +3990,7 @@ function renderPending() {
         <thead><tr><th>SKU</th><th>Part No.</th><th>Description</th><th>Ordered</th><th>Sent</th><th>Pending</th><th>Stock now</th><th>Last sent</th><th></th></tr></thead><tbody>
         ${o.lines.map((l) => `<tr class="${l.closed ? "closed" : ""}"><td>${esc(l.sku)}${bomTag(l.sku)}</td><td>${esc(l.part_number)}</td><td class="wrapc">${esc(l.description)}</td>
           <td class="num">${num(l.ordered)}</td><td class="num">${num(l.sent)}</td><td class="num"><b>${num(l.pending)}</b></td>
-          <td>${stockCell(l.stock)} ${l.closed ? "" : canChip(l.can)}</td><td>${fmtDate(l.last_sent)}<div class="sup">${esc(WHY[l.why] || "")}</div>
+          <td>${stockCell(l.stock)} ${l.closed ? "" : canChip(l.can)}</td><td>${(l.sends || []).length > 1 ? sentDates(l).replace('<div class="sup">', '<div>') : fmtDate(l.last_sent)}<div class="sup">${esc(WHY[l.why] || "")}</div>
             ${l.repeated ? `<div class="sup">this SKU is on several rows of this order (counted together)</div>` : ""}</td>
           <td>${l.cancelled ? `<span class="hint">${esc(l.closed_note)}</span>`
             : l.closed ? `<span class="hint">${esc(l.closed_note || "closed")}</span> <button data-dec="open" data-order="${esc(o.order_number)}" data-skus="${esc(l.sku)}" style="padding:2px 8px;font-size:13px">Open again</button>`
@@ -4199,7 +4205,7 @@ function renderPick() {
     `<tr class="${PICK_ROW[l.status] || ""}${canSend(l) && !pickSend[i]?.on ? " pk-off" : ""}"><td>${buyCell(l, i)}</td><td>${sendCell(l, i)}</td><td>${i + 1}</td><td><b>${esc(l.sku)}</b>${bomTag(l.sku)}${l.known ? "" : `<div class="short">not in ITEM LIST</div>`}</td>
     <td>${esc(l.part_number)}</td><td title="${esc(l.repl_no)}">${esc(shortRepl(l.repl_no))}</td><td>${esc(l.description)}</td><td>${esc(l.make)}</td><td>${esc(l.location)}</td>
     <td class="num">${l.unit_price != null ? rs(l.unit_price) : ""}</td><td class="num">${num(l.ordered)}</td>
-    <td class="num">${l.sent ? num(l.sent) : ""}${l.last_sent ? `<div class="sup">${fmtDate(l.last_sent)}</div>` : ""}</td>
+    <td class="num">${l.sent ? num(l.sent) : ""}${sentDates(l)}</td>
     <td class="num"><b>${l.to_send ? num(l.to_send) : ""}</b></td><td class="num">${stockCell(l.stock)}</td>
     <td>${(PICK_STATUS[l.status] || (() => ""))(l)}${l.repeated ? `<div class="sup" title="The same SKU is punched on more than one row of this order: check the PO">on ${pick.lines.filter((x) => x.sku.toUpperCase() === l.sku.toUpperCase()).length} rows of this order</div>` : ""}</td>
     <td>${canSend(l) ? `<input class="po-in rem" data-pkrem="${i}" value="${esc(pickSend[i]?.remark || "")}" placeholder="remark">

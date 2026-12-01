@@ -85,6 +85,14 @@ def base_sku(sku: str) -> str:
     return str(sku or "").upper().split(".", 1)[0]
 
 
+def _sends(ln: dict[str, Any]) -> list[dict[str, Any]]:
+    """Every dispatch of an order line (the Out rows used for it): [{"date", "qty"}], the oldest first. A part sent
+    earlier and the rest today = two entries (one date only showed the last)."""
+    s = ln.get("sends") or {}
+    return [{"date": d.isoformat() if d else None, "qty": _n(q)}
+            for d, q in sorted(s.items(), key=lambda x: (x[0] is None, x[0] or date.min))]
+
+
 @lru_cache(maxsize=100_000)
 def ref_key(v: Any) -> str:
     """A PO / enquiry number usable for matching: it must contain a digit ("BY MAIL", "AEE/ENQ/NA" are not
@@ -391,7 +399,8 @@ def _order_lines(conn) -> list[dict[str, Any]]:
             by_digits[(re.sub(r"\D", "", ref), base_sku(o["sku"]))].append((party_key(o["party"]), e))
         by_cust[(party_key(o["party"]), base_sku(o["sku"]))].append(e)
 
-    def take(pool, need, on_or_after=None):
+    def take(pool, need, on_or_after=None, sends=None):
+        """Use Out quantity from this pool (oldest first). sends: the line's dispatches, {date: qty}, added to."""
         got, last = Decimal(0), None
         for e in pool:
             if need - got <= 0:
@@ -401,18 +410,20 @@ def _order_lines(conn) -> list[dict[str, Any]]:
             q = min(e["left"], need - got)
             e["left"] -= q
             got += q
+            if sends is not None:
+                sends[e["date"]] = sends.get(e["date"], Decimal(0)) + q
             if e["date"] and (last is None or e["date"] > last):
                 last = e["date"]
         return got, last
 
-    every = [{**ln, "sent": Decimal(0), "last_sent": None, "cancelled": is_cancelled(ln)} for ln in lines]
+    every = [{**ln, "sent": Decimal(0), "last_sent": None, "sends": {}, "cancelled": is_cancelled(ln)} for ln in lines]
     res = [ln for ln in every if not ln["cancelled"]]   # a cancelled item takes no Out rows
     for ln in res:  # pass 1: PO number (or enquiry number) + SKU
         for ref in (ln["po_number"], ln.get("enquiry_number")):
             need = ln["ordered_qty"] - ln["sent"]
             # a short PO ("75") could be another customer's PO too: those are matched by customer below instead
             if need > 0 and len(ref_key(ref)) >= 5:
-                got, last = take(by_po.get((ref_key(ref), base_sku(ln["sku"])), []), need)
+                got, last = take(by_po.get((ref_key(ref), base_sku(ln["sku"])), []), need, sends=ln["sends"])
                 ln["sent"] += got
                 ln["last_sent"] = max(filter(None, [ln["last_sent"], last]), default=None)
     for ln in res:  # pass 1b: same digits of the PO ("04150-PITHM-26-27" = "04150-PITHM-PO-26-27"), same customer
@@ -421,13 +432,14 @@ def _order_lines(conn) -> list[dict[str, Any]]:
         if need > 0 and len(digits) >= 4:
             ck = party_key(ln["customer"])
             pool = [e for pk, e in by_digits.get((digits, base_sku(ln["sku"])), []) if similar_party(ck, pk)]
-            got, last = take(pool, need)
+            got, last = take(pool, need, sends=ln["sends"])
             ln["sent"] += got
             ln["last_sent"] = max(filter(None, [ln["last_sent"], last]), default=None)
     for ln in res:  # pass 2: customer + SKU, on or after the order date
         need = ln["ordered_qty"] - ln["sent"]
         if need > 0 and ln["order_date"]:
-            got, last = take(by_cust.get((party_key(ln["customer"]), base_sku(ln["sku"])), []), need, ln["order_date"])
+            got, last = take(by_cust.get((party_key(ln["customer"]), base_sku(ln["sku"])), []), need, ln["order_date"],
+                             sends=ln["sends"])
             ln["sent"] += got
             ln["last_sent"] = max(filter(None, [ln["last_sent"], last]), default=None)
     # pass 3: a near-identical customer name (typed a little differently), same SKU, on or after the order date
@@ -440,7 +452,7 @@ def _order_lines(conn) -> list[dict[str, Any]]:
             ck = party_key(ln["customer"])
             for pk, pool in by_sku.get(base_sku(ln["sku"]), []):
                 if pk != ck and similar_party(ck, pk):
-                    got, last = take(pool, need, ln["order_date"])
+                    got, last = take(pool, need, ln["order_date"], sends=ln["sends"])
                     need -= got
                     ln["sent"] += got
                     ln["last_sent"] = max(filter(None, [ln["last_sent"], last]), default=None)
@@ -452,7 +464,7 @@ def _order_lines(conn) -> list[dict[str, Any]]:
             ck = party_key(ln["customer"])
             for pk, pool in by_sku.get(base_sku(ln["sku"]), []):
                 if need > 0 and similar_party(ck, pk):
-                    got, last = take(pool, need, ln["order_date"] - timedelta(days=EARLY_DAYS))
+                    got, last = take(pool, need, ln["order_date"] - timedelta(days=EARLY_DAYS), sends=ln["sends"])
                     need -= got
                     ln["sent"] += got
                     ln["last_sent"] = max(filter(None, [ln["last_sent"], last]), default=None)
@@ -526,7 +538,7 @@ def pending_orders(conn, today: date | None = None, all_lines: list[dict[str, An
             "sheet_row": ln["sheet_row"], "sku": ln["sku"], "part_number": ln["part_number"],
             "description": ln["description"], "make": ln["make"], "ordered": _n(ln["ordered_qty"]),
             "sent": _n(ln["sent"]), "pending": _n(ln["pending"]), "unit_price": _n(ln["unit_price"]),
-            "last_sent": ln["last_sent"].isoformat() if ln["last_sent"] else None, "stock": _n(st),
+            "last_sent": ln["last_sent"].isoformat() if ln["last_sent"] else None, "sends": _sends(ln), "stock": _n(st),
             "why": ln.get("why", ""), "repeated": ln.get("repeated", False),
             "closed": bool(dec), "closed_note": dec["note"] if dec else "", "cancelled": bool(ln.get("cancelled")),
             "free": _n(live), "can": can(live),
@@ -652,7 +664,7 @@ def picklist(conn, order_number: str) -> dict[str, Any]:
             "buying": _n(buying.get(ln["sku"].upper())),
             "closed_note": pl["closed_note"] if pl else "", "cancelled": bool(pl and pl.get("cancelled")),
             "repeated": ln.get("repeated", False),
-            "last_sent": ln["last_sent"].isoformat() if ln["last_sent"] else None})
+            "last_sent": ln["last_sent"].isoformat() if ln["last_sent"] else None, "sends": _sends(ln)})
     count = lambda s: sum(1 for x in out_lines if x["status"] == s)  # noqa: E731
     return {"order_number": first["order_number"], "customer": first["customer"], "po_number": first["po_number"],
             "enquiry_number": first.get("enquiry_number", ""),

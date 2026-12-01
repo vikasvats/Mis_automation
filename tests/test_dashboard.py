@@ -1030,3 +1030,12 @@ def test_local_purchase_saved_here_survives_rows_moving(data):
     by = {g["party"]: g["saved_here"] for g in got}
     assert by["LVS PARTS LLP"] and by["ASI GLOBAL ENGINEERING PVT LTD"]
     assert not by["HEAVY EARTHMOVERS"] and not by["RR ENTERPRISES"]                # LVS's old row number: another party
+
+
+def test_each_dispatch_of_an_item_is_listed(data):
+    """An item sent in parts (3 on 05/11, 2 on 06/11): every dispatch with its date and qty, not only the last date."""
+    ln = next(l for l in d.picklist(data, "AEE/ORD/1")["lines"] if l["sku"] == "AE1")
+    assert ln["sent"] == 5 and ln["last_sent"] == "2026-11-06"
+    assert ln["sends"] == [{"date": "2026-11-05", "qty": 3}, {"date": "2026-11-06", "qty": 2}]
+    o = next(o for o in d.pending_orders(data, TODAY) if o["order_number"] == "AEE/ORD/1")
+    assert next(l for l in o["lines"] if l["sku"] == "AE1")["sends"] == ln["sends"]
