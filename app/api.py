@@ -753,6 +753,68 @@ def quotation_prices(body: QuotePricesIn) -> dict:
         return quotation.suggest(conn, body.party, [s[:60] for s in body.skus])
 
 
+class QuoteLineIn(BaseModel):
+    sku: str = Field(max_length=60)
+    client_part: str = Field(default="", max_length=120)
+    qty: str | float = 1
+    rate: str | float | None = None
+    hsn: str = Field(default="", max_length=20)
+    delivery: str = Field(default="", max_length=40)
+
+
+class QuoteIn(BaseModel):
+    request_id: str = Field(max_length=60)
+    id: int | None = None                       # set = change this draft (its number stays)
+    party: str = Field(max_length=200)
+    city: str = Field(default="", max_length=80)
+    quote_date: str | None = Field(default=None, max_length=20)
+    valid_until: str | None = Field(default=None, max_length=20)
+    ref: str = Field(default="", max_length=80)
+    pay_terms: str = Field(default="", max_length=120)
+    price_terms: str = Field(default="", max_length=120)
+    freight_terms: str = Field(default="", max_length=120)
+    disc_pct: str | float = 0
+    gst_on: bool = True
+    freight: str | float = 0
+    source: str = Field(default="", max_length=120)
+    lines: list[QuoteLineIn] = Field(default_factory=list, max_length=300)
+
+
+def _quote_call(fn):
+    from app import quotation
+    try:
+        with connect() as conn:
+            return fn(conn)
+    except quotation.QuoteError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc))
+
+
+@app.post("/quotations")
+def quotation_save(body: QuoteIn, request: Request) -> dict:
+    """Save a quotation (new: the next AEE/Q/<FY>/NNN is given now; with id: change a draft)."""
+    from app import quotation
+    return _quote_call(lambda conn: quotation.save(conn, body.model_dump(), _user_of(request)))
+
+
+@app.get("/quotations")
+def quotation_register(q: str = "", status: str = "", days: int | None = None, limit: int = 200) -> dict:
+    from app import quotation
+    return _quote_call(lambda conn: quotation.register(conn, q[:80], status[:20], days, max(1, min(limit, 1000))))
+
+
+@app.get("/quotations/{qid}")
+def quotation_get(qid: int) -> dict:
+    from app import quotation
+    return _quote_call(lambda conn: quotation.get(conn, qid))
+
+
+@app.get("/quotation/party")
+def quotation_party(name: str = "", skus: str = "") -> dict:
+    """What the platform remembers for this client: terms, city, their part no. for these SKUs (comma separated)."""
+    from app import quotation
+    return _quote_call(lambda conn: quotation.party_info(conn, name[:200], [s for s in skus.split(",") if s.strip()][:300]))
+
+
 @app.get("/bom/kits")
 def bom_kits(limit: int = 50) -> dict:
     """Kits made from the platform, the newest first."""
