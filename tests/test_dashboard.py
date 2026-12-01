@@ -1036,6 +1036,10 @@ def test_local_purchase_saved_here_survives_rows_moving(data):
                  (str(uuid.uuid4()), json.dumps([{"sku": "AE1", "qty": "5"}])))
     data.commit()
     assert {g["party"]: g["saved_here"] for g in lp.purchases(data, days=None)}["RR ENTERPRISES"]
+    # ... but a real invoice saved here never marks the same party's OTHER bill of that day (DI/574 saved, DI/556 typed)
+    d.sync_moves(data, manual=manual + [m("AE2", "In", "27/11/2026", "1", "LVS PARTS LLP", "LPL/OTHER")], imported=IMPORT)
+    by = {g["invoice"]: g["saved_here"] for g in lp.purchases(data, days=None) if g["party"] == "LVS PARTS LLP"}
+    assert by == {"LPL/26-27/2698": True, "LPL/OTHER": False}
 
 
 def test_each_dispatch_of_an_item_is_listed(data):

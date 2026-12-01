@@ -456,7 +456,8 @@ def purchases(conn, q: str = "", days: int | None = 90, limit: int = 150) -> lis
     by_day: dict[tuple, list[dict]] = defaultdict(list)
     for s in saved:
         by_inv[(party_key(s["party"]), inv_key(s["invoice_no"]))].append(s)
-        by_day[(party_key(s["party"]), s["invoice_date"])].append(s)
+        if not (s["invoice_no"] or "").strip() or NEED_INV.match(s["invoice_no"]):   # its invoice no. may be typed later
+            by_day[(party_key(s["party"]), s["invoice_date"])].append(s)
 
     def has(s, sku: str) -> bool:
         return not s["items"] or any(str(i.get("sku") or "").upper() == sku for i in s["items"])
