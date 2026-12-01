@@ -850,6 +850,58 @@ def quotation_sent(qid: int, body: QuoteSentIn, request: Request) -> dict:
     return _quote_call(lambda conn: quotation.mark_sent(conn, qid, _quote_user(request), body.via, body.phone, body.email))
 
 
+class QuoteLostIn(BaseModel):
+    reason: str = Field(max_length=60)
+    note: str = Field(default="", max_length=300)
+    rate: str | float | None = None
+
+
+class QuoteOrderIn(BaseModel):
+    order_number: str = Field(max_length=40)
+
+
+@app.post("/quotations/{qid}/lost")
+def quotation_lost(qid: int, body: QuoteLostIn, request: Request) -> dict:
+    """The client did not order: why (and the rate they got elsewhere, if known)."""
+    from app import quotation
+    return _quote_call(lambda conn: quotation.mark_lost(conn, qid, _quote_user(request), body.reason, body.note, body.rate))
+
+
+@app.post("/quotations/{qid}/won")
+def quotation_won(qid: int, body: QuoteOrderIn, request: Request) -> dict:
+    """Won by an order already punched (another way): link its order number."""
+    from app import quotation
+    return _quote_call(lambda conn: quotation.link_order(conn, qid, _quote_user(request), body.order_number))
+
+
+@app.post("/quotations/{qid}/reopen")
+def quotation_reopen(qid: int, body: QuoteNoteIn, request: Request) -> dict:
+    """Admin: undo a Won / Lost marked by mistake."""
+    from app import quotation
+    return _quote_call(lambda conn: quotation.reopen(conn, qid, _quote_user(request), body.note))
+
+
+@app.post("/quotations/{qid}/followup")
+def quotation_followup(qid: int, body: QuoteNoteIn, request: Request) -> dict:
+    """The client was asked about the quotation (the note: what they said)."""
+    from app import quotation
+    return _quote_call(lambda conn: quotation.follow_up(conn, qid, _quote_user(request), body.note))
+
+
+@app.get("/quotation/followups")
+def quotation_followups() -> dict:
+    """Sent quotations to ask the client about (no result yet)."""
+    from app import quotation
+    return _quote_call(lambda conn: {**quotation.followups(conn), "reasons": list(quotation.LOST_REASONS)})
+
+
+@app.get("/quotation/stats")
+def quotation_stats(days: int | None = 90) -> dict:
+    """Win rate and the stages of the quotations dated in the last `days` (0 = all)."""
+    from app import quotation
+    return _quote_call(lambda conn: quotation.stats(conn, days if days and days > 0 else None))
+
+
 @app.get("/quotations/{qid}/pdf")
 def quotation_pdf(qid: int):
     """The quotation as a PDF file (AEE layout). Not approved: marked DRAFT - NOT APPROVED."""
@@ -867,7 +919,7 @@ def quotation_pdf(qid: int):
 def quotation_waiting() -> dict:
     """How many quotations wait for an admin's approval (the sidebar badge)."""
     from app import quotation
-    return _quote_call(lambda conn: {"waiting": quotation.waiting_count(conn)})
+    return _quote_call(lambda conn: {"waiting": quotation.waiting_count(conn), "followups": quotation.followup_count(conn)})
 
 
 @app.get("/quotations/{qid}")
@@ -1111,18 +1163,26 @@ class PunchRequest(BaseModel):
     lines: list[PunchLine]
     source: str | None = None
     confirm_duplicate_po: bool = False
+    quote_id: int | None = None          # punched from this quotation ("Convert to order"): won when it reaches Order_Log
 
 
 class SendRequest(BaseModel):
     confirm_duplicate_po: bool = False
 
 
-def _order_call(fn):
+def _order_call(fn, uname: str = ""):
     """Run fn(conn, sheet) and turn known problems into clear HTTP errors."""
+    from app import quotation
     try:
         sheet = get_order_sheet()
         with connect() as conn:
             result = fn(conn, sheet)
+            if isinstance(result, dict) and result.get("status") == "sent" and result.get("quote_id"):
+                try:   # the order was punched from a quotation: that quotation is won now (never stops the order)
+                    result["quote_no"] = quotation.order_sent(conn, result["id"], uname)
+                except Exception as exc:  # noqa: BLE001
+                    conn.rollback()
+                    result["warning"] = ((result.get("warning") or "") + f" The quotation was not marked Won: {exc}").strip()
         if isinstance(result, dict) and result.get("status") == "sent" and type(sheet) is OrderSheet:
             _refresh_order_log()   # the new order shows in Picklist / Delivery within seconds, not 15 minutes
         return result
@@ -1161,20 +1221,28 @@ def orders_add_client(req: NewClientIn) -> dict:
 
 
 @app.post("/orders")
-def orders_punch(req: PunchRequest) -> dict:
+def orders_punch(req: PunchRequest, request: Request) -> dict:
     """Punch an order: checked, saved here, then added to Order_Log. The answer's status is
     'sent' (with order_number) or 'failed' (with error; Retry is safe)."""
+    from app import quotation
+
     def run(conn, sheet):
+        if req.quote_id:
+            try:
+                quotation.check_for_order(conn, req.quote_id)
+            except quotation.QuoteError as exc:
+                raise OrderError(str(exc), exc.status_code)
         clients = client_names(sheet)["clients"]
         return orders.create_and_send(conn, sheet, req.model_dump(), clients)
-    return _order_call(run)
+    return _order_call(run, (_quote_user(request) or {}).get("username") or "")
 
 
 @app.post("/orders/{order_id}/send")
-def orders_send(order_id: int, req: SendRequest | None = None) -> dict:
+def orders_send(order_id: int, request: Request, req: SendRequest | None = None) -> dict:
     """Retry a failed order (safe: rows are never added twice), or punch anyway after a duplicate PO warning."""
     confirm = bool(req and req.confirm_duplicate_po)
-    return _order_call(lambda conn, sheet: orders.send(conn, sheet, order_id, confirm))
+    return _order_call(lambda conn, sheet: orders.send(conn, sheet, order_id, confirm),
+                       (_quote_user(request) or {}).get("username") or "")
 
 
 @app.post("/orders/{order_id}/removed")

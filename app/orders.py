@@ -228,11 +228,11 @@ def create_and_send(conn, sheet: OrderSheet, data: dict[str, Any], clients: list
     header, lines = validate(conn, data, clients)
     try:
         row = conn.execute(
-            """INSERT INTO orders (request_id, order_date, customer, po_number, po_date, enquiry_number, source)
+            """INSERT INTO orders (request_id, order_date, customer, po_number, po_date, enquiry_number, source, quote_id)
                VALUES (%(request_id)s, %(order_date)s, %(customer)s, %(po_number)s, %(po_date)s,
-                       %(enquiry_number)s, %(source)s)
+                       %(enquiry_number)s, %(source)s, %(quote_id)s)
                ON CONFLICT (request_id) DO NOTHING RETURNING id""",
-            {**header, "request_id": data["request_id"]}).fetchone()
+            {**header, "request_id": data["request_id"], "quote_id": data.get("quote_id")}).fetchone()
         if row:
             with conn.cursor() as cur:
                 cur.executemany(

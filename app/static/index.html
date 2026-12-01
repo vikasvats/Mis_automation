@@ -954,6 +954,7 @@
       <button data-qtv="new" class="on">New quotation</button>
       <button data-qtv="reg">Register <span class="cnt" id="qt_nreg"></span></button>
       <button data-qtv="appr">Approvals <span class="cnt" id="qt_nappr"></span></button>
+      <button data-qtv="fup">Follow-up &amp; results <span class="cnt" id="qt_nfup"></span></button>
       <button data-qtv="multi">Multiple search</button>
       <button data-qtv="invoice">Upload document</button>
     </nav>
@@ -1019,6 +1020,30 @@
           <button id="qt_sentother" title="Sent another way (by hand, courier ...)">✓ Mark as sent</button>
         </div>
       </div>
+      <div id="qt_resultbox" hidden class="rec-box" style="margin-top:10px;padding:12px">
+        <b>Result</b> <span class="hint">Did the client order?</span>
+        <div class="bar" style="margin:8px 0 0">
+          <button id="qt_toorder" class="primary" title="Opens Punch Order filled with this quotation (client, items, rates; Enquiry No. = the quote no.). Type the PO no. and date, then punch: the quotation becomes Won.">🛒 Won: punch the order</button>
+          <span class="hint">or, already punched:</span>
+          <input id="qt_linkno" class="po-in" autocomplete="off" placeholder="AEE/ORD/…" style="width:140px">
+          <button id="qt_link" title="The order was punched another way: link its number (it must be in Order_Log)">Link order</button>
+        </div>
+        <div class="bar" style="margin:8px 0 0">
+          <select id="qt_lostwhy" class="po-in" style="width:auto"><option value="">Lost: why?</option></select>
+          <input id="qt_lostnote" class="po-in" autocomplete="off" maxlength="300" placeholder="Note (what the client said)" style="flex:1 1 220px">
+          <input id="qt_lostrate" class="po-in" autocomplete="off" inputmode="decimal" placeholder="Their rate ₹ (if known)" style="width:150px">
+          <button id="qt_lost">✗ Mark as lost</button>
+        </div>
+        <div class="bar" style="margin:8px 0 0">
+          <input id="qt_funote" class="po-in" autocomplete="off" maxlength="300" placeholder="Followed up: what the client said" style="flex:1 1 260px">
+          <button id="qt_fu" title="The client was asked: it leaves the Follow-up list for 3 days">☎ Followed up</button>
+          <button id="qt_furemind" title="WhatsApp the client a reminder about this quotation">📲 Reminder</button>
+        </div>
+      </div>
+      <div id="qt_reopenbox" hidden class="bar" style="margin-top:10px">
+        <input id="qt_reopennote" class="po-in" autocomplete="off" maxlength="300" placeholder="Why reopen (optional)" style="flex:1 1 260px">
+        <button id="qt_reopen" title="Admin: Won / Lost marked by mistake. It goes back to Sent; linked orders are unlinked (Order_Log is not changed).">↺ Reopen</button>
+      </div>
       <div id="qt_msg" class="msg" hidden></div>
     </div>
     <p class="hint">Rate history: <b>this client</b> = the last rate this client ordered at (Order_Log) · <b>others</b> = the newest order of this item by
@@ -1029,13 +1054,24 @@
     <div id="qt_regbox" hidden style="margin-top:12px">
       <div class="bar" style="margin:0 0 10px">
         <input id="qt_rq" class="po-in" autocomplete="off" placeholder="Find quote no., client, client's ref., or a part no. / SKU inside any quotation" style="flex:1 1 360px;max-width:560px">
-        <select id="qt_rstatus" class="po-in" style="width:auto"><option value="">All statuses</option><option value="draft">Draft</option><option value="pending">Waiting approval</option><option value="approved">Approved</option><option value="sent">Sent</option></select>
-        <select id="qt_rdays" class="po-in" style="width:auto"><option value="">All dates</option><option value="7">Last 7 days</option><option value="30">Last 30 days</option><option value="90">Last 90 days</option></select>
+        <select id="qt_rstatus" class="po-in" style="width:auto"><option value="">All statuses</option><option value="draft">Draft</option><option value="pending">Waiting approval</option><option value="approved">Approved</option><option value="sent">Sent</option><option value="open">With the client (still valid)</option><option value="won">Won</option><option value="lost">Lost</option><option value="expired">Expired</option></select>
+        <select id="qt_rdays" class="po-in" style="width:auto"><option value="">All dates</option><option value="7">Last 7 days</option><option value="30">Last 30 days</option><option value="90">Last 90 days</option><option value="365">Last 12 months</option></select>
         <button id="qt_rreload">Reload</button><span class="hint" id="qt_rcount"></span>
       </div>
       <div class="card" style="overflow-x:auto"><table>
         <thead><tr><th>Quote no.</th><th>Date</th><th>Client</th><th class="num">Items</th><th class="num">Total</th><th>Status</th><th>Made by</th><th></th></tr></thead>
         <tbody id="qt_rrows"><tr><td colspan="8" class="hint">Loading…</td></tr></tbody></table></div>
+    </div>
+    <div id="qt_fupbox" hidden style="margin-top:12px">
+      <div class="bar" style="margin:0"><b>Results</b>
+        <select id="qt_sdays" class="po-in" style="width:auto"><option value="30">Last 30 days</option><option value="90" selected>Last 90 days</option><option value="365">Last 12 months</option><option value="0">All</option></select>
+        <span class="hint">by quotation date · win rate = won ÷ (won + lost) · click a box to list them</span></div>
+      <div class="ob-sum" id="qt_stats"></div>
+      <div id="qt_stats2" class="hint" style="margin:0 0 14px"></div>
+      <b>Follow up</b> <span class="hint">sent, no result yet: listed 3 days after sending (or after the last follow-up), and when the validity ends within 2 days</span>
+      <div class="card" style="overflow-x:auto;margin-top:6px"><table>
+        <thead><tr><th>Quote no.</th><th>Client</th><th>Sent</th><th>Valid until</th><th class="num">Total</th><th>Last follow-up</th><th></th></tr></thead>
+        <tbody id="qt_frows"></tbody></table></div>
     </div>
     <div id="qt_apprlist" hidden style="margin-top:12px">
       <p class="hint" style="margin:0 0 8px">Quotations waiting for an admin's approval. Open one to check the rates, margins and stock, then Approve or Return it with a note.</p>
@@ -2537,6 +2573,7 @@ async function submitPunch() {
     lines: po.lines.filter((ln) => ln.product).map((ln) => ({
       product_id: ln.product.id, received_qty: ln.received, quoted_qty: ln.quoted || ln.received, unit_price: ln.price })),
     source: po.source || null,
+    quote_id: po.quoteId || null,
   };
   setLocked(true);
   showResult("msg", "Punching… please wait (up to a minute).");
@@ -2564,7 +2601,8 @@ function handleOrder(o) {
   if (o.status === "sent") {
     po.lockedOrder = null; resetPunch();
     showResult("msg ok", `✓ Punched as <b>${esc(o.order_number)}</b>: ${o.lines.length} row${o.lines.length > 1 ? "s" : ""} added to Order_Log` +
-      `${o.sheet_first_row ? " (from row " + o.sheet_first_row + ")" : ""}. ${o.warning ? `<div class="warn">⚠ ${esc(o.warning)}</div>` : ""}`);
+      `${o.sheet_first_row ? " (from row " + o.sheet_first_row + ")" : ""}.${o.quote_no ? ` Quotation <b>${esc(o.quote_no)}</b> is now <b>Won</b>.` : ""} ${o.warning ? `<div class="warn">⚠ ${esc(o.warning)}</div>` : ""}`);
+    if (o.quote_no && qt.no === o.quote_no) api(`/quotations/${qt.id}`).then(qtLoaded).catch(() => {});
     return;
   }
   po.lockedOrder = o.id; setLocked(true);
@@ -4858,7 +4896,7 @@ $("sh_reload").addEventListener("click", () => { shMsg(""); loadShort(); });
 // ---------- the logged-in user: name + Log out / Change password; the Users page for admins ----------
 (async () => {
   try { me = await api("/auth/me"); } catch { return; }      // 401 -> api() already went to the login page
-  if (!me.auth) return;                                      // login switched off (tests): nothing to show
+  if (!me.auth) { if (typeof qtBadge === "function") qtBadge(); return; }   // login switched off (tests): nothing else to show
   $("who_name").textContent = me.full_name || me.username;
   $("who_full").textContent = me.full_name || me.username;
   $("who_role").textContent = `${me.username} · ${{ admin: "Admin", accounts: "Accounts" }[me.role] || "Staff"}`;
@@ -6034,7 +6072,10 @@ function qtKeep() {
   const f = {}; for (const id of QT_F) f[id] = $(id).value; f.gst = $("qt_gst_on").checked;
   try { localStorage.setItem(QT_KEY, JSON.stringify({ lines: qt.lines, f, id: qt.id, no: qt.no, rid: qt.rid, status: qt.status, meta: qt.meta })); } catch { /* storage blocked */ }
 }
-const QT_ST = { draft: ["Draft", ""], pending: ["Waiting for approval", "dym"], approved: ["Approved", "ok"], sent: ["Sent", "ok"] };
+const QT_ST = { draft: ["Draft", ""], pending: ["Waiting for approval", "dym"], approved: ["Approved", "ok"], sent: ["Sent", "ok"],
+                won: ["Won", "ok"], lost: ["Lost", "bad"] };
+const QT_LOST = ["Price high", "Delivery time", "Client chose another make", "No reply from client", "Requirement cancelled", "Other"];   // quotation.LOST_REASONS
+$("qt_lostwhy").innerHTML = `<option value="">Lost: why?</option>` + QT_LOST.map((r) => `<option>${esc(r)}</option>`).join("");
 const qtChip = (q) => q.expired ? `<span class="chip bad" title="Past its Valid until date">Expired</span>`
   : `<span class="chip ${QT_ST[q.status]?.[1] || ""}">${esc(QT_ST[q.status]?.[0] || q.status)}</span>`;
 function qtHead() {
@@ -6212,7 +6253,10 @@ function qtLoaded(q) {
   qt.meta = { quote_no: q.quote_no, status: q.status, expired: q.expired, created_by: q.created_by, submitted_by: q.submitted_by,
               submitted_at: q.submitted_at, approved_by: q.approved_by, approved_at: q.approved_at, approval_note: q.approval_note,
               returned_note: q.returned_note, sent_by: q.sent_by, sent_at: q.sent_at, sent_via: q.sent_via,
-              client_phone: q.client_phone, client_email: q.client_email, total: q.total, party: q.party, valid_until: q.valid_until, quote_date: q.quote_date };
+              client_phone: q.client_phone, client_email: q.client_email, total: q.total, party: q.party, valid_until: q.valid_until, quote_date: q.quote_date,
+              won_by: q.won_by, won_at: q.won_at, won_order_no: q.won_order_no, lost_by: q.lost_by, lost_at: q.lost_at,
+              lost_reason: q.lost_reason, lost_note: q.lost_note, lost_rate: q.lost_rate, followups: q.followups,
+              followup_at: q.followup_at, followup_note: q.followup_note, orders: q.orders || [] };
   qtKeep(); qtHead(); qtRender(); qtState(); qtBadge();
 }
 const qtWhen = (iso) => iso ? `${fmtDate(iso)} ${new Date(iso).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })}` : "";
@@ -6227,7 +6271,14 @@ function qtState() {
     if (st === "pending") parts.push(`sent for approval by ${esc(m.submitted_by)} ${qtWhen(m.submitted_at)}. ${admin ? "Check it and Approve or Return below." : "An admin checks it now; it can't be changed meanwhile."}`);
     if (st === "approved") parts.push(`approved by ${esc(m.approved_by)} ${qtWhen(m.approved_at)}${m.approval_note ? ` (“${esc(m.approval_note)}”)` : ""}. Send it to the client below.`);
     if (st === "sent") parts.push(`sent to the client by ${esc(m.sent_via)} ${qtWhen(m.sent_at)} (${esc(m.sent_by)})${m.client_phone || m.client_email ? ` · ${esc(m.client_phone || m.client_email)}` : ""}.`);
-    box.className = "msg" + (st === "pending" ? " dup" : st === "approved" || st === "sent" ? " ok" : m.returned_note ? " err" : "");
+    if ((st === "approved" || st === "sent") && m.followups) parts.push(`Followed up ${m.followups}× (last ${qtWhen(m.followup_at)}${m.followup_note ? `: “${esc(m.followup_note)}”` : ""}).`);
+    if (st === "won") {
+      const ords = (m.orders || []).filter((o) => o.order_number);
+      parts.push(`🏆 won ${qtWhen(m.won_at)}${m.won_by ? ` (${esc(m.won_by)})` : ""}: order <b>${esc(m.won_order_no)}</b>` +
+        (ords.length > 1 ? ` · all orders: ${ords.map((o) => `${esc(o.order_number)} (PO ${esc(o.po_number)})`).join(", ")}` : "") + ".");
+    }
+    if (st === "lost") parts.push(`lost ${qtWhen(m.lost_at)}${m.lost_by ? ` (${esc(m.lost_by)})` : ""}: <b>${esc(m.lost_reason)}</b>${m.lost_note ? ` · “${esc(m.lost_note)}”` : ""}${m.lost_rate != null ? ` · their rate ${rs(m.lost_rate)}` : ""}.`);
+    box.className = "msg" + (st === "pending" ? " dup" : ["approved", "sent", "won"].includes(st) ? " ok" : st === "lost" || m.returned_note ? " err" : "");
     box.innerHTML = parts.join(" ");
   }
   // the header boxes and the item search: only a draft can be changed
@@ -6237,6 +6288,8 @@ function qtState() {
   $("qt_submit").hidden = lock || !qt.lines.length;
   $("qt_apprbox").hidden = st !== "pending" || !admin;
   $("qt_sendbox").hidden = !(st === "approved" || st === "sent");
+  $("qt_resultbox").hidden = !(st === "approved" || st === "sent");
+  $("qt_reopenbox").hidden = !((st === "won" || st === "lost") && admin);
   $("qt_preview").textContent = lock ? "📄 PDF" : "Preview / print PDF";
   if (st === "pending" && admin) qtApprInfo();
   if ((st === "approved" || st === "sent") && m) {
@@ -6306,13 +6359,157 @@ $("qt_mail").addEventListener("click", async () => {
   if (confirm("Gmail opened with the email ready. Attach the downloaded PDF there and send it.\n\nMark this quotation as sent by email?")) await qtMarkSent("email");
 });
 $("qt_sentother").addEventListener("click", async () => { if (confirm("Mark this quotation as sent to the client (by hand / another way)?")) await qtMarkSent("other"); });
+// ---- the result (step 3): Won by punching the order from it (or linking an order punched another way), Lost, follow-up
+$("qt_link").addEventListener("click", async () => {
+  const no = $("qt_linkno").value.trim();
+  if (!no) { qtShow("Type the order number (e.g. AEE/ORD/740).", "err"); $("qt_linkno").focus(); return; }
+  const r = await poFetch(`/quotations/${qt.id}/won`, jsonPost({ order_number: no })).catch(() => null);
+  if (!r || !r.ok) { qtShow(esc(r ? detailText(r.data.detail) || "HTTP " + r.status : "Could not reach the platform."), "err"); return; }
+  $("qt_linkno").value = ""; qtLoaded(r.data.quotation);
+  qtShow(`🏆 ${esc(r.data.quotation.quote_no)} is Won (order ${esc(r.data.quotation.won_order_no)}).${r.data.warning ? `<div class="warn">⚠ ${esc(r.data.warning)}</div>` : ""}`, "ok");
+});
+$("qt_lost").addEventListener("click", () => {
+  const why = $("qt_lostwhy").value;
+  if (!why) { qtShow("Choose why it was lost.", "err"); $("qt_lostwhy").focus(); return; }
+  if (!confirm(`Mark ${qt.no} as LOST (${why})?`)) return;
+  qtAct("lost", { reason: why, note: $("qt_lostnote").value.trim(), rate: $("qt_lostrate").value.trim() || null }, (x) => {
+    $("qt_lostwhy").value = ""; $("qt_lostnote").value = ""; $("qt_lostrate").value = "";
+    return `✗ ${esc(x.quote_no)} marked as lost (${esc(x.lost_reason)}).`;
+  });
+});
+$("qt_fu").addEventListener("click", () => qtAct("followup", { note: $("qt_funote").value.trim() },
+  (x) => { $("qt_funote").value = ""; qtBadge(); return `☎ Follow-up noted for ${esc(x.quote_no)}: it comes back to the Follow-up list in 3 days if there is no result.`; }));
+$("qt_reopen").addEventListener("click", () => {
+  if (!confirm(`Reopen ${qt.no}? It goes back to Sent (or Approved), and orders linked to it are unlinked. Order_Log is not changed.`)) return;
+  qtAct("reopen", { note: $("qt_reopennote").value.trim() }, (x) => { $("qt_reopennote").value = ""; return `↺ ${esc(x.quote_no)} reopened.`; });
+});
+function qtReminderText(q) {
+  const d = (iso) => iso ? iso.split("-").reverse().join("-") : "";
+  return `Dear Sir/Madam,\n\nThis is a reminder about our quotation ${q.quote_no} dated ${d(q.quote_date)} for ${rs(q.total)}` +
+    `${q.valid_until ? ` (valid until ${d(q.valid_until)})` : ""}.\nPlease let us know if you would like to place the order, or if anything should be changed.\n\n` +
+    `Regards,\n${me.full_name || me.username || ""}\nAGARWAL EARTHMOVING ENTERPRISES\n+91-9811376055`;
+}
+// WhatsApp the reminder, then (on OK) note the follow-up. Returns true when it was noted.
+async function qtRemind(q, phone) {
+  const digits = String(phone || "").replace(/\D/g, ""), ph = digits.length === 10 ? "91" + digits : digits;
+  if (ph.length < 10) { alert("No WhatsApp number for this client yet: open the quotation and type it in “Send to the client”."); return false; }
+  window.open(`https://wa.me/${ph}?text=${encodeURIComponent(qtReminderText(q))}`, "_blank", "noopener");
+  if (!confirm("WhatsApp opened with the reminder. Send it there.\n\nNote this as a follow-up?")) return false;
+  const r = await poFetch(`/quotations/${q.id}/followup`, jsonPost({ note: "WhatsApp reminder" })).catch(() => null);
+  if (!r || !r.ok) { alert(r ? detailText(r.data.detail) : "Could not reach the platform."); return false; }
+  if (qt.id === q.id) qtLoaded(r.data.quotation);
+  qtBadge();
+  return true;
+}
+$("qt_furemind").addEventListener("click", async () => {
+  if (await qtRemind({ ...qt.meta, id: qt.id }, $("qt_phone").value || qt.meta?.client_phone)) qtShow(`📲 Reminder sent and noted for ${esc(qt.no)}.`, "ok");
+});
+// "Won: punch the order": Punch Order filled from the quotation. The quotation becomes Won when the order reaches Order_Log.
+$("qt_toorder").addEventListener("click", qtToOrder);
+async function qtToOrder() {
+  if (!qt.id) return;
+  if (!po) resetPunch();
+  if (po.lockedOrder) { alert("Punch Order still has an order waiting (see the message there). Finish or cancel it first."); return; }
+  const filled = $("po_customer").value.trim() || $("po_number").value.trim() || po.lines.some((ln) => ln.product || ln.received || ln.price);
+  if (filled && !confirm("The Punch Order form already has data. Replace it with this quotation?")) return;
+  const b = $("qt_toorder"), label = b.textContent; b.disabled = true; b.textContent = "Opening…";
+  const notes = [];
+  try {
+    if (!poOpened) { poOpened = true; loadRecent(); await loadClients(false); } else if (!poClients.length) await loadClients(false);
+    resetPunch();
+    $("po_result").hidden = true;
+    po.source = `Quotation ${qt.no}`; po.quoteId = qt.id; po.quoteNo = qt.no;
+    const party = qt.meta?.party || $("qt_party").value.trim();
+    const exact = clientInList(party), near = exact ? null : matchClient([party]);
+    if (exact) $("po_customer").value = exact;
+    else if (near) { $("po_customer").value = near.name; $("po_customer").classList.add("check"); notes.push(`Client: the quotation says "${party}". Filled the closest name from your list, "${near.name}". Check it.`); }
+    else { $("po_customer").value = party; $("po_customer").classList.add("check"); notes.push(`Client: "${party}" is not in the client list of the sheet. Pick the client, or add it.`); }
+    poNewClientBox();
+    $("po_enquiry").value = qt.no;
+    $("po_number").classList.add("check"); $("po_date").classList.add("check");
+    notes.push("PO Number and PO Date: type them from the client's purchase order.");
+    const lines = [];
+    for (const l of qt.lines) {
+      let p = null;
+      try { p = (await api("/products/search?limit=5&q=" + encodeURIComponent(l.sku))).results.find((x) => (x.sku || "").toUpperCase() === l.sku.toUpperCase()); } catch { /* below */ }
+      if (!p) { notes.push(`${l.sku} (${l.part || l.desc}) was not found in the item list: add it by hand.`); continue; }
+      lines.push({ product: p, quoted: String(l.qty), received: String(l.qty), price: l.rate === "" ? "" : String(l.rate), quotedTouched: true });
+    }
+    po.lines = lines.length ? lines : [blankLine()];
+    renderLines();
+    $("po_fromdoc").innerHTML = `Filled from quotation <b>${esc(qt.no)}</b>: ${lines.length} item${lines.length === 1 ? "" : "s"}, Enquiry No. = the quote no. ` +
+      `Quoted Qty = the quotation; change Order Received Qty if the client ordered less. Nothing is punched yet. ` +
+      `When this order is punched, <b>${esc(qt.no)}</b> becomes <b>Won</b>.` + notesHtml(notes);
+    $("po_fromdoc").hidden = false;
+    document.querySelector("#worktabs button[data-tab=punch]").click();
+    window.scrollTo(0, 0);
+  } finally { b.disabled = false; b.textContent = label; }
+}
+// ---- Follow-up & results tab
+let qtFupSeq = 0, qtFup = [];
+async function qtLoadFup() {
+  const my = ++qtFupSeq, days = +$("qt_sdays").value;
+  try {
+    const [st, fu] = await Promise.all([api(`/quotation/stats?days=${days}`), api("/quotation/followups")]);
+    if (my !== qtFupSeq) return;
+    const c = st.count || {}, v = st.value || {}, open = (c.approved || 0) + (c.sent || 0);
+    const tile = (k, n, label, sub) => `<div data-qtst="${k}"><b>${n}</b><small>${label}</small>${sub ? `<div class="sup">${sub}</div>` : ""}</div>`;
+    $("qt_stats").innerHTML = [
+      tile("", st.total, "quotations", ""),
+      tile("open", open, "with the client", rs((v.approved || 0) + (v.sent || 0))),
+      tile("won", c.won || 0, "won", rs(v.won || 0)),
+      tile("lost", c.lost || 0, "lost", rs(v.lost || 0)),
+      tile("expired", c.expired || 0, "expired (no result)", ""),
+      tile("won", st.win_rate == null ? "–" : st.win_rate + "%", "win rate", st.win_rate_value == null ? "" : `by value ${st.win_rate_value}%`),
+    ].join("");
+    const bits = [];
+    if (st.lost_reasons.length) bits.push("Lost because: " + st.lost_reasons.map(([r, n]) => `${esc(r)} ${n}`).join(" · "));
+    if (st.days_to_win != null) bits.push(`On average ${st.days_to_win} days from sending to the order.`);
+    if (st.makers.length > 1 || (st.makers[0] && st.makers[0].maker !== "-"))
+      bits.push("By maker: " + st.makers.map((m) => `<b>${esc(m.maker)}</b> ${m.total} (won ${m.count.won || 0}, lost ${m.count.lost || 0}${m.win_rate != null ? `, ${m.win_rate}%` : ""})`).join(" · "));
+    $("qt_stats2").innerHTML = bits.join("<br>") || "No results yet: mark quotations Won (punch the order from them) or Lost.";
+    $("qt_nfup").textContent = fu.quotations.length || "";
+    qtFup = fu.quotations;
+    const ago = (iso) => { const n = Math.floor((Date.now() - new Date(iso)) / 86400000); return n <= 0 ? "today" : n === 1 ? "1 day ago" : `${n} days ago`; };
+    $("qt_frows").innerHTML = fu.quotations.map((q) => `<tr><td><b>${esc(q.quote_no)}</b>${q.expired ? ` <span class="chip bad">Expired</span>` : ""}</td>
+      <td><b>${esc(q.party)}</b><div class="sup">${esc(q.client_phone || q.client_email || "")}</div></td>
+      <td>${fmtDate(q.sent_at)}<div class="sup">${ago(q.sent_at)}</div></td><td>${fmtDate(q.valid_until)}</td><td class="num">${rs(q.total)}</td>
+      <td>${q.followups ? `${q.followups}× · ${ago(q.followup_at)}${q.followup_note ? `<div class="sup">“${esc(q.followup_note)}”</div>` : ""}` : `<span class="hint">not yet</span>`}</td>
+      <td style="white-space:nowrap"><button data-qtrem="${q.id}"${q.client_phone ? "" : ' title="No WhatsApp number saved for this client"'}>📲 Reminder</button>
+        <button data-qtfu="${q.id}">☎ Followed up</button> <button data-qtopen="${q.id}" class="primary">Open</button></td></tr>`).join("")
+      || `<tr><td colspan="7" class="hint">Nothing to follow up today.</td></tr>`;
+  } catch (e) { $("qt_frows").innerHTML = `<tr><td colspan="7" class="hint">Could not load: ${esc(e.message)}</td></tr>`; }
+}
+$("qt_sdays").addEventListener("change", qtLoadFup);
+$("qt_stats").addEventListener("click", (e) => {
+  const t = e.target.closest("[data-qtst]"); if (!t) return;
+  $("qt_rstatus").value = t.dataset.qtst; $("qt_rq").value = "";
+  const d = $("qt_sdays").value; $("qt_rdays").value = d !== "0" && [...$("qt_rdays").options].some((o) => o.value === d) ? d : "";
+  qtSetView("reg");
+});
+$("qt_frows").addEventListener("click", async (e) => {
+  const rem = e.target.closest("[data-qtrem]"), fu = e.target.closest("[data-qtfu]");
+  if (rem) { const q = qtFup.find((x) => x.id === +rem.dataset.qtrem); if (q && await qtRemind(q, q.client_phone)) qtLoadFup(); return; }
+  if (fu) {
+    const note = prompt("Followed up: what did the client say? (optional)");
+    if (note === null) return;
+    const r = await poFetch(`/quotations/${fu.dataset.qtfu}/followup`, jsonPost({ note: note.trim() })).catch(() => null);
+    if (!r || !r.ok) { alert(r ? detailText(r.data.detail) : "Could not reach the platform."); return; }
+    if (qt.id === r.data.quotation.id) qtLoaded(r.data.quotation);
+    qtLoadFup(); qtBadge(); return;
+  }
+  qtOpenFrom(e);
+});
 // ---- the sidebar badge: quotations waiting for an admin
 async function qtBadge() {
-  if (!(me.role === "admin" || me.auth === false)) return;
+  if (me.role === "accounts") return;
   try {
     const d = await api("/quotation/waiting");
-    $("nav_quote_cnt").hidden = !d.waiting; $("nav_quote_cnt").textContent = d.waiting;
-    $("qt_nappr").textContent = d.waiting || "";
+    if (me.role === "admin" || me.auth === false) {
+      $("nav_quote_cnt").hidden = !d.waiting; $("nav_quote_cnt").textContent = d.waiting;
+      $("qt_nappr").textContent = d.waiting || "";
+    }
+    $("qt_nfup").textContent = d.followups || "";
   } catch { /* the badge waits for the next try */ }
 }
 setInterval(() => { if (!document.hidden) qtBadge(); }, 2 * 60 * 1000);
@@ -6345,11 +6542,12 @@ function qtGiveBack() {
 function qtSetView(v) {
   qtView = v;
   $("qt_tabs").querySelectorAll("button").forEach((b) => b.classList.toggle("on", b.dataset.qtv === v));
-  $("qt_newbox").hidden = v !== "new"; $("qt_regbox").hidden = v !== "reg"; $("qt_apprlist").hidden = v !== "appr";
+  $("qt_newbox").hidden = v !== "new"; $("qt_regbox").hidden = v !== "reg"; $("qt_apprlist").hidden = v !== "appr"; $("qt_fupbox").hidden = v !== "fup";
   qtGiveBack();
   if (v === "multi" || v === "invoice") qtBorrow(v);
   if (v === "reg") qtLoadReg();
   if (v === "appr") qtLoadAppr();
+  if (v === "fup") qtLoadFup();
 }
 $("qt_tabs").addEventListener("click", (e) => { const b = e.target.closest("button[data-qtv]"); if (b) qtSetView(b.dataset.qtv); });
 // ---- Register
@@ -6365,7 +6563,7 @@ async function qtLoadReg() {
     $("qt_rrows").innerHTML = d.quotations.map((q) => `<tr><td><b>${esc(q.quote_no)}</b>${q.ref ? `<div class="sup">ref ${esc(q.ref)}</div>` : ""}
         ${q.hits.length ? `<div class="sup" style="color:var(--accent-ink)">found: ${q.hits.map((h) => `${esc(h.part_number)} (${esc(h.sku)}) × ${num(h.qty)}${h.rate != null ? " @ " + rs(h.rate) : ""}`).join(" · ")}</div>` : ""}</td>
       <td>${fmtDate(q.quote_date)}</td><td><b>${esc(q.party)}</b>${q.city ? `<div class="sup">${esc(q.city)}</div>` : ""}</td>
-      <td class="num">${q.items}</td><td class="num">${rs(q.total)}</td><td>${qtChip(q)}${q.status === "draft" && q.returned_note ? `<div class="sup" style="color:var(--bad)">returned: ${esc(q.returned_note)}</div>` : ""}</td>
+      <td class="num">${q.items}</td><td class="num">${rs(q.total)}</td><td>${qtChip(q)}${q.status === "draft" && q.returned_note ? `<div class="sup" style="color:var(--bad)">returned: ${esc(q.returned_note)}</div>` : ""}${q.status === "won" ? `<div class="sup">${esc(q.won_order_no)}</div>` : ""}${q.status === "lost" ? `<div class="sup">${esc(q.lost_reason)}</div>` : ""}</td>
       <td>${esc(q.created_by)}<div class="sup">${clockOf(q.created_at)}</div></td>
       <td style="white-space:nowrap"><button data-qtopen="${q.id}">Open</button> <button data-qtcopy="${q.id}" title="A new quotation with the same client and items (gets its own number when saved)">Copy as new</button></td></tr>`).join("")
       || `<tr><td colspan="8" class="hint">${$("qt_rq").value.trim() ? "No quotation matches." : "No quotations yet."}</td></tr>`;

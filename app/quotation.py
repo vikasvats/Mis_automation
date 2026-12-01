@@ -273,7 +273,11 @@ def _q_out(r, lines=None) -> dict[str, Any]:
                 "approved_by": r.get("approved_by", ""), "approval_note": r.get("approval_note", ""),
                 "returned_note": r.get("returned_note", ""), "sent_at": ts("sent_at"), "sent_by": r.get("sent_by", ""),
                 "sent_via": r.get("sent_via", ""), "client_phone": r.get("client_phone", ""), "client_email": r.get("client_email", ""),
-                "expired": r["status"] in ("approved", "sent") and r["valid_until"] is not None and r["valid_until"] < date.today()})
+                "expired": r["status"] in ("approved", "sent") and r["valid_until"] is not None and r["valid_until"] < date.today(),
+                "won_at": ts("won_at"), "won_by": r.get("won_by", ""), "won_order_no": r.get("won_order_no", ""),
+                "lost_at": ts("lost_at"), "lost_by": r.get("lost_by", ""), "lost_reason": r.get("lost_reason", ""),
+                "lost_note": r.get("lost_note", ""), "lost_rate": _n(r.get("lost_rate")), "followup_at": ts("followup_at"),
+                "followups": r.get("followups") or 0, "followup_note": r.get("followup_note", "")})
     if lines is not None:
         out["lines"] = [{"line_no": ln["line_no"], "sku": ln["sku"], "part_number": ln["part_number"], "description": ln["description"],
                          "make": ln["make"], "client_part": ln["client_part"], "hsn": ln["hsn"], "qty": _n(ln["qty"]),
@@ -289,8 +293,14 @@ def get(conn, qid: int) -> dict[str, Any]:
         raise QuoteError("No such quotation.", 404)
     lines = conn.execute("SELECT * FROM quotation_lines WHERE quotation_id = %s ORDER BY line_no", (qid,)).fetchall()
     ev = conn.execute("SELECT at, username, action, detail FROM quotation_events WHERE quotation_id = %s ORDER BY id", (qid,)).fetchall()
+    orders = conn.execute("""SELECT o.id, o.order_number, o.po_number, o.status, o.order_date,
+                                    coalesce(sum(l.received_qty * l.unit_price), 0) AS total
+                             FROM orders o LEFT JOIN order_lines l ON l.order_id = o.id
+                             WHERE o.quote_id = %s GROUP BY o.id ORDER BY o.id""", (qid,)).fetchall()
     conn.commit()
     out = _q_out(r, lines)
+    out["orders"] = [{"id": o["id"], "order_number": o["order_number"] or "", "po_number": o["po_number"], "status": o["status"],
+                      "order_date": o["order_date"].isoformat() if o["order_date"] else None, "total": _n(o["total"])} for o in orders]
     out["events"] = [{"at": e["at"].astimezone().isoformat(), "username": e["username"], "action": e["action"],
                       "detail": e["detail"]} for e in ev]
     return out
@@ -304,7 +314,11 @@ def register(conn, q: str = "", status: str = "", days: int | None = None, limit
     client part no. inside a quotation (the matching lines are listed)."""
     where, args = ["true"], []
     q = _txt(q, 80)
-    if status:
+    if status == "expired":
+        where.append("q.status IN ('approved', 'sent') AND q.valid_until < current_date")
+    elif status == "open":                   # with the client, no result yet, still valid
+        where.append("q.status IN ('approved', 'sent') AND (q.valid_until IS NULL OR q.valid_until >= current_date)")
+    elif status:
         where.append("q.status = %s")
         args.append(status)
     if days:
@@ -479,6 +493,204 @@ def waiting_count(conn) -> int:
 
 
 # ---------------------------------------------------------------- the PDF (the AEE quotation layout)
+# ================================================================ the result: won / lost, follow-up, win rate (step 3)
+LOST_REASONS = ("Price high", "Delivery time", "Client chose another make", "No reply from client", "Requirement cancelled", "Other")
+WITH_CLIENT = ("approved", "sent")          # out to the client, no result yet
+FOLLOWUP_DAYS = 3
+
+
+def check_for_order(conn, qid: int) -> dict[str, Any]:
+    """Before an order is punched from this quotation: it must be approved (sent / won is fine: a second PO happens)."""
+    q = _load(conn, qid)
+    if q["status"] == "lost":
+        raise QuoteError(f"{q['quote_no']} is marked Lost. An admin can Reopen it first, then punch the order from it.", 409)
+    if q["status"] not in WITH_CLIENT + ("won",):
+        raise QuoteError(f"{q['quote_no']} is not approved yet ({q['status']}): an order can be punched only from an approved quotation.", 409)
+    return q
+
+
+def _won(conn, q, uname: str, order_no: str, detail: str) -> None:
+    """Inside a transaction: the first order makes it Won; later orders are only written in its history."""
+    if q["status"] in WITH_CLIENT:
+        conn.execute("""UPDATE quotations SET status = 'won', won_at = now(), won_by = %s, won_order_no = %s, updated_at = now()
+                        WHERE id = %s""", (uname, order_no, q["id"]))
+        _event(conn, q["id"], uname, "won", detail)
+    else:
+        _event(conn, q["id"], uname, "another order", detail)
+
+
+def order_sent(conn, order_id: int, uname: str = "") -> str | None:
+    """An order reached Order_Log: when it was punched from a quotation, that quotation is won (once per order)."""
+    o = conn.execute("SELECT id, order_number, po_number, quote_id, status FROM orders WHERE id = %s", (order_id,)).fetchone()
+    conn.commit()
+    if not o or not o["quote_id"] or o["status"] != "sent" or not o["order_number"]:
+        return None
+    with conn.transaction():
+        q = conn.execute("SELECT * FROM quotations WHERE id = %s FOR UPDATE", (o["quote_id"],)).fetchone()
+        if not q or q["status"] not in WITH_CLIENT + ("won",):
+            return None
+        done = conn.execute("""SELECT 1 FROM quotation_events WHERE quotation_id = %s AND action IN ('won', 'another order')
+                               AND detail LIKE %s""", (q["id"], o["order_number"] + " %")).fetchone()
+        if done:
+            return q["quote_no"]
+        _won(conn, q, uname, o["order_number"], f"{o['order_number']} (PO {o['po_number']}) punched from this quotation")
+    return q["quote_no"]
+
+
+def link_order(conn, qid: int, user: dict[str, Any] | None, order_no: str) -> dict[str, Any]:
+    """Won by an order punched another way: the order no. must be in Order_Log (or punched here and sent)."""
+    uname, admin = _who(user)
+    order_no = _txt(order_no, 40).upper()
+    if not order_no:
+        raise QuoteError("Type the order number (e.g. AEE/ORD/740).")
+    old = _load(conn, qid)
+    _mine_or_admin(old, uname, admin, "change")
+    if old["status"] not in WITH_CLIENT + ("won",):
+        raise QuoteError(f"{old['quote_no']} is {old['status']}: only a quotation that went to the client can be won.", 409)
+    here = conn.execute("SELECT id, order_number, customer, po_number, quote_id FROM orders WHERE upper(order_number) = %s AND status = 'sent'",
+                        (order_no,)).fetchone()
+    log = conn.execute("SELECT order_number, customer, po_number FROM order_log_lines WHERE upper(order_number) = %s LIMIT 1",
+                       (order_no,)).fetchone()
+    conn.commit()
+    o = here or log
+    if not o:
+        raise QuoteError(f"{order_no} is not in Order_Log (synced copy). Check the number, or wait for the next sync.", 404)
+    if here and here["quote_id"] and here["quote_id"] != qid:
+        other = conn.execute("SELECT quote_no FROM quotations WHERE id = %s", (here["quote_id"],)).fetchone()
+        conn.commit()
+        raise QuoteError(f"{order_no} is already linked to {other['quote_no'] if other else 'another quotation'}.", 409)
+    done = conn.execute("""SELECT 1 FROM quotation_events WHERE quotation_id = %s AND action IN ('won', 'another order')
+                           AND detail LIKE %s""", (qid, o["order_number"] + " %")).fetchone()
+    conn.commit()
+    if done:
+        raise QuoteError(f"{o['order_number']} is already linked to {old['quote_no']}.", 409)
+    warn = "" if party_key(o["customer"] or "") == party_key(old["party"]) else f" (the order's client is {o['customer']})"
+    with conn.transaction():
+        q = conn.execute("SELECT * FROM quotations WHERE id = %s FOR UPDATE", (qid,)).fetchone()
+        if here and not here["quote_id"]:
+            conn.execute("UPDATE orders SET quote_id = %s WHERE id = %s", (qid, here["id"]))
+        _won(conn, q, uname, o["order_number"], f"{o['order_number']} (PO {o['po_number']}) linked{warn}")
+    out = {"status": "ok", "quotation": get(conn, qid)}
+    if warn:
+        out["warning"] = f"{o['order_number']} is for {o['customer']}, not {old['party']}. Linked anyway: Reopen (admin) if it was a mistake."
+    return out
+
+
+def mark_lost(conn, qid: int, user: dict[str, Any] | None, reason: str, note: str = "", rate: Any = None) -> dict[str, Any]:
+    uname, admin = _who(user)
+    old = _load(conn, qid)
+    if old["status"] not in WITH_CLIENT:
+        raise QuoteError(f"{old['quote_no']} is {old['status']}: only a quotation that went to the client can be lost.", 409)
+    _mine_or_admin(old, uname, admin, "change")
+    if reason not in LOST_REASONS:
+        raise QuoteError("Choose why it was lost.")
+    note = _txt(note, 300)
+    if reason == "Other" and not note:
+        raise QuoteError("Write why it was lost.")
+    r = _dec(rate, "The competitor's rate", Decimal(0), MAX_RATE, blank_ok=True)
+    with conn.transaction():
+        conn.execute("""UPDATE quotations SET status = 'lost', lost_at = now(), lost_by = %s, lost_reason = %s, lost_note = %s,
+                        lost_rate = %s, updated_at = now() WHERE id = %s""", (uname, reason, note, r, qid))
+        _event(conn, qid, uname, "lost", "; ".join(x for x in (reason, note, f"their rate {r}" if r is not None else "") if x))
+    return {"status": "ok", "quotation": get(conn, qid)}
+
+
+def reopen(conn, qid: int, user: dict[str, Any] | None, note: str = "") -> dict[str, Any]:
+    """Admin: a Won / Lost marked by mistake goes back to the client stage. Orders linked to it are unlinked."""
+    uname, admin = _who(user)
+    if not admin:
+        raise QuoteError("Only an admin can reopen a quotation.", 403)
+    old = _load(conn, qid)
+    if old["status"] not in ("won", "lost"):
+        raise QuoteError(f"{old['quote_no']} is {old['status']}: only a Won or Lost quotation can be reopened.", 409)
+    back = "sent" if old["sent_at"] else "approved"
+    with conn.transaction():
+        n = conn.execute("UPDATE orders SET quote_id = NULL WHERE quote_id = %s", (qid,)).rowcount
+        conn.execute("""UPDATE quotations SET status = %s, won_at = NULL, won_by = '', won_order_no = '', lost_at = NULL, lost_by = '',
+                        lost_reason = '', lost_note = '', lost_rate = NULL, updated_at = now() WHERE id = %s""", (back, qid))
+        _event(conn, qid, uname, "reopened", "; ".join(x for x in (f"was {old['status']}", _txt(note, 300),
+                                                                   f"{n} order{'s' if n != 1 else ''} unlinked" if n else "") if x))
+    return {"status": "ok", "quotation": get(conn, qid)}
+
+
+def follow_up(conn, qid: int, user: dict[str, Any] | None, note: str = "") -> dict[str, Any]:
+    """The client was asked about it: it leaves the follow-up list for 3 days. The note = what they said."""
+    uname, admin = _who(user)
+    old = _load(conn, qid)
+    if old["status"] not in WITH_CLIENT:
+        raise QuoteError(f"{old['quote_no']} is {old['status']}: no follow-up needed.", 409)
+    note = _txt(note, 300)
+    with conn.transaction():
+        conn.execute("""UPDATE quotations SET followup_at = now(), followups = followups + 1, followup_note = %s
+                        WHERE id = %s""", (note, qid))
+        _event(conn, qid, uname, "followed up", note)
+    return {"status": "ok", "quotation": get(conn, qid)}
+
+
+_DUE = f"""q.status = 'sent' AND (coalesce(q.followup_at, q.sent_at) <= now() - interval '{FOLLOWUP_DAYS} days'
+           OR (q.valid_until BETWEEN current_date AND current_date + 2
+               AND (q.followup_at IS NULL OR q.followup_at < current_date)))"""
+
+
+def followups(conn, limit: int = 300) -> dict[str, Any]:
+    """Sent quotations with no result yet, to ask the client about: 3 days after sending (or after the last follow-up),
+    or when the validity ends within 2 days. The oldest first."""
+    rows = conn.execute(f"""SELECT q.*, (SELECT count(*) FROM quotation_lines l WHERE l.quotation_id = q.id) AS items
+                            FROM quotations q WHERE {_DUE} ORDER BY coalesce(q.followup_at, q.sent_at), q.id LIMIT %s""",
+                        (limit,)).fetchall()
+    conn.commit()
+    return {"quotations": [{**_q_out(r), "items": r["items"]} for r in rows]}
+
+
+def followup_count(conn) -> int:
+    n = conn.execute(f"SELECT count(*) AS n FROM quotations q WHERE {_DUE}").fetchone()["n"]
+    conn.commit()
+    return n
+
+
+def stats(conn, days: int | None = 90) -> dict[str, Any]:
+    """Quotations dated in the last `days` (None = all): how many in each stage, the win rate (by count and by value,
+    won / (won + lost)), why they were lost, and the same per maker."""
+    since = date.today() - timedelta(days=days) if days else date(2000, 1, 1)
+    rows = conn.execute("""SELECT status, created_by, total, lost_reason, valid_until, sent_at, won_at
+                           FROM quotations WHERE quote_date >= %s""", (since,)).fetchall()
+    conn.commit()
+    today = date.today()
+
+    def stage(r) -> str:
+        if r["status"] in WITH_CLIENT and r["valid_until"] is not None and r["valid_until"] < today:
+            return "expired"
+        return r["status"]
+
+    def block(rs: list) -> dict[str, Any]:
+        n: dict[str, int] = {}
+        v: dict[str, Decimal] = {}
+        for r in rs:
+            s = stage(r)
+            n[s] = n.get(s, 0) + 1
+            v[s] = v.get(s, Decimal(0)) + (r["total"] or 0)
+        won, lost = n.get("won", 0), n.get("lost", 0)
+        wv, lv = v.get("won", Decimal(0)), v.get("lost", Decimal(0))
+        return {"count": n, "value": {k: _n(x) for k, x in v.items()}, "total": len(rs),
+                "win_rate": round(100 * won / (won + lost)) if won + lost else None,
+                "win_rate_value": round(100 * wv / (wv + lv)) if wv + lv else None}
+
+    out = block(rows)
+    reasons: dict[str, int] = {}
+    for r in rows:
+        if r["status"] == "lost":
+            reasons[r["lost_reason"] or "Other"] = reasons.get(r["lost_reason"] or "Other", 0) + 1
+    out["lost_reasons"] = sorted(reasons.items(), key=lambda x: -x[1])
+    waits = [(r["won_at"] - r["sent_at"]).days for r in rows if r["status"] == "won" and r["won_at"] and r["sent_at"]]
+    out["days_to_win"] = round(sum(waits) / len(waits), 1) if waits else None
+    makers: dict[str, list] = {}
+    for r in rows:
+        makers.setdefault(r["created_by"] or "-", []).append(r)
+    out["makers"] = sorted(({"maker": k, **block(v)} for k, v in makers.items()), key=lambda x: -x["total"])
+    out["days"] = days
+    return out
+
+
 COMPANY = {"name": "AGARWAL EARTHMOVING ENTERPRISES", "addr": "111-D, KAMLA NAGAR, DELHI - 110007",
            "gst": "GST Number: 07AALPG2743F1ZW", "phone": "Mobile: +91-9811376055, +91-9811589195"}
 
