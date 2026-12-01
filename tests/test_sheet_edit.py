@@ -386,3 +386,38 @@ def test_api_logged_in(data, monkeypatch):
     assert r.status_code == 200 and not r.json()["can_edit"]       # dated 20/11: staff can't change it now
     r = staff.post("/orders/edit", json={"order_number": "AEE/ORD/2", "request_id": rid(), "lines": [{"row": 4, "qty": 3}]})
     assert r.status_code == 403 and "today or yesterday" in r.json()["detail"]
+
+
+def test_fill_price(data):
+    """A purchase punched at ₹0 (price not known then): the price is typed later into column N of those In rows,
+    logged, and can be undone. Only rows still at 0 / blank, only real purchases."""
+    sheet = FakeSheet()
+    assert data.execute("SELECT unit_price FROM stock_moves WHERE source = 'manual' AND sheet_row = 6").fetchone()["unit_price"] is None
+    out = se.fill_price(data, sheet, {"request_id": rid(), "prices": [{"row": 6, "unit_price": "3,500"}]}, STAFF)
+    assert out == {"status": "ok", "rows": 1}
+    (_, _, tab, rows), = sheet.calls
+    assert tab == "In/Out (Manual)1" and rows == [
+        {"row": 6, "expect": {"B": "AE3", "K": "ANAND MOTOR HOUSE", "N": ""}, "set": {"N": 3500.0}}]
+    assert data.execute("SELECT unit_price FROM stock_moves WHERE source = 'manual' AND sheet_row = 6").fetchone()["unit_price"] == 3500
+    h = se.history(data)
+    assert [(x["row"], x["old"], x["new"], x["label"]) for x in h] == [(6, "", "3500", "Purchase price")]
+    se.undo(data, h[0]["request_id"], STAFF, None, lambda: sheet)
+    assert sheet.calls[-1][3][0] == {"row": 6, "expect": {"B": "AE3", "N": "3500"}, "set": {"N": ""}}
+    assert data.execute("SELECT unit_price FROM stock_moves WHERE source = 'manual' AND sheet_row = 6").fetchone()["unit_price"] is None
+
+
+def test_fill_price_checks(data):
+    sheet = FakeSheet()
+    for prices, msg in (([{"row": 4, "unit_price": 120}], "already has a price"),          # TAYAL: priced at 100
+                        ([{"row": 6, "unit_price": 0}], "more than 0"), ([{"row": 6, "unit_price": "abc"}], "not a number"),
+                        ([{"row": 6, "unit_price": 1}, {"row": 7, "unit_price": 1}], "not one purchase"),
+                        ([{"row": 10, "unit_price": 5}], "not a purchase"),               # OLD STOCK
+                        ([{"row": 9, "unit_price": 5}], "not a purchase"),                # a customer's RETURN
+                        ([{"row": 6, "unit_price": 1}, {"row": 6, "unit_price": 2}], "twice"), ([], "at least one")):
+        with pytest.raises(se.EditError, match=msg):
+            se.fill_price(data, sheet, {"request_id": rid(), "prices": prices}, STAFF)
+    assert not sheet.calls
+    sheet = FakeSheet(LocalPurchaseSheetNoAnswer("timed out"))
+    with pytest.raises(se.EditError) as e:
+        se.fill_price(data, sheet, {"request_id": rid(), "prices": [{"row": 8, "unit_price": 99}]}, {**STAFF, "role": "accounts"})
+    assert e.value.status_code == 503

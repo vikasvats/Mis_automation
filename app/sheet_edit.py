@@ -29,11 +29,12 @@ ORDER_COLS = {"customer": "D", "po_number": "E", "description": "G", "sku": "H",
               "qty": "L", "unit_price": "M", "status": "O"}
 ORDER_DB = {"customer": "customer", "po_number": "po_number", "description": "description", "sku": "sku",
             "part_number": "part_number", "make": "make", "qty": "ordered_qty", "unit_price": "unit_price", "status": "status"}
-NUMBER_FIELDS = {"qty", "unit_price"}
+NUMBER_FIELDS = {"qty", "unit_price", "purchase_price"}
 TEXT_MAX = {"customer": 200, "po_number": 80, "description": 300, "part_number": 80, "make": 80, "sku": 40}
 LABELS = {"customer": "Client", "po_number": "PO number", "description": "Description", "sku": "SKU",
           "part_number": "Part no.", "make": "Make", "qty": "Qty", "unit_price": "Unit price", "status": "Status",
-          "added": "Item added", "supplier_invoice": "Invoice no."}
+          "added": "Item added", "supplier_invoice": "Invoice no.", "purchase_price": "Purchase price"}
+MAX_PRICE = Decimal(100_000_000)
 MAX_QTY = Decimal(1_000_000)
 ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}T")   # a PO the sheet turned into a date: its shown text can't be checked
 
@@ -459,6 +460,60 @@ def fill_invoice(conn, sheet, body: dict[str, Any], user: dict[str, Any] | None)
     return {"status": "ok", "rows": len(want)}
 
 
+# --------------------------------------------------------------------------- In/Out: the price of a purchase saved at ₹0
+def fill_price(conn, sheet, body: dict[str, Any], user: dict[str, Any] | None) -> dict[str, Any]:
+    """Type the Unit Price (column N) of In rows of one purchase that were saved with price 0 / blank (the price was not
+    known when it was punched). body: {request_id, prices: [{row, unit_price}]}. Only rows still at 0 / blank are
+    changed; a row that has a price already is refused (nothing is written). sheet = LocalPurchaseSheet."""
+    from app.dashboard import not_a_supplier
+    from app.local_purchase_sheet import LocalPurchaseSheetError, LocalPurchaseSheetNoAnswer
+    u = _user(user)
+    rid = _rid(body.get("request_id"))
+    want: dict[int, Decimal] = {}
+    for p in body.get("prices") or []:
+        row = p.get("row") if isinstance(p, dict) else None
+        if not isinstance(row, int):
+            raise EditError("Choose the purchase (its rows).")
+        price = _num(p.get("unit_price"), f"Row {row}: price")
+        if not (0 < price <= MAX_PRICE):
+            raise EditError(f"Row {row}: the price must be more than 0.")
+        if row in want:
+            raise EditError(f"Row {row} is given twice.")
+        want[row] = price
+    if not want or len(want) > 300:
+        raise EditError("Type at least one price.")
+    if any(e["status"] == "written" for e in _earlier(conn, rid)):
+        return {"status": "ok", "rows": 0, "already": True}
+    moves = {m["sheet_row"]: m for m in conn.execute(
+        """SELECT sheet_row, sku, direction, party, ref, invoice_no, unit_price, move_date, date_text FROM stock_moves
+           WHERE source = 'manual' AND sheet_row = ANY(%s)""", (list(want),)).fetchall()}
+    conn.commit()
+    for row in want:
+        m = moves.get(row)
+        if (m is None or m["direction"] != "In" or not m["party"] or not_a_supplier(m["party"], m["ref"])
+                or re.match(r"\s*RETURN", m["ref"] or "", re.I)):   # the same rule as the Local purchases list
+            raise EditError(f"Row {row} of In/Out is not a purchase (In row with a supplier).")
+        if m["unit_price"]:
+            raise EditError(f"Row {row} ({m['sku']}) already has a price ({_fmt(m['unit_price'])}). Nothing was saved.", 409,
+                            {"code": "changed"})
+    if len({party_key(m["party"]) for m in moves.values()}) > 1 or len({m["move_date"] or m["date_text"] for m in moves.values()}) > 1:
+        raise EditError("These rows are not one purchase (different party or date).")
+    party = next(iter(moves.values()))["party"]
+    payload, ids = [], []
+    with conn.transaction():
+        for row, price in sorted(want.items()):
+            m = moves[row]
+            old = "" if m["unit_price"] is None else _fmt(m["unit_price"])
+            payload.append({"row": row, "expect": {"B": m["sku"], "K": m["party"], "N": old}, "set": {"N": float(price)}})
+            ids.append(_log(conn, rid, u, INOUT_TAB, row, "N", "purchase_price", party, m["sku"], old, price))
+    _send(conn, ids, lambda: sheet.edit(str(rid), INOUT_TAB, payload), LocalPurchaseSheetNoAnswer, LocalPurchaseSheetError)
+    _mark(conn, ids, "written")
+    with conn.transaction():
+        for row, price in want.items():
+            conn.execute("UPDATE stock_moves SET unit_price = %s WHERE source = 'manual' AND sheet_row = %s", (price, row))
+    return {"status": "ok", "rows": len(want)}
+
+
 # --------------------------------------------------------------------------- history and undo
 def history(conn, q: str = "", ref: str = "", tab: str = "", limit: int = 300) -> list[dict[str, Any]]:
     """Who changed what, the newest first. Saves that were not written are listed too (with why)."""
@@ -543,6 +598,9 @@ def undo(conn, request_id: str, user: dict[str, Any] | None, get_order_sheet, ge
                 elif f == "sku":
                     v = v.upper()
                 conn.execute(f"UPDATE order_log_lines SET {ORDER_DB[f]} = %s WHERE sheet_row = %s", (v, c["sheet_row"]))
+            elif c["field"] == "purchase_price":
+                conn.execute("UPDATE stock_moves SET unit_price = %s WHERE source = 'manual' AND sheet_row = %s",
+                             (Decimal(c["old_value"]) if c["old_value"] not in ("", None) else None, c["sheet_row"]))
             else:
                 conn.execute("UPDATE stock_moves SET ref = %s WHERE source = 'manual' AND sheet_row = %s",
                              (c["old_value"], c["sheet_row"]))

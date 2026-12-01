@@ -550,6 +550,16 @@
   <div class="bar" style="margin:14px 0 0;justify-content:flex-end"><button type="button" id="inv_cancel">Cancel</button><button class="primary" id="inv_save">Save to In/Out</button></div>
   <div class="hint" style="margin-top:8px">Written to column J (in place of NEED INVOICE) of this purchase's rows in In/Out (Manual)1, with your name in the Edit history.</div>
 </form></dialog>
+<!-- Type the price of purchase rows saved at ₹0 (price not known when punched): written to column N of those In/Out rows -->
+<dialog id="pricedlg" style="max-width:640px"><form id="priceform">
+  <b style="font-size:16px">Type the purchase price</b>
+  <div class="hint" id="price_what" style="margin-top:6px"></div>
+  <table style="margin-top:8px"><thead><tr><th>Row</th><th>SKU</th><th>Description</th><th class="num">Qty</th><th class="num">Unit price ₹</th></tr></thead>
+    <tbody id="price_rows"></tbody></table>
+  <div id="price_msg" class="msg" hidden></div>
+  <div class="bar" style="margin:14px 0 0;justify-content:flex-end"><button type="button" id="price_cancel">Cancel</button><button class="primary" id="price_save">Save to In/Out</button></div>
+  <div class="hint" style="margin-top:8px">Only the items saved at ₹0 are listed. Leave a box empty to keep that item at ₹0 for now. Written to column N (Unit Price) of those rows in In/Out (Manual)1, with your name in the Edit history (Undo is there).</div>
+</form></dialog>
 <!-- EDIT ORDER: one punched order as Order_Log has it; Save writes the changes there (the sheet checks every row first) -->
 <div id="oe" class="oe-wrap" hidden>
   <div class="oe-box" role="dialog" aria-modal="true" aria-labelledby="oe_title">
@@ -4892,6 +4902,7 @@ function renderAccounts() {
                     <button class="primary" data-acdone="${k}">✓ Entered in Tally</button>`) +
         `<button data-accopy="${k}" title="SKU, part no., description, qty, rate, amount: paste in Excel">📋 Copy items</button>` +
         (!sale && g.need_invoice ? `<button data-acinv="${k}" title="Type the supplier's invoice no.: written to In/Out column J of these rows">✎ Type invoice no.</button>` : "") +
+        (!sale && g.no_price ? `<button data-acprice="${k}" title="Type the price of the items saved at ₹0: written to In/Out column N of those rows">✎ Type price</button>` : "") +
         `</div></td></tr>`;
     }
     return r;
@@ -4901,10 +4912,11 @@ function renderAccounts() {
     : "One line per purchase: the In rows of In/Out (Manual)1 for one supplier, one invoice and one date (saved here or with the Local Purchase form). Returns, old stock and transfers are not shown. The Tally mark is kept in the platform only.";
 }
 $("tab-accounts").addEventListener("click", async (e) => {
-  const t = e.target.closest("[data-ack],[data-acs],[data-acdone],[data-acundo],[data-accopy],[data-acinv],[data-acopen]");
+  const t = e.target.closest("[data-ack],[data-acs],[data-acdone],[data-acundo],[data-accopy],[data-acinv],[data-acprice],[data-acopen]");
   if (!t || (e.target.closest("input") && !t.dataset.acdone)) return;
   const d = t.dataset, find = (k) => acData.rows.find((g) => g.key === k);
   if (d.acinv) { openInvoice(find(d.acinv), (msg) => { acMsg(msg, "ok"); setTimeout(loadAccounts, 1500); }); return; }
+  if (d.acprice) { openPrice(find(d.acprice), (msg) => { acMsg(msg, "ok"); setTimeout(loadAccounts, 1500); }); return; }
   if (d.ack) { acKind = d.ack; acOpen.clear(); acMsg(""); return loadAccounts(); }
   if (d.acs) { acStatus = d.acs; acMsg(""); return loadAccounts(); }
   if (d.acdone || d.acundo) {
@@ -5087,7 +5099,8 @@ function renderLph() {
     const chips = (g.saved_here ? `<span class="chip ok" title="Saved from this platform">✓ saved here</span> ` : "") +
       (g.need_invoice ? `<span class="chip bad">invoice needed</span> <button data-lphinv="${i}" style="padding:2px 8px;font-size:13px" ` +
         `title="Type the supplier's invoice no.: written to In/Out column J of these rows">✎ Type invoice no.</button> ` : "") +
-      (g.no_price ? `<span class="chip dym">price ₹0</span>` : "");
+      (g.no_price ? `<span class="chip dym">price ₹0</span> <button data-lphprice="${i}" style="padding:2px 8px;font-size:13px" ` +
+        `title="Type the price of the items saved at ₹0: written to In/Out column N of those rows">✎ Type price</button>` : "");
     let html = `<tr class="rec${open ? " open" : ""}" data-lph="${i}" title="Click to see the items"><td><span class="caret">${open ? "▾" : "▸"}</span> ${g.date ? fmtDate(g.date) : esc(g.date_text)}</td>
       <td><b>${esc(g.party)}</b></td><td>${esc(g.invoice) || "–"}</td><td class="num">${g.items.length}</td><td class="num">${num(g.qty)}</td>
       <td class="num">${g.value ? rs(g.value) : "–"}</td><td>${esc(g.rows)}</td><td>${chips}</td></tr>`;
@@ -5102,6 +5115,8 @@ function renderLph() {
 $("lph_rows").addEventListener("click", (e) => {
   const ib = e.target.closest("button[data-lphinv]");
   if (ib) { openInvoice(lphList[+ib.dataset.lphinv], (msg) => { $("lph_count").textContent = msg; setTimeout(loadLph, 1500); }); return; }
+  const pb = e.target.closest("button[data-lphprice]");
+  if (pb) { openPrice(lphList[+pb.dataset.lphprice], (msg) => { $("lph_count").textContent = msg; setTimeout(loadLph, 1500); }); return; }
   const tr = e.target.closest("tr[data-lph]");
   if (!tr) return;
   const k = lphKey(lphList[+tr.dataset.lph]);
@@ -5813,6 +5828,44 @@ $("invform").addEventListener("submit", async (e) => {
     if (r.ok) { $("invdlg").close(); invFill = null; mine.after?.(`✓ Invoice no. ${$("inv_no").value.trim()} saved to In/Out (${r.data.rows || "its"} rows).`); return; }
     if (code === "duplicate_invoice") { mine.confirm = true; btn.textContent = "Yes, save it anyway"; m.className = "msg dup"; }
     else { m.className = "msg err"; if (code !== "no_answer") mine.rid = newId(); }
+    m.textContent = detailText(det) || "HTTP " + r.status; m.hidden = false;
+  } catch (er) { m.className = "msg err"; m.textContent = er.message; m.hidden = false; }
+  finally { btn.disabled = false; }
+});
+
+// ---- the price of purchase rows saved at ₹0 (Local Purchase list, Accounts) ----
+let priceFill = null;   // {items, rid, after}
+function openPrice(g, after) {
+  const items = g.items.filter((i) => !i.unit_price);
+  if (!items.length) return;
+  priceFill = { items, rid: newId(), after };
+  $("price_what").innerHTML = `<b>${esc(g.party)}</b> · ${g.date ? fmtDate(g.date) : esc(g.date_text || "")} · invoice ${esc(g.invoice || "–")}` +
+    ` · ${items.length} of ${g.items.length} item${g.items.length === 1 ? "" : "s"} at ₹0`;
+  $("price_rows").innerHTML = items.map((i, j) => `<tr><td>${i.row}</td><td><b>${esc(i.sku)}</b></td><td class="desc">${esc(i.description || "")}</td>
+    <td class="num">${num(i.qty)}</td><td class="num"><input class="po-in" data-pricei="${j}" inputmode="decimal" autocomplete="off" style="width:110px;text-align:right" placeholder="0"></td></tr>`).join("");
+  $("price_msg").hidden = true;
+  $("pricedlg").showModal(); $("price_rows").querySelector("input")?.focus();
+}
+$("price_cancel").addEventListener("click", () => $("pricedlg").close());
+$("price_rows").addEventListener("input", () => { if (priceFill) priceFill.rid = newId(); });   // what is written changed
+$("priceform").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  if (!priceFill) return;
+  const btn = $("price_save"), m = $("price_msg"), mine = priceFill, prices = [];
+  for (const inp of $("price_rows").querySelectorAll("input[data-pricei]")) {
+    const t = inp.value.trim().replace(/[₹,\s]/g, "");
+    if (!t) continue;
+    const v = Number(t);
+    if (!(v > 0)) { m.className = "msg err"; m.textContent = `Row ${mine.items[+inp.dataset.pricei].row}: type a price above 0 (or leave it empty).`; m.hidden = false; inp.focus(); return; }
+    prices.push({ row: mine.items[+inp.dataset.pricei].row, unit_price: v });
+  }
+  if (!prices.length) { m.className = "msg err"; m.textContent = "Type at least one price."; m.hidden = false; return; }
+  btn.disabled = true;
+  try {
+    const r = await poFetch("/edits/purchase-price", jsonPost({ request_id: mine.rid, prices }));
+    const det = r.data.detail, code = det && det.code;
+    if (r.ok) { $("pricedlg").close(); priceFill = null; mine.after?.(`✓ Price saved to In/Out for ${prices.length} item${prices.length === 1 ? "" : "s"}.`); return; }
+    m.className = "msg err"; if (code !== "no_answer") mine.rid = newId();
     m.textContent = detailText(det) || "HTTP " + r.status; m.hidden = false;
   } catch (er) { m.className = "msg err"; m.textContent = er.message; m.hidden = false; }
   finally { btn.disabled = false; }

@@ -326,6 +326,16 @@ class InvoiceFillIn(BaseModel):
     confirm_duplicate: bool = False
 
 
+class PriceRowIn(BaseModel):
+    row: int
+    unit_price: float
+
+
+class PriceFillIn(BaseModel):
+    request_id: str = Field(min_length=36, max_length=36)
+    prices: list[PriceRowIn] = Field(min_length=1, max_length=300)
+
+
 class UndoIn(BaseModel):
     request_id: str = Field(min_length=36, max_length=36)
 
@@ -402,6 +412,15 @@ def purchase_invoice_fill(body: InvoiceFillIn, request: Request) -> dict:
     from app.sheet_edit import fill_invoice
     sheet = _lp_sheet()
     return _edit_call(lambda conn: fill_invoice(conn, sheet, body.model_dump(), _user_of(request)),
+                      _refresh_after_save, _sync_moves)
+
+
+@app.post("/edits/purchase-price")
+def purchase_price_fill(body: PriceFillIn, request: Request) -> dict:
+    """Type the price of purchase rows saved at ₹0 (column N of their In rows): the price was not known then."""
+    from app.sheet_edit import fill_price
+    sheet = _lp_sheet()
+    return _edit_call(lambda conn: fill_price(conn, sheet, body.model_dump(), _user_of(request)),
                       _refresh_after_save, _sync_moves)
 
 
