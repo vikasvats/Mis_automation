@@ -2597,6 +2597,32 @@ $("po_reload").addEventListener("click", async () => {
 
 // ---- order details (from this platform's database: what was sent to Order_Log) ----
 const poOpenOrders = new Set();
+// Each item of an opened order: ✓ all sent, ◐ part (sent of ordered), • nothing yet, with the dispatch dates. The same
+// matching as the Picklist (Out rows of In/Out (Manual)1 by PO + SKU, else client + SKU after the order date), joined
+// on the Order_Log row (first row + line no. - 1), else on the SKU.
+async function orderSentMarks(det, o) {
+  const cells = [...det.querySelectorAll("td[data-osent]")];
+  if (!cells.length) return;
+  const none = (t) => cells.forEach((c) => { c.innerHTML = `<span class="hint">${t}</span>`; });
+  if (o.status !== "sent" || !o.order_number) { none("–"); return; }
+  let d;
+  try { d = await api(`/picklist?order=${encodeURIComponent(o.order_number)}`); } catch { none("?"); return; }
+  if (!det.isConnected) return;
+  const byRow = new Map(d.lines.map((l) => [String(l.sheet_row), l])), used = new Set();
+  for (const c of cells) {
+    let l = c.dataset.osent ? byRow.get(c.dataset.osent) : null;
+    if (!l || l.sku.toUpperCase() !== c.dataset.sku.toUpperCase())
+      l = d.lines.find((x) => x.sku.toUpperCase() === c.dataset.sku.toUpperCase() && !used.has(x.sheet_row));
+    if (!l) { c.innerHTML = `<span class="hint" title="Not found in Order_Log any more">–</span>`; continue; }
+    used.add(l.sheet_row);
+    const ordered = Number(l.ordered) || 0, sent = Number(l.sent) || 0;
+    const mark = l.status === "closed" ? `<span class="chip" title="${esc(l.closed_note || "closed")}">closed</span>`
+      : sent >= ordered && ordered > 0 ? `<span class="ost done" title="All sent">✓</span>`
+      : sent > 0 ? `<span class="ost part" title="Part sent: ${num(sent)} of ${num(ordered)}">◐</span> <span class="sup">${num(sent)} of ${num(ordered)}</span>`
+      : `<span class="ost none" title="Nothing sent yet">•</span>`;
+    c.innerHTML = mark + sentDates(l);
+  }
+}
 function toggleOrder(id) {
   if (poOpenOrders.has(id)) poOpenOrders.delete(id); else poOpenOrders.add(id);
   showOrderDetails(id);
@@ -2621,13 +2647,14 @@ async function showOrderDetails(id) {
     ["Sent", o.sent_at ? new Date(o.sent_at).toLocaleString("en-IN") : "not sent"], ["Tries", o.attempts]];
   det.innerHTML = `<td colspan="10"><div class="rec-box">
     <div class="rec-info">${info.map(([k, v]) => `<span><small>${k}</small>${esc(v ?? "—")}</span>`).join("")}</div>
-    <table><thead><tr><th>#</th><th>SKU Code</th><th>Part No.</th><th>Description</th><th>Make</th>
+    <table><thead><tr><th title="Out in In/Out (Manual)1: ✓ all sent · ◐ part sent · • nothing yet">Sent</th><th>#</th><th>SKU Code</th><th>Part No.</th><th>Description</th><th>Make</th>
       <th class="num">Quoted</th><th class="num">Received</th><th class="num">Unit Price</th><th class="num">Amount</th></tr></thead>
-    <tbody>${o.lines.map((l) => `<tr><td>${l.line_no}</td><td><b>${esc(l.sku)}</b>${bomTag(l.sku)}</td><td>${esc(l.part_number)}</td>
+    <tbody>${o.lines.map((l) => `<tr><td data-osent="${o.sheet_first_row ? o.sheet_first_row + l.line_no - 1 : ""}" data-sku="${esc(l.sku)}"><span class="hint">…</span></td>
+      <td>${l.line_no}</td><td><b>${esc(l.sku)}</b>${bomTag(l.sku)}</td><td>${esc(l.part_number)}</td>
       <td class="desc">${esc(l.description)}</td><td>${esc(l.make)}</td><td class="num">${money(l.quoted_qty)}</td>
       <td class="num">${money(l.received_qty)}</td><td class="num">${money(l.unit_price)}</td>
       <td class="num">${money(Number(l.received_qty) * Number(l.unit_price))}</td></tr>`).join("")}
-      <tr><td colspan="8" class="num"><b>Total</b></td><td class="num"><b>${money(o.total)}</b></td></tr></tbody></table>
+      <tr><td colspan="9" class="num"><b>Total</b></td><td class="num"><b>${money(o.total)}</b></td></tr></tbody></table>
     ${o.error ? `<div class="warn">Last error: ${esc(o.error)}</div>` : ""}${o.warning ? `<div class="warn">⚠ ${esc(o.warning)}</div>` : ""}
     ${o.status === "sent" && o.order_number ? `<div class="bar" style="margin:10px 0 0">
       <button class="primary" data-oedit="${esc(o.order_number)}" title="Change the client, PO, items, cancel or add items: written straight to Order_Log">✎ Edit in Order_Log</button>
@@ -2638,6 +2665,7 @@ async function showOrderDetails(id) {
       <button data-reenter="${o.id}" title="Order_Log is read first, then Punch Order is filled with this order to correct and punch again">✎ Edit &amp; punch again</button>
       <span class="hint">${isRemoved(o) ? "Fills Punch Order with this order to correct it." : "Order_Log is read first. The platform never deletes sheet rows."}</span></div>` : ""}
   </div></td>`;
+  orderSentMarks(det, o);
 }
 const isRemoved = (o) => o.status === "cancelled" && /^Deleted from Order_Log/.test(o.warning || "");
 // Punched by mistake and deleted from Order_Log by the user: checked against Order_Log, then marked deleted here.
