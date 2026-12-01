@@ -435,20 +435,35 @@ def save_entry(conn, sheet, data: dict[str, Any], today: date | None = None) -> 
 
 
 def purchases(conn, q: str = "", days: int | None = 90, limit: int = 150) -> list[dict[str, Any]]:
-    """Every local purchase in In/Out (Manual)1 (the platform's read-only copy), newest first, one entry per
-    party + invoice + date: saved from the platform AND entered with the Local Purchase form directly.
+    """Every local purchase in In/Out (Manual)1 (the platform's read-only copy), one entry per party + invoice + date:
+    saved from the platform AND entered with the Local Purchase form directly. The LATEST ENTERED first (the lowest
+    rows of the sheet): a purchase saved today with an older invoice date is at the top, not lost among older days.
     A purchase = an In row with a supplier: not a return, not OLD STOCK / INTERNAL TRANSFER / stock correction...
-    "Saved here" = its rows are the ones the platform wrote (local_purchase_entries)."""
+    "Saved here" = a purchase the platform wrote (local_purchase_entries): matched on party + invoice + SKU, because
+    the row numbers change when rows above are deleted or moved in the sheet; the row number only as a last resort,
+    and then only for the same party."""
     since = date.today() - timedelta(days=days) if days else date(1900, 1, 1)
     rows = conn.execute("""SELECT sheet_row, sku, move_date, date_text, qty, unit_price, party, ref, invoice_no,
                                   part_number, description, make
                            FROM stock_moves WHERE source = 'manual' AND direction = 'In' AND party <> '' AND qty > 0
                              AND ref !~* '^\\s*RETURN' AND (move_date >= %s OR move_date IS NULL)
-                           ORDER BY move_date DESC NULLS LAST, sheet_row DESC""", (since,)).fetchall()
-    saved = conn.execute("""SELECT id, first_row, rows, created_at FROM local_purchase_entries
-                            WHERE status = 'sent' AND first_row IS NOT NULL""").fetchall()
+                           ORDER BY sheet_row DESC""", (since,)).fetchall()
+    saved = conn.execute("""SELECT id, party, invoice_no, items, first_row, rows, created_at FROM local_purchase_entries
+                            WHERE status = 'sent'""").fetchall()
     conn.commit()
-    here = lambda r: next((s for s in saved if s["first_row"] <= r < s["first_row"] + (s["rows"] or 1)), None)  # noqa: E731
+    inv_key = lambda v: re.sub(r"\W", "", str(v or "")).upper()  # noqa: E731
+    by_inv: dict[tuple, list[dict]] = defaultdict(list)
+    for s in saved:
+        by_inv[(party_key(s["party"]), inv_key(s["invoice_no"]))].append(s)
+
+    def here(r) -> dict | None:
+        pk, sku = party_key(r["party"]), (r["sku"] or "").upper()
+        for s in by_inv.get((pk, inv_key((r["invoice_no"] or "").strip() or r["ref"])), []):
+            if not s["items"] or any(str(i.get("sku") or "").upper() == sku for i in s["items"]):
+                return s
+        row = r["sheet_row"]
+        return next((s for s in saved if s["first_row"] and s["first_row"] <= row < s["first_row"] + (s["rows"] or 1)
+                     and party_key(s["party"]) == pk), None)
     words = [w for w in (q or "").upper().split() if w]
     groups: dict[tuple, dict[str, Any]] = {}
     for r in rows:
@@ -460,7 +475,7 @@ def purchases(conn, q: str = "", days: int | None = 90, limit: int = 150) -> lis
         g = groups.setdefault(key, {"date": r["move_date"].isoformat() if r["move_date"] else None, "date_text": r["date_text"],
                                     "party": r["party"].strip(), "invoice": inv, "need_invoice": False, "no_price": False,
                                     "value": Decimal(0), "items": [], "saved_here": False})
-        s = here(r["sheet_row"])
+        s = here(r)
         g["saved_here"] = g["saved_here"] or bool(s)
         g["need_invoice"] = g["need_invoice"] or need
         g["no_price"] = g["no_price"] or not r["unit_price"]

@@ -793,7 +793,8 @@ def test_local_purchases_list(data):
     assert not by[("ANAND MOTOR HOUSE", "AMH/26-27/77")]["need_invoice"] and not by[("SUPREME", "SUP/9")]["need_invoice"]
     parties = {g["party"] for g in got}
     assert not parties & {"BIG CUSTOMER LTD", "INTERNAL TRANSFER", "STOCK CORRECTION", ""}
-    assert [g["date"] for g in got] == sorted((g["date"] for g in got), reverse=True)        # newest first
+    newest_row = [max(i["row"] for i in g["items"]) for g in got]
+    assert newest_row == sorted(newest_row, reverse=True)            # the latest entered first (not by invoice date)
     assert not tayal["saved_here"]
     first = tayal["items"][0]["row"]
     data.execute("""INSERT INTO local_purchase_entries (request_id, status, party, invoice_no, invoice_date, items, first_row, rows)
@@ -1003,3 +1004,29 @@ def test_kit_child_rows_are_not_sent_to_the_client(db):
     d.sync_order_log(db, answer={"header": OL_HEAD, "first_row": 2,
                                  "rows": [ol("AEE/ORD/643", "2026-11-05", "PLR Projects Pvt Ltd", "75", "AE1", 2)]})
     assert d._order_lines(db)[0]["sent"] == 0
+
+
+def test_local_purchase_saved_here_survives_rows_moving(data):
+    """A purchase saved today with an older invoice date is listed first (latest entered). "Saved here" follows the
+    party + invoice + SKU when rows above it were deleted in the sheet (its row number changed); a stale row number
+    never marks another party's purchase."""
+    import json
+    import uuid
+    from app import local_purchase as lp
+    manual = [MH, m("AE1", "In", "30/11/2026", "5", "RR ENTERPRISES", "1438"),
+              m("AE2", "In", "27/11/2026", "3", "LVS PARTS LLP", "LPL/26-27/2698"),
+              m("AE3", "In", "01/12/2026", "2", "HEAVY EARTHMOVERS", "NEED INVOICE"),
+              m("AE1", "In", "28/11/2026", "20", "ASI GLOBAL ENGINEERING PVT LTD", "ASI//26-27/1126")]
+    d.sync_moves(data, manual=manual, imported=IMPORT)
+    rows = {r["party"]: r["sheet_row"] for r in data.execute("SELECT party, sheet_row FROM stock_moves WHERE source = 'manual'").fetchall()}
+    for party, inv, sku, first in [("LVS PARTS LLP", "LPL/26-27/2698", "AE2", rows["HEAVY EARTHMOVERS"]),   # saved 1 row lower: rows moved
+                                   ("ASI GLOBAL ENGINEERING PVT LTD", "ASI//26-27/1126", "AE1", rows["ASI GLOBAL ENGINEERING PVT LTD"])]:
+        data.execute("""INSERT INTO local_purchase_entries (request_id, status, party, invoice_no, invoice_date, items, first_row, rows)
+                        VALUES (%s, 'sent', %s, %s, '2026-11-27', %s, %s, 1)""",
+                     (str(uuid.uuid4()), party, inv, json.dumps([{"sku": sku, "qty": "1"}]), first))
+    data.commit()
+    got = lp.purchases(data, days=None)
+    assert got[0]["party"] == "ASI GLOBAL ENGINEERING PVT LTD"                      # entered last, invoice 28/11
+    by = {g["party"]: g["saved_here"] for g in got}
+    assert by["LVS PARTS LLP"] and by["ASI GLOBAL ENGINEERING PVT LTD"]
+    assert not by["HEAVY EARTHMOVERS"] and not by["RR ENTERPRISES"]                # LVS's old row number: another party
