@@ -766,6 +766,7 @@
     <div id="pk_savebox" class="rec-box" hidden style="padding:12px">
       <div class="bar" style="margin:0 0 8px">
         <label style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="pk_nogodown"> Exclude godown locations (BH / SN / NG)</label>
+        <label style="display:flex;gap:6px;align-items:center" title="Items already Out in In/Out (Manual)1 (saved before, or typed in the sheet) can be ticked to send their WhatsApp. Nothing is saved for them."><input type="checkbox" id="pk_waonly"> Include items already sent (WhatsApp only)</label>
         <span class="hint" id="pk_sendsum"></span>
       </div>
       <textarea id="pk_message" placeholder="Custom message for WhatsApp (optional), e.g. Pack separately, deliver before 5 pm"
@@ -4246,13 +4247,13 @@ function renderPick() {
   });
   $("pk_rows").innerHTML = pick.lines.map((l, i) => !PICK_VIEW_OK[pickView](l) ? "" :
     $("pk_nogodown").checked && isGodown(l.location) ? "" :
-    `<tr class="${PICK_ROW[l.status] || ""}${canSend(l) && !pickSend[i]?.on ? " pk-off" : ""}"><td>${buyCell(l, i)}</td><td>${sendCell(l, i)}</td><td>${i + 1}</td><td><b>${esc(l.sku)}</b>${bomTag(l.sku)}${l.known ? "" : `<div class="short">not in ITEM LIST</div>`}</td>
+    `<tr class="${PICK_ROW[l.status] || ""}${canTick(l) && !pickSend[i]?.on ? " pk-off" : ""}"><td>${buyCell(l, i)}</td><td>${sendCell(l, i)}</td><td>${i + 1}</td><td><b>${esc(l.sku)}</b>${bomTag(l.sku)}${l.known ? "" : `<div class="short">not in ITEM LIST</div>`}</td>
     <td>${esc(l.part_number)}</td><td title="${esc(l.repl_no)}">${esc(shortRepl(l.repl_no))}</td><td>${esc(l.description)}</td><td>${esc(l.make)}</td><td>${esc(l.location)}</td>
     <td class="num">${l.unit_price != null ? rs(l.unit_price) : ""}</td><td class="num">${num(l.ordered)}</td>
     <td class="num">${l.sent ? num(l.sent) : ""}${sentDates(l)}</td>
     <td class="num"><b>${l.to_send ? num(l.to_send) : ""}</b></td><td class="num">${stockCell(l.stock)}</td>
     <td>${(PICK_STATUS[l.status] || (() => ""))(l)}${l.repeated ? `<div class="sup" title="The same SKU is punched on more than one row of this order: check the PO">on ${pick.lines.filter((x) => x.sku.toUpperCase() === l.sku.toUpperCase()).length} rows of this order</div>` : ""}</td>
-    <td>${canSend(l) ? `<input class="po-in rem" data-pkrem="${i}" value="${esc(pickSend[i]?.remark || "")}" placeholder="remark">
+    <td>${canTick(l) ? `<input class="po-in rem" data-pkrem="${i}" value="${esc(pickSend[i]?.remark || "")}" placeholder="remark">
       <input class="po-in num" data-pkoq="${i}" value="${esc(pickSend[i]?.oq || "")}" placeholder="order qty" style="width:96px;margin-top:4px">` : ""}</td></tr>`).join("")
     || `<tr><td colspan="16" class="hint">${{ all: "This order has no items.", open: "Everything in this order was sent.",
       short: "Nothing is short: every item still to send is in stock.", ready: "No item is fully in stock and still to send." }[pickView]}</td></tr>`;
@@ -4270,40 +4271,56 @@ let pickSend = {}, pickReqId = null;
 const isGodown = (loc) => /BH|SN|NG/i.test(String(loc || ""));
 // can go in a picklist: still to send, not "won't deliver", and a real ITEM LIST SKU (In/Out can't take "X")
 const canSend = (l) => l.to_send > 0 && l.status !== "closed" && l.known !== false;
+// "Include items already sent (WhatsApp only)": an item already Out (saved before, or typed in the sheet by hand) can be
+// ticked to send its WhatsApp again; Save stays off while one is ticked, so nothing is written twice (the user's choice,
+// 2026-12-01). Its qty starts as its last dispatch.
+let pickWaOnly = false;
+const sentOnly = (l) => !canSend(l) && l.sent > 0 && l.status !== "closed" && l.known !== false;
+const canTick = (l) => canSend(l) || (pickWaOnly && sentOnly(l));
+function waOnlyInit() {
+  (pick?.lines || []).forEach((l, i) => {
+    if (sentOnly(l) && !pickSend[i]) {
+      const last = (l.sends || []).filter((x) => x.date).slice(-1)[0];
+      pickSend[i] = { on: false, qty: String(last ? last.qty : l.sent), remark: "", oq: "", wa: true };
+    }
+  });
+}
 function initSend() {
   pickSend = {}; pickReqId = newId();
   (pick?.lines || []).forEach((l, i) => {
     if (canSend(l)) pickSend[i] = { on: l.status === "all" || l.status === "part", qty: String(l.to_send), remark: "", oq: "" };
   });
+  if (pickWaOnly) waOnlyInit();
   $("pk_message").value = ""; $("pk_savemsg").hidden = true; $("pk_wabox").hidden = true;
 }
 function sendCell(l, i) {
-  if (!canSend(l)) return "";
-  const s = pickSend[i] || {}, q = looseNum(s.qty), over = s.on && q > (l.stock ?? 0);
+  if (!canTick(l)) return "";
+  const s = pickSend[i] || {}, q = looseNum(s.qty), over = s.on && !s.wa && q > (l.stock ?? 0);
   return `<div class="buy"><input type="checkbox" data-pks="${i}"${s.on ? " checked" : ""} title="Send now">
     <input class="po-in num${over ? " over" : ""}" data-pkq="${i}" value="${esc(s.qty)}"${s.on ? "" : " disabled"}
-      title="${over ? `More than the live stock (${num(l.stock ?? 0)}): allowed, it shows on the dashboard` : "Qty to send"}"></div>`;
+      title="${s.wa ? "Already sent: WhatsApp only (nothing is saved)" : over ? `More than the live stock (${num(l.stock ?? 0)}): allowed, it shows on the dashboard` : "Qty to send"}"></div>${s.wa ? `<div class="sup">WhatsApp only</div>` : ""}`;
 }
 function pickItems(where) {   // the ticked items (not the excluded godown ones), optionally only godown / office
   if (!pick) return [];
   const out = [];
   pick.lines.forEach((l, i) => {
     const s = pickSend[i];
-    if (!s || !s.on || !canSend(l)) return;
+    if (!s || !s.on || !canTick(l)) return;
     if ($("pk_nogodown").checked && isGodown(l.location)) return;
     if (where === "godown" && !isGodown(l.location)) return;
     if (where === "office" && isGodown(l.location)) return;
-    out.push({ l, i, qty: looseNum(s.qty), remark: s.remark.trim(), oq: s.oq.trim() });
+    out.push({ l, i, qty: looseNum(s.qty), remark: s.remark.trim(), oq: s.oq.trim(), wa: !canSend(l) });
   });
   return out;
 }
 function renderSendSum() {
   if (!pick) return;
   const it = pickItems(), g = it.filter((x) => isGodown(x.l.location)).length;
-  const over = it.filter((x) => x.qty > (x.l.stock ?? 0)).length;
+  const over = it.filter((x) => !x.wa && x.qty > (x.l.stock ?? 0)).length, wa = it.filter((x) => x.wa).length;
   $("pk_sendsum").innerHTML = `${it.length} item${it.length === 1 ? "" : "s"} ticked to send · ${g} godown · ${it.length - g} office` +
-    (over ? ` · <span class="warn" style="font-size:13px">${over} more than the stock</span>` : "");
-  $("pk_save").disabled = !it.length;
+    (over ? ` · <span class="warn" style="font-size:13px">${over} more than the stock</span>` : "") +
+    (wa ? ` · <b>${wa} already sent: WhatsApp only, Save is off</b>` : "");
+  $("pk_save").disabled = !it.length || wa > 0;
   $("pk_wa_godown").disabled = !g; $("pk_wa_office").disabled = !(it.length - g);
 }
 $("pk_rows").addEventListener("input", (e) => {
@@ -4318,6 +4335,12 @@ $("pk_rows").addEventListener("input", (e) => {
   if (t.dataset.pkoq != null) pickSend[t.dataset.pkoq].oq = t.value;
 });
 $("pk_nogodown").addEventListener("input", renderPick);
+$("pk_waonly").addEventListener("input", () => {
+  pickWaOnly = $("pk_waonly").checked;
+  if (pickWaOnly) waOnlyInit();
+  else Object.keys(pickSend).forEach((i) => { if (pickSend[i].wa) delete pickSend[i]; });
+  renderPick();
+});
 // Column K of In/Out only takes the names of its own dropdown, which can be spelled differently from Order_Log
 // ("NISHTHA EARTHMOVERS" vs "NISHTHA EARTHMOVERS LLP"). Same / remembered name: filled in. A close name: filled in
 // yellow, and Save asks to confirm it (the user approves). Nothing close: the user picks it from the list.
@@ -4366,6 +4389,7 @@ function pickMsg(html, cls) { const m = $("pk_savemsg"); m.className = "msg" + (
 async function savePick(confirmRecent) {
   const items = pickItems(), bad = items.filter((x) => !(x.qty > 0)).map((x) => x.l.sku);
   if (!items.length) { pickMsg("Tick at least one item to send.", "err"); return; }
+  if (items.some((x) => x.wa)) { pickMsg("Untick the items already sent (WhatsApp only) to save: they are in In/Out already.", "err"); return; }
   if (bad.length) { pickMsg(`Give a quantity for ${esc(bad.join(", "))}.`, "err"); return; }
   const totalBySku = {};   // the same SKU on two rows: over stock when both together are more than the stock
   items.forEach((x) => { totalBySku[x.l.sku] = (totalBySku[x.l.sku] || 0) + x.qty; });
@@ -4435,11 +4459,17 @@ $("pk_save").addEventListener("click", () => savePick(false));
 function renderPickSaved() {
   const s = pick?.saved || [];
   $("pk_saved").hidden = !s.length;
-  $("pk_saved").innerHTML = s.length ? `<h2>Picklists saved for this order</h2><div class="card"><table><thead><tr><th>Saved</th><th>Items</th><th>Transport</th><th>In/Out rows</th><th></th></tr></thead><tbody>` +
-    s.map((p) => `<tr><td>${fmtDate(p.created_at)} ${clockOf(p.created_at)}</td><td>${p.items.map((i) => `${esc(i.sku)} × ${num(+i.qty)}`).join(", ")}</td>
+  const waBtns = (p, i) => {
+    if (p.status !== "sent") return "";
+    const g = (p.items || []).some((it) => isGodown(it.location)), o = (p.items || []).some((it) => !isGodown(it.location));
+    return (g ? `<button data-pkwa="${i}" data-kind="godown" title="Send this saved picklist's WhatsApp again (nothing is saved)">📲 Godown</button> ` : "") +
+           (o ? `<button data-pkwa="${i}" data-kind="office" title="Send this saved picklist's WhatsApp again (nothing is saved)">📲 Office</button>` : "");
+  };
+  $("pk_saved").innerHTML = s.length ? `<h2>Picklists saved for this order</h2><div class="card"><table><thead><tr><th>Saved</th><th>Items</th><th>Transport</th><th>In/Out rows</th><th></th><th>WhatsApp again</th></tr></thead><tbody>` +
+    s.map((p, i) => `<tr><td>${fmtDate(p.created_at)} ${clockOf(p.created_at)}</td><td>${p.items.map((i) => `${esc(i.sku)} × ${num(+i.qty)}`).join(", ")}</td>
       <td>${esc([p.transport, p.city].filter(Boolean).join(" · "))}</td>
       <td>${p.status === "sent" ? (p.rows === 1 ? p.first_row : `${p.first_row}–${p.first_row + p.rows - 1}`) : `<span class="chip bad">${esc(p.status)}</span>`}</td>
-      <td>${p.over_stock ? `<span class="chip dym">over stock</span>` : ""}</td></tr>`).join("") + `</tbody></table></div>` : "";
+      <td>${p.over_stock ? `<span class="chip dym">over stock</span>` : ""}</td><td>${waBtns(p, i)}</td></tr>`).join("") + `</tbody></table></div>` : "";
 }
 
 // WhatsApp: the message opened in WhatsApp with the text filled in
@@ -4448,15 +4478,18 @@ function renderPickSaved() {
 //   *1) AE7327* ┃ 5T8366.Indian ┃ Qty: *4* ┃ Loc: *71*
 //   Repl: 4461524 ┃ Wear Strip ┃ IND(Shiny)
 const WA_LINE = "━━━━━━━━━━━━━━━━━━";
-function waMessage(kind) {
-  const items = pickItems(kind);
+function waMessage(kind, saved) {
+  // saved = a picklist saved before ("WhatsApp again"): its items, qty and transport; otherwise the ticked items now
+  const items = saved ? savedWaItems(saved, kind) : pickItems(kind);
   // values: one line, no * or ` (they would switch WhatsApp's bold / code on or off)
   const d = (v) => String(v ?? "").replace(/[*`]/g, "").replace(/\s+/g, " ").trim();
   const b = (v) => (d(v) ? `*${d(v)}*` : "–");
   const f = (id) => d($(id).value) || "–";
+  const sv = (k) => d(saved[k]) || "–";
   const head = ["*PICKLIST REQUIREMENT*", "",
-    `*CLIENT NAME:* ${d(pick.customer)}`, `*CUSTOMER REQ.:* ${f("pkd_req")}`, `*TRANSPORT:* ${f("pkd_transport")}`,
-    `*CITY:* ${f("pkd_city")}`, `*EMERGENCY TRANSPORT:* ${f("pkd_manual")}`,
+    `*CLIENT NAME:* ${d(pick.customer)}`, `*CUSTOMER REQ.:* ${saved ? sv("customer_req") : f("pkd_req")}`,
+    `*TRANSPORT:* ${saved ? sv("transport") : f("pkd_transport")}`,
+    `*CITY:* ${saved ? sv("city") : f("pkd_city")}`, `*EMERGENCY TRANSPORT:* ${saved ? sv("manual_transport") : f("pkd_manual")}`,
     `*ORDER NUMBER:* ${d(pick.order_number)}`, `*PO NUMBER:* ${d(pick.po_number) || "–"}`, "",
     kind === "godown" ? "*GODOWN LOCATION ITEMS*" : "*OFFICE LOCATION ITEMS*"];
   const rows = [WA_LINE];
@@ -4471,22 +4504,34 @@ function waMessage(kind) {
   });
   const total = items.reduce((a, x) => a + x.qty, 0);
   const tail = [`*TOTAL ITEMS:* ${items.length} (${num(total)} pcs)`];
-  if (kind === "office") {
+  if (kind === "office" && !saved) {
     const later = pick.lines.filter((l, i) => canSend(l) && !pickSend[i]?.on).map((l) => l.sku);
     if (later.length) tail.push(`_Not in this picklist (later): ${later.join(", ")}_`);
   }
-  if ($("pk_message").value.trim()) tail.push("", `*Note:* ${$("pk_message").value.trim()}`);
+  const note = saved ? String(saved.message || "").trim() : $("pk_message").value.trim();
+  if (note) tail.push("", `*Note:* ${note}`);
   return [...head, ...rows, ...tail].join("\n");
+}
+// The items of a saved picklist for its WhatsApp again: the qty / remark / order qty it saved, the item details of
+// this order's line (a SKU no longer on the order: what was saved), godown or office by the saved location.
+function savedWaItems(p, kind) {
+  return (p.items || []).map((it) => {
+    const l = pick.lines.find((x) => x.sku.toUpperCase() === String(it.sku).toUpperCase()) ||
+      { sku: it.sku, part_number: "", repl_no: "", description: "", make: "", location: it.location || "" };
+    return { l: { ...l, location: it.location || l.location }, qty: Number(it.qty) || 0, remark: it.remark || "",
+             oq: it.order_qty == null ? "" : String(Number(it.order_qty)) };
+  }).filter((x) => kind === "godown" ? isGodown(x.l.location) : !isGodown(x.l.location));
 }
 let waUrl = "", waGroups = {};
 // With the group's invite link set on the server (WA_OFFICE_GROUP_LINK / WA_GODOWN_GROUP_LINK): the message is
 // copied and THAT group opens in WhatsApp Web (always the same tab): Ctrl+V, Enter. WhatsApp can't fill text into a
 // group by link, and a web page can't press Send in WhatsApp. Without a link: WhatsApp opens with the text typed.
-async function sendWa(kind) {
+async function sendWa(kind, savedPick) {
   if (!pick) return;
-  const saved = (pick.saved || []).some((p) => p.status === "sent" && Date.now() - new Date(p.created_at) < 6 * 3600e3);
+  const saved = savedPick || (pick.saved || []).some((p) => p.status === "sent" && Date.now() - new Date(p.created_at) < 6 * 3600e3)
+    || pickItems(kind).every((x) => x.wa);   // only items already sent: they are in In/Out already
   if (!saved && !confirm("This picklist is not saved yet (the stock is not updated).\n\nSend the WhatsApp message anyway?")) return;
-  const text = waMessage(kind), name = kind === "godown" ? "godown" : "office", code = waGroups[kind];
+  const text = waMessage(kind, savedPick), name = kind === "godown" ? "godown" : "office", code = waGroups[kind];
   $("pk_wabox").hidden = false; $("pk_watext").value = text;
   if (code) {
     waUrl = "https://web.whatsapp.com/accept?code=" + encodeURIComponent(code);
@@ -4503,6 +4548,10 @@ async function sendWa(kind) {
   window.open(waUrl, "_blank", "noopener");
 }
 $("pk_wa_godown").addEventListener("click", () => sendWa("godown"));
+$("pk_saved").addEventListener("click", (e) => {
+  const b = e.target.closest("button[data-pkwa]");
+  if (b && pick?.saved?.[+b.dataset.pkwa]) sendWa(b.dataset.kind, pick.saved[+b.dataset.pkwa]);
+});
 $("pk_wa_office").addEventListener("click", () => sendWa("office"));
 $("pk_waopen").addEventListener("click", () => { if (waUrl) waUrl.includes("/accept?") ? window.open(waUrl, "aee_whatsapp") : window.open(waUrl, "_blank", "noopener"); });
 $("pk_wacopy").addEventListener("click", async () => {
