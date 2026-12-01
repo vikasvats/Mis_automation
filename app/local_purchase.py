@@ -448,18 +448,27 @@ def purchases(conn, q: str = "", days: int | None = 90, limit: int = 150) -> lis
                            FROM stock_moves WHERE source = 'manual' AND direction = 'In' AND party <> '' AND qty > 0
                              AND ref !~* '^\\s*RETURN' AND (move_date >= %s OR move_date IS NULL)
                            ORDER BY sheet_row DESC""", (since,)).fetchall()
-    saved = conn.execute("""SELECT id, party, invoice_no, items, first_row, rows, created_at FROM local_purchase_entries
-                            WHERE status = 'sent'""").fetchall()
+    saved = conn.execute("""SELECT id, party, invoice_no, invoice_date, items, first_row, rows, created_at
+                            FROM local_purchase_entries WHERE status = 'sent'""").fetchall()
     conn.commit()
     inv_key = lambda v: re.sub(r"\W", "", str(v or "")).upper()  # noqa: E731
     by_inv: dict[tuple, list[dict]] = defaultdict(list)
+    by_day: dict[tuple, list[dict]] = defaultdict(list)
     for s in saved:
         by_inv[(party_key(s["party"]), inv_key(s["invoice_no"]))].append(s)
+        by_day[(party_key(s["party"]), s["invoice_date"])].append(s)
+
+    def has(s, sku: str) -> bool:
+        return not s["items"] or any(str(i.get("sku") or "").upper() == sku for i in s["items"])
 
     def here(r) -> dict | None:
         pk, sku = party_key(r["party"]), (r["sku"] or "").upper()
         for s in by_inv.get((pk, inv_key((r["invoice_no"] or "").strip() or r["ref"])), []):
-            if not s["items"] or any(str(i.get("sku") or "").upper() == sku for i in s["items"]):
+            if has(s, sku):
+                return s
+        # the invoice no. typed later (NEED INVOICE -> TB/0012948/26-27, by hand in the sheet): the same party, day, SKU
+        for s in by_day.get((pk, r["move_date"]), []) if r["move_date"] else []:
+            if has(s, sku):
                 return s
         row = r["sheet_row"]
         return next((s for s in saved if s["first_row"] and s["first_row"] <= row < s["first_row"] + (s["rows"] or 1)

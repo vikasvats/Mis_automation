@@ -1030,6 +1030,12 @@ def test_local_purchase_saved_here_survives_rows_moving(data):
     by = {g["party"]: g["saved_here"] for g in got}
     assert by["LVS PARTS LLP"] and by["ASI GLOBAL ENGINEERING PVT LTD"]
     assert not by["HEAVY EARTHMOVERS"] and not by["RR ENTERPRISES"]                # LVS's old row number: another party
+    # saved as NEED INVOICE, the invoice no. then typed by hand in the sheet, and the row moved: still "saved here"
+    data.execute("""INSERT INTO local_purchase_entries (request_id, status, party, invoice_no, invoice_date, items, first_row, rows)
+                    VALUES (%s, 'sent', 'RR ENTERPRISES', 'NEED INVOICE', '2026-11-30', %s, 999, 1)""",
+                 (str(uuid.uuid4()), json.dumps([{"sku": "AE1", "qty": "5"}])))
+    data.commit()
+    assert {g["party"]: g["saved_here"] for g in lp.purchases(data, days=None)}["RR ENTERPRISES"]
 
 
 def test_each_dispatch_of_an_item_is_listed(data):
