@@ -361,6 +361,33 @@ def party_info(conn, party: str, skus: list[str] | None = None) -> dict[str, Any
             "client_parts": parts}
 
 
+def client_part_skus(conn, party: str, parts: list[str]) -> dict[str, dict[str, Any]]:
+    """Our SKU for a client's own part numbers, as remembered from saved quotations (spaces, dashes, dots and capitals
+    don't count). This client's first; another client's only when that part no. points to ONE SKU."""
+    norm = {p: _NOT_ALNUM.sub("", p.upper()) for p in parts if p and p.strip()}
+    keys = sorted({n for n in norm.values() if n})
+    if not keys:
+        return {}
+    rows = conn.execute("""SELECT party_key, sku, regexp_replace(upper(client_part), '[^0-9A-Z]', '', 'g') AS n
+                           FROM quote_client_parts WHERE regexp_replace(upper(client_part), '[^0-9A-Z]', '', 'g') = ANY(%s)""",
+                        (keys,)).fetchall()
+    conn.commit()
+    pk = party_key(party or "")
+    mine: dict[str, str] = {}
+    anyone: dict[str, set] = {}
+    for r in rows:
+        if pk and r["party_key"] == pk:
+            mine[r["n"]] = r["sku"]
+        anyone.setdefault(r["n"], set()).add(r["sku"])
+    out: dict[str, dict[str, Any]] = {}
+    for p, n in norm.items():
+        if n in mine:
+            out[p] = {"sku": mine[n], "this_client": True}
+        elif len(anyone.get(n, ())) == 1:
+            out[p] = {"sku": next(iter(anyone[n])), "this_client": False}
+    return out
+
+
 # ================================================================ approval and sending (step 2)
 SEND_VIA = ("whatsapp", "email", "other")
 

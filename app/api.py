@@ -928,6 +928,18 @@ def quotation_get(qid: int) -> dict:
     return _quote_call(lambda conn: quotation.get(conn, qid))
 
 
+class QuoteClientPartsIn(BaseModel):
+    party: str = Field(default="", max_length=200)
+    parts: list[str] = Field(default_factory=list, max_length=500)
+
+
+@app.post("/quotation/client-parts")
+def quotation_client_parts(body: QuoteClientPartsIn) -> dict:
+    """Read-only: our SKU for the client's own part numbers (remembered from saved quotations)."""
+    from app import quotation
+    return _quote_call(lambda conn: {"skus": quotation.client_part_skus(conn, body.party, [x[:80] for x in body.parts])})
+
+
 @app.get("/quotation/party")
 def quotation_party(name: str = "", skus: str = "") -> dict:
     """What the platform remembers for this client: terms, city, their part no. for these SKUs (comma separated)."""

@@ -80,3 +80,15 @@ def test_expired(data):
     data.execute("UPDATE quotations SET valid_until = current_date - 1 WHERE id = %s", (q["id"],))
     data.commit()
     assert qt.get(data, q["id"])["expired"] and not make(data)["expired"]
+
+
+def test_client_part_numbers_are_found_again(data):
+    make(data, [{"sku": "AE1", "qty": 1, "rate": 150, "client_part": "6Y-1234"}])
+    got = qt.client_part_skus(data, "big customer ltd", ["6y 1234", "nothing", ""])
+    assert got == {"6y 1234": {"sku": "AE1", "this_client": True}}
+    assert qt.client_part_skus(data, "OTHER LTD", ["6Y1234"]) == {"6Y1234": {"sku": "AE1", "this_client": False}}
+    b = {"request_id": str(uuid.uuid4()), "party": "OTHER LTD", "quote_date": date.today().isoformat(),
+         "lines": [{"sku": "AE2", "qty": 1, "rate": 80, "client_part": "6Y-1234"}]}
+    qt.save(data, b, STAFF)
+    assert qt.client_part_skus(data, "OTHER LTD", ["6Y1234"])["6Y1234"] == {"sku": "AE2", "this_client": True}
+    assert qt.client_part_skus(data, "THIRD LTD", ["6Y1234"]) == {}           # two SKUs: not guessed

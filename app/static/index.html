@@ -295,6 +295,7 @@
   .grid input:focus { background:var(--select); box-shadow:inset 0 0 0 2px var(--accent); }
   .grid input.bad { background:var(--bad-bg); color:var(--bad); }
   .grid td.c1 { min-width:260px; } .grid td.c2, .grid td.c3 { width:110px; }
+  .grid.g5 td.c1, .grid.g5 td.c3 { min-width:170px; width:auto; } .grid.g5 td.c2 { min-width:280px; width:auto; } .grid.g5 td.c4, .grid.g5 td.c5 { width:90px; min-width:0; }
   .grid button.x { padding:2px 7px; margin:0 2px; }
   .head div.tot-ok { background:var(--ok-bg); border-color:var(--ok-line); color:var(--ok); }
   .head div.tot-bad { background:var(--bad-bg); border-color:var(--bad-line); color:var(--bad); }
@@ -1348,11 +1349,11 @@
         <button id="mode_text" role="radio" aria-checked="true" class="on">Text</button>
         <button id="mode_sheet" role="radio" aria-checked="false">Sheet</button>
       </span>
-      <span class="hint">Columns: Part No. / SKU · Qty · Rate (Qty and Rate are optional). Copy them straight from Excel.</span>
+      <span class="hint" id="bulkcols">Columns: Part No. / SKU · Qty · Rate (Qty and Rate are optional). Copy them straight from Excel.</span>
     </div>
     <textarea id="bulk" placeholder="Paste part numbers or SKU codes, one per line.&#10;Copy up to three columns straight from Excel: part number, qty, rate.&#10;&#10;113-TF-93047	2	1250&#10;AE2834&#10;9W7209.ITR	4"></textarea>
     <div id="bulkgrid" class="grid" hidden>
-      <table><thead><tr><th>#</th><th>Part No. / SKU</th><th>Qty</th><th>Rate</th><th></th></tr></thead><tbody id="gridrows"></tbody></table>
+      <table><thead id="gridhead"><tr><th>#</th><th>Part No. / SKU</th><th>Qty</th><th>Rate</th><th></th></tr></thead><tbody id="gridrows"></tbody></table>
       <div class="bar" style="margin:6px 0 0"><button id="grid_more">+ 10 rows</button>
         <span class="hint">Paste into any cell: Excel columns fill to the right and rows fill downwards. Enter and the arrow keys move between cells.</span></div>
     </div>
@@ -1568,6 +1569,12 @@ function parseLines(text) {
   const lines = text.replace(/\r/g, "").split("\n");
   while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
   return lines.map((l) => {
+    if (bulkMode === "quote") {   // Client Part No · Description · Our Part No / SKU · Qty · Rate: searched by ours, else the client's, else the description
+      const p = l.split("\t"), g = (i) => (p[i] || "").trim();
+      const cpart = g(0), cdesc = g(1), ours = g(2);
+      return { query: ours || cpart || cdesc, by: ours ? "ours" : cpart ? "client" : cdesc ? "desc" : "", cpart, cdesc,
+               qty: cleanNum(g(3)), rate: cleanNum(g(4)), rateText: g(4) };
+    }
     const [query, qty, rate] = l.split("\t");
     return { query: (query || "").trim(), qty: cleanNum(qty), rate: cleanNum(rate), rateText: (rate || "").trim() };
   });
@@ -1589,10 +1596,23 @@ async function runBulk() {
       !confirm("Search again? Products you chose by hand and rows you added below will be replaced by the new search.")) return;
   const btn = $("go"); btn.disabled = true; btn.textContent = "Searching…"; $("bulkmsg").hidden = true;
   try {
+    const asked = lines.filter((l) => l.by === "client").map((l) => l.cpart);
+    if (asked.length) {   // the client's own part no. used in an earlier quotation: our SKU is known
+      try {
+        const m = (await api("/quotation/client-parts", jsonPost({ party: $("qt_party").value.trim(), parts: asked }))).skus || {};
+        for (const l of lines) if (l.by === "client" && m[l.cpart]) { l.via = m[l.cpart]; l.query = m[l.cpart].sku; }
+      } catch { /* searched as typed */ }
+    }
     const body = { lines: lines.map((l) => ({ query: l.query, qty: l.qty || null })) };
     const data = await api("/products/search/bulk", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-    bulk = data.lines.map((l, i) => ({ ...l, qty: lines[i]?.qty || "", rate: lines[i]?.rate || "", rateText: lines[i]?.rateText || "",
-                                       manual: false, pick: autoPick(l) }));
+    bulk = data.lines.map((l, i) => {
+      const s = lines[i] || {}, desc = s.by === "desc";
+      const row = { ...l, qty: s.qty || "", rate: s.rate || "", rateText: s.rateText || "", manual: false, by: s.by, cpart: s.cpart, cdesc: s.cdesc,
+                    via: s.via || null, shown: s.by === "client" ? s.cpart : desc ? s.cdesc : null };
+      if (desc && row.status === "found") row.status = "did_you_mean";   // found by words: you choose
+      row.pick = desc ? null : autoPick(row);
+      return row;
+    });
     renderBulk();
   } catch (e) {
     $("bulkmsg").hidden = false; $("bulkmsg").textContent = "Search failed: " + e.message;
@@ -1666,7 +1686,7 @@ function renderBulk() {
     const p = l.pick != null ? l.results[l.pick] : null, x = (p && p.extra) || {};
     const many = l.results.length > 1;
     const cls = p ? "found" : l.status === "not_found" ? "not_found" : l.status === "added" ? "added" : "dym";
-    let searched = l.status === "added" ? `<div class="hint"><i>Row added by you</i></div>` : `<div class="typed"><b>${esc(l.query)}</b></div>`;
+    let searched = l.status === "added" ? `<div class="hint"><i>Row added by you</i></div>` : `<div class="typed"><b>${esc(l.shown || l.query)}</b>${bulkExtra(l)}</div>`;
     if (!p && l.status === "not_found") searched += `<div style="color:var(--bad);font-size:13px">Not found</div>`;
     if (p && l.manual) searched += `<div class="picked">✓ set by you</div>`;
     if (p && p.matched_by) searched += `<div class="hint">${viaRepl(p)}</div>`;
@@ -1698,6 +1718,16 @@ function renderBulk() {
   showNeed("bulkneed", $("bulkdest").value, false);
 }
 
+// Quotation's Multiple search: what else the row says (the client's part no. / description) and how it was found
+function bulkExtra(l) {
+  if (!l.by) return "";
+  const bits = [];
+  if (l.cpart && l.by !== "client") bits.push(`client part ${esc(l.cpart)}`);
+  if (l.cdesc && l.by !== "desc") bits.push(esc(l.cdesc));
+  if (l.via) bits.push(`<span style="color:var(--accent-ink)">→ ${esc(l.via.sku)}: client part no. remembered${l.via.this_client ? "" : " (from another client)"}</span>`);
+  if (l.by === "desc") bits.push("searched by the description: choose the product");
+  return bits.length ? `<div class="hint">${bits.join(" · ")}</div>` : "";
+}
 // Products total = Qty × Rate of every row (in paise, so it is exact).
 function updateBulkTotal() {
   const shown = bulk.filter((l) => l.status !== "empty");
@@ -1783,8 +1813,33 @@ $("copy").addEventListener("click", async () => {
 // ---------- paste as Text / Sheet ----------
 // The text box is the one source of truth: the sheet writes into it on every change, so SEARCH,
 // Clear and the saved draft work the same in both modes.
-const GRID_COLS = 3, GRID_MIN_ROWS = 15;
+const GRID_MIN_ROWS = 15;
 let pasteMode = "text";
+// Orders & IMS: 3 columns. The Quotation page's Multiple search (the same section, moved there): 5 columns, and its own
+// list and results (each kept while the other is used).
+let bulkMode = "ims";
+const BULK_COLS = { ims: ["Part No. / SKU", "Qty", "Rate"], quote: ["Client Part No", "Description", "Our Part No / SKU", "Qty", "Rate"] };
+const gridN = () => BULK_COLS[bulkMode].length;
+const blankRow = () => Array(gridN()).fill("");
+const bulkStash = {};
+function setBulkMode(m) {
+  if (m === bulkMode) return;
+  if (pasteMode === "sheet") gridToText();
+  bulkStash[bulkMode] = { text: $("bulk").value, bulk };
+  bulkMode = m;
+  const st = bulkStash[m] || { text: "", bulk: [] };
+  $("bulk").value = st.text; bulk = st.bulk; $("bulkmsg").hidden = true;
+  $("gridhead").innerHTML = `<tr><th>#</th>${BULK_COLS[m].map((c) => `<th>${esc(c)}</th>`).join("")}<th></th></tr>`;
+  $("bulkgrid").classList.toggle("g5", m === "quote");
+  $("bulkcols").textContent = m === "quote"
+    ? "Columns: Client Part No · Description · Our Part No / SKU · Qty · Rate. Fill what you have: searched by our part no. / SKU, else the client's part no., else the description. A blank rate is suggested from this client's last rate."
+    : "Columns: Part No. / SKU · Qty · Rate (Qty and Rate are optional). Copy them straight from Excel.";
+  $("bulk").placeholder = m === "quote"
+    ? "Paste from Excel: Client Part No, Description, Our Part No / SKU, Qty, Rate (tab-separated).\n\n6Y-1234\tTRACK ROLLER\t\t2\n\tHEX BOLT M18X65\t\t20\n\t\tAE11381\t1\t49000"
+    : "Paste part numbers or SKU codes, one per line.\nCopy up to three columns straight from Excel: part number, qty, rate.\n\n113-TF-93047\t2\t1250\nAE2834\n9W7209.ITR\t4";
+  if (pasteMode === "sheet") textToGrid();
+  renderBulk();
+}
 
 function setPasteMode(mode, focus = true) {
   if (mode !== "text" && mode !== "sheet") mode = "text";
@@ -1802,26 +1857,26 @@ const focusPaste = () => (pasteMode === "sheet" ? $("gridrows").querySelector("i
 $("mode_text").addEventListener("click", () => setPasteMode("text"));
 $("mode_sheet").addEventListener("click", () => setPasteMode("sheet"));
 
-function gridCellBad(c, v) { return c > 0 && v.trim() !== "" && !NUM_OK.test(cleanNum(v)); }
+function gridCellBad(c, v) { return c >= gridN() - 2 && v.trim() !== "" && !NUM_OK.test(cleanNum(v)); }
 function renderGrid(data) {
   $("gridrows").innerHTML = data.map((row, r) => `<tr><td class="n">${r + 1}</td>` +
     row.map((v, c) => `<td class="c${c + 1}"><input data-r="${r}" data-c="${c}" value="${esc(v)}" autocomplete="off" spellcheck="false"` +
-      `${gridCellBad(c, v) ? ' class="bad" title="Not a number"' : ""} aria-label="Row ${r + 1} ${["Part No. / SKU", "Qty", "Rate"][c]}"></td>`).join("") +
+      `${gridCellBad(c, v) ? ' class="bad" title="Not a number"' : ""} aria-label="Row ${r + 1} ${BULK_COLS[bulkMode][c]}"></td>`).join("") +
     `<td><button class="x" data-grid-del="${r}" title="Remove row ${r + 1}" tabindex="-1">✕</button></td></tr>`).join("");
 }
 function gridData() {
   const data = [];
   for (const inp of $("gridrows").querySelectorAll("input")) {
     const r = +inp.dataset.r, c = +inp.dataset.c;
-    (data[r] ||= ["", "", ""])[c] = inp.value;
+    (data[r] ||= blankRow())[c] = inp.value;
   }
   return data;
 }
 function textToGrid() {
   const lines = $("bulk").value.replace(/\r/g, "").split("\n");
   while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
-  const data = lines.map((l) => { const p = l.split("\t"); return [p[0] || "", p[1] || "", p[2] || ""].map((v) => v.trim()); });
-  while (data.length < Math.max(GRID_MIN_ROWS, lines.length + 5)) data.push(["", "", ""]);
+  const data = lines.map((l) => { const p = l.split("\t"); return blankRow().map((_, c) => (p[c] || "").trim()); });
+  while (data.length < Math.max(GRID_MIN_ROWS, lines.length + 5)) data.push(blankRow());
   renderGrid(data);
 }
 function gridToText() {
@@ -1851,10 +1906,10 @@ $("gridrows").addEventListener("paste", (e) => {
   const rows = text.replace(/\r/g, "").split("\n");
   if (rows.length > 1 && rows[rows.length - 1] === "") rows.pop();
   const r0 = +inp.dataset.r, c0 = +inp.dataset.c, data = gridData();
-  while (data.length < r0 + rows.length + 5) data.push(["", "", ""]);
+  while (data.length < r0 + rows.length + 5) data.push(blankRow());
   // The pasted block overwrites its full width on every row (a shorter row clears the rest), never leaving old values.
   const cells = rows.map((line) => line.split("\t"));
-  const width = Math.min(Math.max(...cells.map((c) => c.length)), GRID_COLS - c0);
+  const width = Math.min(Math.max(...cells.map((c) => c.length)), gridN() - c0);
   cells.forEach((row, i) => { for (let j = 0; j < width; j++) data[r0 + i][c0 + j] = (row[j] || "").trim(); });
   renderGrid(data); gridToText();
   focusCell(r0 + rows.length - 1, c0);
@@ -1866,7 +1921,7 @@ $("gridrows").addEventListener("keydown", (e) => {
   if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); runBulk(); return; }
   if (e.key === "Enter" || e.key === "ArrowDown") {
     e.preventDefault();
-    if (!$("gridrows").querySelector(`input[data-r="${r + 1}"]`)) { const d = gridData(); d.push(["", "", ""]); renderGrid(d); }
+    if (!$("gridrows").querySelector(`input[data-r="${r + 1}"]`)) { const d = gridData(); d.push(blankRow()); renderGrid(d); }
     focusCell(r + 1, c);
   } else if (e.key === "ArrowUp" && r > 0) { e.preventDefault(); focusCell(r - 1, c); }
 });
@@ -1875,12 +1930,12 @@ $("gridrows").addEventListener("click", (e) => {
   if (!b) return;
   const d = gridData();
   d.splice(+b.dataset.gridDel, 1);
-  while (d.length < GRID_MIN_ROWS) d.push(["", "", ""]);
+  while (d.length < GRID_MIN_ROWS) d.push(blankRow());
   renderGrid(d); gridToText();
 });
 $("grid_more").addEventListener("click", () => {
   const d = gridData(), first = d.length;
-  for (let i = 0; i < 10; i++) d.push(["", "", ""]);
+  for (let i = 0; i < 10; i++) d.push(blankRow());
   renderGrid(d); focusCell(first, 0);
 });
 
@@ -2919,7 +2974,7 @@ function fromBulk() {
     rows: bulk.filter((l) => l.status !== "empty").map((l, i) => ({ label: `Row ${i + 1}${l.query ? " (" + l.query + ")" : ""}`,
       product: l.pick != null ? l.results[l.pick] : null,
       qty: NUM_OK.test(l.qty) ? Number(l.qty) : null, rate: NUM_OK.test(l.rate) ? Number(l.rate) : null, rateText: l.rateText || "",
-      asked: l.query || "" })),
+      asked: l.query || "", by: l.by ?? null, cpart: l.cpart || "", cdesc: l.cdesc || "" })),
   };
 }
 // Every row must have a product with a SKU, a qty and a rate. Problems are shown on the sending screen.
@@ -5652,7 +5707,8 @@ function draftState(compact) {
     tab: document.querySelector("#worktabs button.on")?.dataset.tab || "multi",
     page,
     pick: pick ? { order: pick.order_number, view: pickView } : null,
-    multi: { text: $("bulk").value, lines: bulk.map(slim), dest: $("bulkdest").value },
+    multi: bulkMode === "quote" ? { text: bulkStash.ims?.text || "", lines: (bulkStash.ims?.bulk || []).map(slim), dest: "punch" }
+      : { text: $("bulk").value, lines: bulk.map(slim), dest: $("bulkdest").value },
     single: { q: $("q").value },
     invoice: inv ? { inv: { ...inv, lines: inv.lines.map(slim) }, dest: $("invdest").value, msg: msg("invmsg") } : null,
     punch: po ? {
@@ -6107,7 +6163,7 @@ async function qtPrices() {
   const my = ++qtSeq;
   try {
     const d = await api("/quotation/prices", jsonPost({ party: $("qt_party").value.trim(), skus }));
-    if (my === qtSeq) { qt.info = d.items || {}; qtRender(); }
+    if (my === qtSeq) { qt.info = d.items || {}; qtSuggest(); qtRender(); }
   } catch (e) { $("qt_warn").textContent = "Rate history not loaded: " + e.message; }
 }
 function qtAdd(p) {
@@ -6130,6 +6186,18 @@ async function qtClientParts() {
     if (n) { qtKeep(); qtRender(); }
   } catch { /* nothing remembered */ }
 }
+// A line added without a rate: this client's last rate is put in, marked "suggested" until someone types or picks a rate.
+function qtSuggest() {
+  if (qtLocked()) return;
+  let n = 0;
+  for (const l of qt.lines) {
+    if (!l.wantSugg || (l.rate !== "" && !l.sugg)) continue;
+    const sp = qt.info[l.sku]?.last_sold_party;
+    if (sp) { l.rate = String(sp.rate); l.sugg = `this client's last rate (${sp.order}, ${fmtDate(sp.date)})`; n++; }
+    else if (l.sugg) { l.rate = ""; l.sugg = null; n++; }
+  }
+  if (n) qtKeep();
+}
 const qtMargin = (rate, cost) => rate > 0 && cost > 0 ? Math.round((rate - cost) / rate * 100) : null;
 const qtLocked = () => !!qt.id && (qt.status || "draft") !== "draft";
 function qtRender() {
@@ -6147,7 +6215,7 @@ function qtRender() {
       <td><b>${esc(l.sku)}</b>${bomTag(l.sku)} · ${esc(l.part)}<div class="sup">${esc(l.desc)} · ${esc(l.make)}${inf.location ? " · " + esc(inf.location) : ""}</div></td>
       <td><input class="po-in" data-qtf="cpart" value="${esc(l.cpart)}" style="width:140px"></td>
       <td class="num"><input class="po-in" data-qtf="qty" type="number" min="1" step="1" value="${esc(l.qty)}" style="width:70px;text-align:right"></td>
-      <td><input class="po-in" data-qtf="rate" inputmode="decimal" value="${esc(l.rate)}" placeholder="rate" style="width:100px;text-align:right${rate > 0 && c && rate < c.rate ? ";border-color:var(--bad)" : ""}">${costTxt}</td>
+      <td><input class="po-in" data-qtf="rate" inputmode="decimal" value="${esc(l.rate)}" placeholder="rate" style="width:100px;text-align:right${rate > 0 && c && rate < c.rate ? ";border-color:var(--bad)" : ""}${l.sugg ? ";outline:2px dashed var(--warn)" : ""}"${l.sugg ? ` title="Suggested: ${esc(l.sugg)}. Type a rate to change it."` : ""}>${l.sugg ? `<div class="sup" style="color:var(--warn)">suggested: ${esc(l.sugg)}</div>` : ""}${costTxt}</td>
       <td>${hist}</td>
       <td class="num">${stockCell(inf.stock)}</td>
       <td>${ready ? `<span class="chip ok">Ready</span>` : `<input class="po-in" data-qtf="days" value="${esc(l.days)}" placeholder="days" style="width:64px">`}</td>
@@ -6179,12 +6247,13 @@ $("qt_rows").addEventListener("input", (e) => {
   const f = e.target.dataset.qtf, tr = e.target.closest("tr[data-i]");
   if (!f || !tr) return;
   qt.lines[+tr.dataset.i][f] = f === "rate" ? e.target.value.trim().replace(/[₹,\s]/g, "") : e.target.value;
+  if (f === "rate") { qt.lines[+tr.dataset.i].sugg = null; qt.lines[+tr.dataset.i].wantSugg = false; }
   qtTotals(); qtKeep();
 });
 $("qt_rows").addEventListener("change", (e) => { if (e.target.dataset.qtf) qtRender(); });
 $("qt_rows").addEventListener("click", (e) => {
   const u = e.target.closest("[data-qtuse]");
-  if (u) { qt.lines[+u.dataset.qtuse].rate = u.dataset.rate; qtKeep(); qtRender(); return; }
+  if (u) { const l = qt.lines[+u.dataset.qtuse]; l.rate = u.dataset.rate; l.sugg = null; l.wantSugg = false; qtKeep(); qtRender(); return; }
   const r = e.target.closest("[data-qtrm]");
   if (r) { qt.lines.splice(+r.dataset.qtrm, 1); qtKeep(); qtRender(); }
 });
@@ -6532,11 +6601,15 @@ function qtBorrow(t) {
   if (!QT_HOME[t]) { QT_HOME[t] = document.createComment("home of tab-" + t); sec.parentNode.insertBefore(QT_HOME[t], sec); }
   $("qt_borrow").appendChild(sec); sec.hidden = false;
   $(t === "multi" ? "bulkdest" : "invdest").value = "quote";
+  if (t === "multi") setBulkMode("quote");
 }
 function qtGiveBack() {
   for (const t of Object.keys(QT_HOME)) {
     const sec = $("tab-" + t);
-    if (sec.parentNode === $("qt_borrow")) { QT_HOME[t].parentNode.insertBefore(sec, QT_HOME[t]); sec.hidden = true; $(t === "multi" ? "bulkdest" : "invdest").value = "punch"; }
+    if (sec.parentNode === $("qt_borrow")) {
+      QT_HOME[t].parentNode.insertBefore(sec, QT_HOME[t]); sec.hidden = true; $(t === "multi" ? "bulkdest" : "invdest").value = "punch";
+      if (t === "multi") setBulkMode("ims");
+    }
   }
 }
 function qtSetView(v) {
@@ -6607,8 +6680,11 @@ async function sendToQuote(src) {
   for (const r of ok) {
     const sku = r.product.sku.toUpperCase(), x = r.product.extra || {};
     if (qt.lines.some((l) => l.sku === sku)) { again++; continue; }
+    const fromSheet = r.by != null;    // the Quotation's Multiple search: its own Client Part No and Rate columns
+    const cpart = fromSheet ? (r.cpart || "").trim() : (r.asked || "").trim();
+    const rate = fromSheet && r.rate != null ? String(r.rate) : "";
     qt.lines.push({ sku, part: r.product.part_number || "", desc: r.product.description || "", make: x.MAKE || "",
-                    cpart: (r.asked || "").trim() || r.product.part_number || "", qty: String(r.qty > 0 ? r.qty : 1), rate: "", days: "" });
+                    cpart: cpart || r.product.part_number || "", qty: String(r.qty > 0 ? r.qty : 1), rate, days: "", wantSugg: rate === "" });
     added++;
   }
   qt.source = String(src.from || "").slice(0, 120);
@@ -6621,7 +6697,7 @@ async function sendToQuote(src) {
   const m = $("qt_msg"); m.className = "msg"; m.hidden = false;
   m.innerHTML = `Added <b>${added}</b> item${added === 1 ? "" : "s"} from ${esc(src.from)}.` + (again ? ` ${again} already in the quotation.` : "") +
     (skip.length ? ` <b>${skip.length} row${skip.length === 1 ? "" : "s"} not added</b> (no product chosen): ${skip.map((r) => esc(r.label)).join(", ")}.` : "") +
-    " Type the rates, then Save.";
+    " Check the rates (a blank rate is filled from this client's last rate, marked “suggested”), then Save.";
 }
 // Preview: the quotation as the client gets it (the layout of the current AEE quotation), in a new window to print / save as PDF
 $("qt_preview").addEventListener("click", () => {
