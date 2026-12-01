@@ -94,3 +94,21 @@ def test_two_saves_at_the_same_time_get_different_numbers(data, test_db_url):
     assert not errs and len(out) == 6 and len(set(out)) == 6
     fy = qt.fy_of(date.today())
     assert sorted(out) == [f"AEE/Q/{fy}/{n:03d}" for n in range(1, 7)]
+
+
+def test_backdated_quote_takes_this_years_series(data):
+    """A quotation dated in the previous financial year still gets this year's series (the save day): the old sheet's
+    AEE/Q/25-26/1 ... numbers are never reused."""
+    from datetime import timedelta
+    old_day = date.today() - timedelta(days=300)
+    q = qt.save(data, body(quote_date=old_day.isoformat()), STAFF)["quotation"]
+    assert q["quote_no"] == f"AEE/Q/{qt.fy_of(date.today())}/001" and q["quote_date"] == old_day.isoformat()
+
+
+def test_same_form_in_two_tabs_is_refused_not_merged(data):
+    b = body()
+    first = qt.save(data, b, STAFF)["quotation"]
+    with pytest.raises(qt.QuoteError) as e:                 # the second tab, other items, same request id
+        qt.save(data, {**b, "lines": [{"sku": "AE3", "qty": 4, "rate": 1}]}, STAFF)
+    assert e.value.status_code == 409 and e.value.code == "request_reused" and first["quote_no"] in str(e.value)
+    assert qt.save(data, b, STAFF)["already"]                # a plain retry of the same form is still fine

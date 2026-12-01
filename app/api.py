@@ -786,7 +786,8 @@ def _quote_call(fn):
         with connect() as conn:
             return fn(conn)
     except quotation.QuoteError as exc:
-        raise HTTPException(status_code=exc.status_code, detail=str(exc))
+        raise HTTPException(status_code=exc.status_code,
+                            detail={"message": str(exc), "code": exc.code} if exc.code else str(exc))
 
 
 @app.post("/quotations")

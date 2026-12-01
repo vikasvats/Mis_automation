@@ -236,8 +236,16 @@ def save(conn, data: dict[str, Any], user: dict[str, Any] | None) -> dict[str, A
     have = conn.execute("SELECT id FROM quotations WHERE request_id = %s", (rid,)).fetchone()
     conn.commit()
     if have:
-        return {"status": "ok", "quotation": get(conn, have["id"]), "already": True}
-    fy = fy_of(head["quote_date"])
+        old = get(conn, have["id"])
+        # the same id with OTHER content: the same unsaved form open in two tabs. Never answer with the other one.
+        if (party_key(old["party"]) != party_key(head["party"]) or
+                [(ln["sku"], Decimal(str(ln["qty"]))) for ln in old["lines"]] != [(ln["sku"], ln["qty"]) for ln in lines]):
+            raise QuoteError(f"This form was already saved as {old['quote_no']} ({old['party']}), probably in another tab. "
+                             "Nothing was saved now. Press Save again: it is saved as a new quotation.", 409, "request_reused")
+        return {"status": "ok", "quotation": old, "already": True}
+    # the series of the day it is SAVED (the user's rule: AEE/Q/26-27/...): a back-dated quotation never takes a
+    # number of an older year (the old sheet's AEE/Q/25-26/1 ... 8199)
+    fy = fy_of(date.today())
     with conn.transaction():
         # the counter row stays locked until this save commits: a second save waits, then takes the next number
         seq = conn.execute("""INSERT INTO quote_counters (fy, last) VALUES (%s, 1)

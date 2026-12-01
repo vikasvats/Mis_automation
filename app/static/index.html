@@ -6154,6 +6154,7 @@ $("qt_save").addEventListener("click", async () => {
   btn.disabled = true; btn.textContent = "Saving…";
   try {
     const r = await poFetch("/quotations", jsonPost(body));
+    if (!r.ok && r.data.detail?.code === "request_reused") { qt.rid = newId(); qtKeep(); show(esc(r.data.detail.message), "dup"); return; }
     if (!r.ok) throw new Error(detailText(r.data.detail) || "HTTP " + r.status);
     const q = r.data.quotation, first = !qt.id;
     qt.id = q.id; qt.no = q.quote_no; qtKeep(); qtHead();
