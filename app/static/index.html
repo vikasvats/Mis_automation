@@ -4948,7 +4948,8 @@ $("ac_reload").addEventListener("click", () => { acMsg(""); loadAccounts(); });
 // ---------- Orders Dashboard: one card per punched order (the newest first) ----------
 // Date filter (Today / 7 / 10 / 30 days / All / From-To), open / all / completed, problem filter, search. Read again
 // every 2 minutes while the page is open (the sheets are read every 2 minutes too) and after "Refresh stock".
-let board = null, obRange = "7", obShow = "open", obProb = "any", obBusy = false;
+// opens on All + All (with completed) + Any (the user's choice, 2026-12-01); the newest 60 cards first, "Show more" for the rest
+let board = null, obRange = "all", obShow = "all", obProb = "any", obBusy = false;
 const obOpen = new Set();
 const OB_RANGES = [["today", "Today", 0], ["7", "Last 7 days", 7], ["10", "Last 10 days", 10], ["30", "Last 30 days", 30], ["all", "All", null]];
 const obBack = (n) => { const d = new Date(todayISO() + "T00:00:00"); d.setDate(d.getDate() - n);
