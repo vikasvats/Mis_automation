@@ -515,7 +515,7 @@
     <button data-page="board" title="Orders Dashboard"><span class="ico">&#9707;</span><span class="lbl">Orders Dashboard</span></button>
     <button data-page="work" title="Orders &amp; IMS" class="on"><span class="ico">&#9776;</span><span class="lbl">Orders &amp; IMS</span></button>
     <button data-page="bom" title="BOM: the child items of each kit / assembly" id="nav_bom"><span class="ico">&#10070;</span><span class="lbl">BOM</span></button>
-    <button data-page="quote" title="Quotation: make, save and find quotations (rate history, stock, margin)" id="nav_quote"><span class="ico">&#8377;</span><span class="lbl">Quotation</span></button>
+    <button data-page="quote" title="Quotation: make, save and find quotations (rate history, stock, margin)" id="nav_quote"><span class="ico">&#8377;</span><span class="lbl">Quotation <span class="chip dym" id="nav_quote_cnt" hidden title="Waiting for approval"></span></span></button>
     <button data-page="edits" title="Edit history: who changed what in the sheets from the platform" id="nav_edits"><span class="ico">&#9998;</span><span class="lbl">Edit history</span></button>
     <button data-page="accounts" title="Accounts: enter in Tally" hidden id="nav_accounts"><span class="ico">&#8377;</span><span class="lbl">Accounts</span></button>
     <button data-page="users" title="Users (admin)" hidden id="nav_users"><span class="ico">&#9881;</span><span class="lbl">Users</span></button>
@@ -953,6 +953,7 @@
     <nav class="dtabs" id="qt_tabs">
       <button data-qtv="new" class="on">New quotation</button>
       <button data-qtv="reg">Register <span class="cnt" id="qt_nreg"></span></button>
+      <button data-qtv="appr">Approvals <span class="cnt" id="qt_nappr"></span></button>
       <button data-qtv="multi">Multiple search</button>
       <button data-qtv="invoice">Upload document</button>
     </nav>
@@ -963,6 +964,7 @@
       <b id="qt_title" style="font-size:16px">New quotation</b><span class="hint" id="qt_sub"></span><span style="flex:1"></span>
       <button id="qt_new" title="Start a new, empty quotation (the one on screen stays saved if it was saved)">+ New quotation</button>
     </div>
+    <div id="qt_state" class="msg" hidden style="margin:0 0 10px"></div>
     <div class="card" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:10px 14px">
       <label>Party / client<input id="qt_party" list="qt_parties" autocomplete="off" class="po-in" placeholder="Choose or type the client"></label>
       <datalist id="qt_parties"></datalist>
@@ -994,6 +996,28 @@
         <button id="qt_clear">Clear</button>
         <button id="qt_preview">Preview / print PDF</button>
         <button id="qt_save" class="primary">💾 Save quotation</button>
+        <button id="qt_submit" class="primary" hidden title="Saves it, then sends it to an admin to approve (it can't be changed while it waits)">📤 Send for approval</button>
+      </div>
+      <div id="qt_apprbox" hidden class="rec-box" style="margin-top:10px;padding:12px">
+        <b>Approve this quotation?</b> <span class="hint" id="qt_apprinfo"></span>
+        <div class="bar" style="margin:8px 0 0">
+          <input id="qt_apprnote" class="po-in" autocomplete="off" maxlength="300" placeholder="Note (needed to approve a rate below cost, or to return it)" style="flex:1 1 320px">
+          <button id="qt_approve" class="primary">✓ Approve</button>
+          <button id="qt_return">↩ Return for changes</button>
+        </div>
+      </div>
+      <div id="qt_sendbox" hidden class="rec-box" style="margin-top:10px;padding:12px">
+        <b>Send to the client</b> <span class="hint">Download the PDF, then send it by WhatsApp or email (attach the PDF there), then mark it as sent.</span>
+        <div class="bar" style="margin:8px 0 0">
+          <label>WhatsApp no.<input id="qt_phone" class="po-in" autocomplete="off" placeholder="10 digits" style="width:150px"></label>
+          <label>Email<input id="qt_email" class="po-in" type="email" autocomplete="off" placeholder="client@company.com" style="width:230px"></label>
+        </div>
+        <div class="bar" style="margin:8px 0 0">
+          <button id="qt_pdf" class="primary">📄 Download PDF</button>
+          <button id="qt_wa">📲 WhatsApp to client</button>
+          <button id="qt_mail">✉ Email (Gmail)</button>
+          <button id="qt_sentother" title="Sent another way (by hand, courier ...)">✓ Mark as sent</button>
+        </div>
       </div>
       <div id="qt_msg" class="msg" hidden></div>
     </div>
@@ -1005,12 +1029,19 @@
     <div id="qt_regbox" hidden style="margin-top:12px">
       <div class="bar" style="margin:0 0 10px">
         <input id="qt_rq" class="po-in" autocomplete="off" placeholder="Find quote no., client, client's ref., or a part no. / SKU inside any quotation" style="flex:1 1 360px;max-width:560px">
+        <select id="qt_rstatus" class="po-in" style="width:auto"><option value="">All statuses</option><option value="draft">Draft</option><option value="pending">Waiting approval</option><option value="approved">Approved</option><option value="sent">Sent</option></select>
         <select id="qt_rdays" class="po-in" style="width:auto"><option value="">All dates</option><option value="7">Last 7 days</option><option value="30">Last 30 days</option><option value="90">Last 90 days</option></select>
         <button id="qt_rreload">Reload</button><span class="hint" id="qt_rcount"></span>
       </div>
       <div class="card" style="overflow-x:auto"><table>
         <thead><tr><th>Quote no.</th><th>Date</th><th>Client</th><th class="num">Items</th><th class="num">Total</th><th>Status</th><th>Made by</th><th></th></tr></thead>
         <tbody id="qt_rrows"><tr><td colspan="8" class="hint">Loading…</td></tr></tbody></table></div>
+    </div>
+    <div id="qt_apprlist" hidden style="margin-top:12px">
+      <p class="hint" style="margin:0 0 8px">Quotations waiting for an admin's approval. Open one to check the rates, margins and stock, then Approve or Return it with a note.</p>
+      <div class="card" style="overflow-x:auto"><table>
+        <thead><tr><th>Quote no.</th><th>Sent for approval</th><th>Client</th><th class="num">Items</th><th class="num">Total</th><th>Made by</th><th></th></tr></thead>
+        <tbody id="qt_arows"></tbody></table></div>
     </div>
   </section>
 
@@ -4833,6 +4864,7 @@ $("sh_reload").addEventListener("click", () => { shMsg(""); loadShort(); });
   $("who_role").textContent = `${me.username} · ${{ admin: "Admin", accounts: "Accounts" }[me.role] || "Staff"}`;
   $("whoami").hidden = false;
   $("nav_users").hidden = me.role !== "admin";
+  if (typeof qtBadge === "function") qtBadge();
   $("bom_upl").hidden = me.role !== "admin";   // the BOM page may have opened before the role was known
   $("nav_accounts").hidden = !["admin", "accounts"].includes(me.role);
   if (me.role === "accounts") {   // the accountant's login: the Accounts page only
@@ -6000,10 +6032,13 @@ const qtPlus = (iso, n) => { const d = new Date(iso + "T00:00:00"); d.setDate(d.
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
 function qtKeep() {
   const f = {}; for (const id of QT_F) f[id] = $(id).value; f.gst = $("qt_gst_on").checked;
-  try { localStorage.setItem(QT_KEY, JSON.stringify({ lines: qt.lines, f, id: qt.id, no: qt.no, rid: qt.rid })); } catch { /* storage blocked */ }
+  try { localStorage.setItem(QT_KEY, JSON.stringify({ lines: qt.lines, f, id: qt.id, no: qt.no, rid: qt.rid, status: qt.status, meta: qt.meta })); } catch { /* storage blocked */ }
 }
+const QT_ST = { draft: ["Draft", ""], pending: ["Waiting for approval", "dym"], approved: ["Approved", "ok"], sent: ["Sent", "ok"] };
+const qtChip = (q) => q.expired ? `<span class="chip bad" title="Past its Valid until date">Expired</span>`
+  : `<span class="chip ${QT_ST[q.status]?.[1] || ""}">${esc(QT_ST[q.status]?.[0] || q.status)}</span>`;
 function qtHead() {
-  $("qt_title").textContent = qt.no ? `${qt.no} (draft)` : "New quotation";
+  $("qt_title").textContent = qt.no ? `${qt.no} · ${(QT_ST[qt.status || "draft"] || ["Draft"])[0]}` : "New quotation";
   $("qt_no").value = qt.no || "";
   $("qt_save").textContent = qt.id ? "💾 Save changes" : "💾 Save quotation";
   if (!qt.no) api("/quotations?limit=1").then((d) => { if (!qt.no) $("qt_no").placeholder = `next: ${d.next_no} (given when you save)`; }).catch(() => {});
@@ -6013,7 +6048,7 @@ function openQuote() {
     qtOpened = true;
     try {
       const k = JSON.parse(localStorage.getItem(QT_KEY) || "null");
-      if (k) { qt.lines = k.lines || []; qt.id = k.id || null; qt.no = k.no || ""; qt.rid = k.rid || null;
+      if (k) { qt.lines = k.lines || []; qt.id = k.id || null; qt.no = k.no || ""; qt.rid = k.rid || null; qt.status = k.status || "draft"; qt.meta = k.meta || null;
                for (const id of QT_F) if (k.f && k.f[id] != null) $(id).value = k.f[id]; $("qt_gst_on").checked = k.f?.gst !== false; }
     } catch { /* nothing kept */ }
     if (!$("qt_date").value) $("qt_date").value = todayISO();
@@ -6021,8 +6056,9 @@ function openQuote() {
     api("/orders/clients").then((d) => { $("qt_parties").innerHTML = (d.clients || []).map((c) => `<option value="${esc(c)}">`).join(""); }).catch(() => {});
     if (!qt.rid) qt.rid = newId();
     qtPrices();
+    if (qt.id) api(`/quotations/${qt.id}`).then(qtLoaded).catch(() => {});   // its status may have changed meanwhile
   }
-  qtHead(); qtRender(); qtSetView(qtView);
+  qtHead(); qtRender(); qtState(); qtSetView(qtView);
 }
 async function qtPrices() {
   const skus = qt.lines.map((l) => l.sku);
@@ -6054,7 +6090,9 @@ async function qtClientParts() {
   } catch { /* nothing remembered */ }
 }
 const qtMargin = (rate, cost) => rate > 0 && cost > 0 ? Math.round((rate - cost) / rate * 100) : null;
+const qtLocked = () => !!qt.id && (qt.status || "draft") !== "draft";
 function qtRender() {
+  const lock = qtLocked();
   const rows = qt.lines.map((l, i) => {
     const inf = qt.info[l.sku] || {}, rate = Number(l.rate) || 0, qty = Number(l.qty) || 0;
     const use = (lbl, h, title) => h ? `<button class="chip" data-qtuse="${i}" data-rate="${h.rate}" title="${esc(title)}" style="cursor:pointer;margin:1px 2px 1px 0">${lbl} ${rs(h.rate)}</button>` : "";
@@ -6076,6 +6114,8 @@ function qtRender() {
       <td><button data-qtrm="${i}" title="Remove this item">✕</button></td></tr>`;
   });
   $("qt_rows").innerHTML = rows.join("") || `<tr><td colspan="10" class="hint">No items yet: search above to add.</td></tr>`;
+  if (lock) $("qt_rows").querySelectorAll("input,button").forEach((x) => { x.disabled = true; });
+  $("qt_submit").hidden = lock || !qt.lines.length;
   qtTotals();
 }
 function qtCalc() {
@@ -6127,21 +6167,23 @@ for (const id of ["qt_disc", "qt_freight"]) $(id).addEventListener("input", () =
 $("qt_gst_on").addEventListener("change", () => { qtTotals(); qtKeep(); });
 function qtNew(ask) {
   if (ask && qt.lines.length && !qt.id && !confirm("Clear this quotation (it is not saved)?")) return false;
-  qt = { lines: [], info: {}, id: null, no: "", rid: newId() };
-  for (const id of ["qt_party", "qt_city", "qt_ref"]) $(id).value = "";
+  qt = { lines: [], info: {}, id: null, no: "", rid: newId(), status: "draft", meta: null };
+  for (const id of ["qt_party", "qt_city", "qt_ref", "qt_phone", "qt_email"]) $(id).value = "";
   $("qt_disc").value = 0; $("qt_freight").value = 0; $("qt_date").value = todayISO(); $("qt_valid").value = qtPlus(todayISO(), 10);
   $("qt_pay").value = "30 Days"; $("qt_prices").value = "FOR Godown"; $("qt_freight_t").value = "Included"; $("qt_gst_on").checked = true;
-  $("qt_msg").hidden = true; qtKeep(); qtHead(); qtRender();
+  $("qt_msg").hidden = true; qtKeep(); qtHead(); qtRender(); qtState();
   return true;
 }
 $("qt_clear").addEventListener("click", () => qtNew(true));
 $("qt_new").addEventListener("click", () => { qtNew(true); qtSetView("new"); });
 // ---- Save: the number is given now (whoever saves first gets the lower one); later saves change the same draft
-$("qt_save").addEventListener("click", async () => {
-  const m = $("qt_msg"), btn = $("qt_save");
-  const show = (html, cls) => { m.className = "msg" + (cls ? " " + cls : ""); m.innerHTML = html; m.hidden = false; };
-  if (!$("qt_party").value.trim()) { show("Choose the client first.", "err"); $("qt_party").focus(); return; }
-  if (!qt.lines.length) { show("Add at least one item.", "err"); return; }
+function qtShow(html, cls) { const m = $("qt_msg"); m.className = "msg" + (cls ? " " + cls : ""); m.innerHTML = html; m.hidden = false; }
+$("qt_save").addEventListener("click", () => qtDoSave(false));
+async function qtDoSave(quiet) {
+  const btn = $("qt_save"), show = qtShow;
+  if (qtLocked()) { show(`${esc(qt.no)} is ${esc((QT_ST[qt.status] || [qt.status])[0])}: it can't be changed.`, "err"); return null; }
+  if (!$("qt_party").value.trim()) { show("Choose the client first.", "err"); $("qt_party").focus(); return null; }
+  if (!qt.lines.length) { show("Add at least one item.", "err"); return null; }
   const lines = qt.lines.map((l) => {
     const inf = qt.info[l.sku] || {}, qty = Number(l.qty) || 0;
     return { sku: l.sku, client_part: l.cpart || "", qty: l.qty, rate: l.rate === "" ? null : l.rate,
@@ -6154,15 +6196,136 @@ $("qt_save").addEventListener("click", async () => {
   btn.disabled = true; btn.textContent = "Saving…";
   try {
     const r = await poFetch("/quotations", jsonPost(body));
-    if (!r.ok && r.data.detail?.code === "request_reused") { qt.rid = newId(); qtKeep(); show(esc(r.data.detail.message), "dup"); return; }
+    if (!r.ok && r.data.detail?.code === "request_reused") { qt.rid = newId(); qtKeep(); show(esc(r.data.detail.message), "dup"); return null; }
     if (!r.ok) throw new Error(detailText(r.data.detail) || "HTTP " + r.status);
     const q = r.data.quotation, first = !qt.id;
-    qt.id = q.id; qt.no = q.quote_no; qtKeep(); qtHead();
-    show(first ? `✓ Saved as <b>${esc(q.quote_no)}</b> (draft). Total ${rs(q.total)}. You can still change it and press Save changes.`
-               : `✓ ${esc(q.quote_no)} saved. Total ${rs(q.total)}.`, "ok");
-  } catch (e) { show("Not saved: " + esc(e.message), "err"); }
+    qtLoaded(q);
+    if (!quiet) show(first ? `✓ Saved as <b>${esc(q.quote_no)}</b> (draft). Total ${rs(q.total)}. Change it and Save again, or press <b>Send for approval</b>.`
+                           : `✓ ${esc(q.quote_no)} saved. Total ${rs(q.total)}.`, "ok");
+    return q;
+  } catch (e) { show("Not saved: " + esc(e.message), "err"); return null; }
   finally { btn.disabled = false; qtHead(); }
+}
+// The quotation as the platform has it now: number, status, who / when (the boxes below the table follow it)
+function qtLoaded(q) {
+  qt.id = q.id; qt.no = q.quote_no; qt.status = q.status;
+  qt.meta = { quote_no: q.quote_no, status: q.status, expired: q.expired, created_by: q.created_by, submitted_by: q.submitted_by,
+              submitted_at: q.submitted_at, approved_by: q.approved_by, approved_at: q.approved_at, approval_note: q.approval_note,
+              returned_note: q.returned_note, sent_by: q.sent_by, sent_at: q.sent_at, sent_via: q.sent_via,
+              client_phone: q.client_phone, client_email: q.client_email, total: q.total, party: q.party, valid_until: q.valid_until, quote_date: q.quote_date };
+  qtKeep(); qtHead(); qtRender(); qtState(); qtBadge();
+}
+const qtWhen = (iso) => iso ? `${fmtDate(iso)} ${new Date(iso).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })}` : "";
+function qtState() {
+  const m = qt.meta, st = qt.id ? (qt.status || "draft") : "", lock = qtLocked(), admin = me.role === "admin" || me.auth === false;
+  const box = $("qt_state");
+  box.hidden = !qt.id;
+  if (qt.id && m) {
+    const parts = [`${qtChip(m)} <b>${esc(qt.no)}</b>`];
+    if (st === "draft" && m.returned_note) parts.push(`<b style="color:var(--bad)">Returned for changes:</b> ${esc(m.returned_note)}`);
+    if (st === "draft" && !m.returned_note) parts.push("Draft: change it and Save, then <b>Send for approval</b>.");
+    if (st === "pending") parts.push(`sent for approval by ${esc(m.submitted_by)} ${qtWhen(m.submitted_at)}. ${admin ? "Check it and Approve or Return below." : "An admin checks it now; it can't be changed meanwhile."}`);
+    if (st === "approved") parts.push(`approved by ${esc(m.approved_by)} ${qtWhen(m.approved_at)}${m.approval_note ? ` (“${esc(m.approval_note)}”)` : ""}. Send it to the client below.`);
+    if (st === "sent") parts.push(`sent to the client by ${esc(m.sent_via)} ${qtWhen(m.sent_at)} (${esc(m.sent_by)})${m.client_phone || m.client_email ? ` · ${esc(m.client_phone || m.client_email)}` : ""}.`);
+    box.className = "msg" + (st === "pending" ? " dup" : st === "approved" || st === "sent" ? " ok" : m.returned_note ? " err" : "");
+    box.innerHTML = parts.join(" ");
+  }
+  // the header boxes and the item search: only a draft can be changed
+  for (const id of ["qt_party", "qt_city", "qt_date", "qt_valid", "qt_ref", "qt_pay", "qt_prices", "qt_freight_t", "qt_disc", "qt_freight", "qt_gst_on", "qt_q"])
+    $(id).disabled = lock;
+  $("qt_save").hidden = lock; $("qt_clear").hidden = lock;
+  $("qt_submit").hidden = lock || !qt.lines.length;
+  $("qt_apprbox").hidden = st !== "pending" || !admin;
+  $("qt_sendbox").hidden = !(st === "approved" || st === "sent");
+  $("qt_preview").textContent = lock ? "📄 PDF" : "Preview / print PDF";
+  if (st === "pending" && admin) qtApprInfo();
+  if ((st === "approved" || st === "sent") && m) {
+    if (!$("qt_phone").value && m.client_phone) $("qt_phone").value = m.client_phone;
+    if (!$("qt_email").value && m.client_email) $("qt_email").value = m.client_email;
+    if (!$("qt_phone").value || !$("qt_email").value)
+      api(`/quotation/party?name=${encodeURIComponent(m.party || $("qt_party").value)}`).then((d) => {
+        if (d.terms?.phone && !$("qt_phone").value) $("qt_phone").value = d.terms.phone;
+        if (d.terms?.email && !$("qt_email").value) $("qt_email").value = d.terms.email;
+      }).catch(() => {});
+  }
+}
+// what the approver should see first: lines below cost / with a low margin, items not in stock
+function qtApprInfo() {
+  const low = [], thin = [], nostock = [];
+  qt.lines.forEach((l) => {
+    const c = qt.info[l.sku]?.last_cost?.rate, r = Number(l.rate) || 0, st = qt.info[l.sku]?.stock;
+    if (c && r && r < c) low.push(l.sku); else if (c && r && (r - c) / r < 0.1) thin.push(l.sku);
+    if (st != null && st < (Number(l.qty) || 0)) nostock.push(l.sku);
+  });
+  $("qt_apprinfo").innerHTML = [low.length ? `<b style="color:var(--bad)">below cost: ${low.map(esc).join(", ")}</b> (a note is needed)` : "",
+    thin.length ? `margin under 10%: ${thin.map(esc).join(", ")}` : "", nostock.length ? `not enough stock: ${nostock.map(esc).join(", ")}` : "",
+    `total ${rs(qt.meta?.total)}`].filter(Boolean).join(" · ");
+}
+async function qtAct(path, body, okMsg) {
+  try {
+    const r = await poFetch(`/quotations/${qt.id}/${path}`, jsonPost(body || {}));
+    if (!r.ok) throw new Error(detailText(r.data.detail) || "HTTP " + r.status);
+    qtLoaded(r.data.quotation); qtShow(okMsg(r.data.quotation), "ok"); return r.data.quotation;
+  } catch (e) { qtShow(esc(e.message), "err"); return null; }
+}
+$("qt_submit").addEventListener("click", async () => {
+  const b = $("qt_submit"); b.disabled = true;
+  try {
+    const q = await qtDoSave(true);
+    if (q) await qtAct("submit", {}, (x) => `✓ <b>${esc(x.quote_no)}</b> sent for approval. An admin approves it (or returns it with a note).`);
+  } finally { b.disabled = false; }
 });
+$("qt_approve").addEventListener("click", () => qtAct("approve", { note: $("qt_apprnote").value.trim() },
+  (x) => { $("qt_apprnote").value = ""; return `✓ <b>${esc(x.quote_no)}</b> approved. It can be sent to the client now.`; }));
+$("qt_return").addEventListener("click", () => {
+  if (!$("qt_apprnote").value.trim()) { qtShow("Write in the note what should be changed.", "err"); $("qt_apprnote").focus(); return; }
+  qtAct("return", { note: $("qt_apprnote").value.trim() }, (x) => { $("qt_apprnote").value = ""; return `↩ ${esc(x.quote_no)} returned to ${esc(x.created_by || "its maker")} for changes.`; });
+});
+// ---- send to the client: the PDF, then WhatsApp / Gmail with the message ready (the PDF is attached there by hand)
+function qtClientText() {
+  const m = qt.meta || {}, d = (iso) => iso ? iso.split("-").reverse().join("-") : "";
+  return `Dear Sir/Madam,\n\nPlease find attached our quotation ${m.quote_no} dated ${d(m.quote_date)} (valid until ${d(m.valid_until)}).\n` +
+    `Total: ${rs(m.total)} (incl. GST as shown).\n\nRegards,\n${me.full_name || me.username || ""}\nAGARWAL EARTHMOVING ENTERPRISES\n+91-9811376055`;
+}
+async function qtMarkSent(via) {
+  return qtAct("sent", { via, phone: $("qt_phone").value.trim(), email: $("qt_email").value.trim() },
+    (x) => `✓ ${esc(x.quote_no)} marked as sent (${esc(via)}).`);
+}
+$("qt_pdf").addEventListener("click", () => { if (qt.id) window.open(`/quotations/${qt.id}/pdf`, "_blank"); });
+$("qt_wa").addEventListener("click", async () => {
+  const digits = $("qt_phone").value.replace(/\D/g, ""), ph = digits.length === 10 ? "91" + digits : digits;
+  if (ph.length < 10) { qtShow("Type the client's WhatsApp number first.", "err"); $("qt_phone").focus(); return; }
+  window.open(`https://wa.me/${ph}?text=${encodeURIComponent(qtClientText())}`, "_blank", "noopener");
+  if (confirm("WhatsApp opened with the message. Attach the downloaded PDF there and send it.\n\nMark this quotation as sent by WhatsApp?")) await qtMarkSent("whatsapp");
+});
+$("qt_mail").addEventListener("click", async () => {
+  const to = $("qt_email").value.trim();
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(to)) { qtShow("Type the client's email address first.", "err"); $("qt_email").focus(); return; }
+  const m = qt.meta || {};
+  window.open(`https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(to)}&su=${encodeURIComponent(`Quotation ${m.quote_no} - AGARWAL EARTHMOVING ENTERPRISES`)}&body=${encodeURIComponent(qtClientText())}`, "_blank", "noopener");
+  if (confirm("Gmail opened with the email ready. Attach the downloaded PDF there and send it.\n\nMark this quotation as sent by email?")) await qtMarkSent("email");
+});
+$("qt_sentother").addEventListener("click", async () => { if (confirm("Mark this quotation as sent to the client (by hand / another way)?")) await qtMarkSent("other"); });
+// ---- the sidebar badge: quotations waiting for an admin
+async function qtBadge() {
+  if (!(me.role === "admin" || me.auth === false)) return;
+  try {
+    const d = await api("/quotation/waiting");
+    $("nav_quote_cnt").hidden = !d.waiting; $("nav_quote_cnt").textContent = d.waiting;
+    $("qt_nappr").textContent = d.waiting || "";
+  } catch { /* the badge waits for the next try */ }
+}
+setInterval(() => { if (!document.hidden) qtBadge(); }, 2 * 60 * 1000);
+async function qtLoadAppr() {
+  try {
+    const d = await api("/quotations?status=pending&limit=300");
+    $("qt_nappr").textContent = d.quotations.length || "";
+    $("qt_arows").innerHTML = d.quotations.map((q) => `<tr><td><b>${esc(q.quote_no)}</b></td><td>${qtWhen(q.submitted_at)}<div class="sup">${esc(q.submitted_by)}</div></td>
+      <td><b>${esc(q.party)}</b></td><td class="num">${q.items}</td><td class="num">${rs(q.total)}</td><td>${esc(q.created_by)}</td>
+      <td><button data-qtopen="${q.id}" class="primary">Open to check</button></td></tr>`).join("")
+      || `<tr><td colspan="7" class="hint">Nothing is waiting for approval.</td></tr>`;
+  } catch (e) { $("qt_arows").innerHTML = `<tr><td colspan="7" class="hint">Could not load: ${esc(e.message)}</td></tr>`; }
+}
 // ---- tabs: New quotation / Register / Multiple search / Upload document
 // Multiple search and Upload document are the SAME tools as in Orders & IMS: their sections are moved here while one of
 // these tabs is open (and back when another page opens), so nothing is lost when switching.
@@ -6182,10 +6345,11 @@ function qtGiveBack() {
 function qtSetView(v) {
   qtView = v;
   $("qt_tabs").querySelectorAll("button").forEach((b) => b.classList.toggle("on", b.dataset.qtv === v));
-  $("qt_newbox").hidden = v !== "new"; $("qt_regbox").hidden = v !== "reg";
+  $("qt_newbox").hidden = v !== "new"; $("qt_regbox").hidden = v !== "reg"; $("qt_apprlist").hidden = v !== "appr";
   qtGiveBack();
   if (v === "multi" || v === "invoice") qtBorrow(v);
   if (v === "reg") qtLoadReg();
+  if (v === "appr") qtLoadAppr();
 }
 $("qt_tabs").addEventListener("click", (e) => { const b = e.target.closest("button[data-qtv]"); if (b) qtSetView(b.dataset.qtv); });
 // ---- Register
@@ -6193,14 +6357,15 @@ let qtRegSeq = 0, qtRegTimer = null;
 async function qtLoadReg() {
   const my = ++qtRegSeq;
   try {
-    const days = $("qt_rdays").value, d = await api(`/quotations?q=${encodeURIComponent($("qt_rq").value.trim())}${days ? "&days=" + days : ""}&limit=300`);
+    const days = $("qt_rdays").value, st = $("qt_rstatus").value;
+    const d = await api(`/quotations?q=${encodeURIComponent($("qt_rq").value.trim())}${days ? "&days=" + days : ""}${st ? "&status=" + st : ""}&limit=300`);
     if (my !== qtRegSeq) return;
-    if (!$("qt_rq").value.trim() && !$("qt_rdays").value) $("qt_nreg").textContent = d.quotations.length;
+    if (!$("qt_rq").value.trim() && !$("qt_rdays").value && !st) $("qt_nreg").textContent = d.quotations.length;
     $("qt_rcount").textContent = `${d.quotations.length} quotation${d.quotations.length === 1 ? "" : "s"} · next number ${d.next_no}`;
     $("qt_rrows").innerHTML = d.quotations.map((q) => `<tr><td><b>${esc(q.quote_no)}</b>${q.ref ? `<div class="sup">ref ${esc(q.ref)}</div>` : ""}
         ${q.hits.length ? `<div class="sup" style="color:var(--accent-ink)">found: ${q.hits.map((h) => `${esc(h.part_number)} (${esc(h.sku)}) × ${num(h.qty)}${h.rate != null ? " @ " + rs(h.rate) : ""}`).join(" · ")}</div>` : ""}</td>
       <td>${fmtDate(q.quote_date)}</td><td><b>${esc(q.party)}</b>${q.city ? `<div class="sup">${esc(q.city)}</div>` : ""}</td>
-      <td class="num">${q.items}</td><td class="num">${rs(q.total)}</td><td><span class="chip">${esc(q.status)}</span></td>
+      <td class="num">${q.items}</td><td class="num">${rs(q.total)}</td><td>${qtChip(q)}${q.status === "draft" && q.returned_note ? `<div class="sup" style="color:var(--bad)">returned: ${esc(q.returned_note)}</div>` : ""}</td>
       <td>${esc(q.created_by)}<div class="sup">${clockOf(q.created_at)}</div></td>
       <td style="white-space:nowrap"><button data-qtopen="${q.id}">Open</button> <button data-qtcopy="${q.id}" title="A new quotation with the same client and items (gets its own number when saved)">Copy as new</button></td></tr>`).join("")
       || `<tr><td colspan="8" class="hint">${$("qt_rq").value.trim() ? "No quotation matches." : "No quotations yet."}</td></tr>`;
@@ -6208,8 +6373,11 @@ async function qtLoadReg() {
 }
 $("qt_rq").addEventListener("input", () => { clearTimeout(qtRegTimer); qtRegTimer = setTimeout(qtLoadReg, 300); });
 $("qt_rdays").addEventListener("change", qtLoadReg);
+$("qt_rstatus").addEventListener("change", qtLoadReg);
 $("qt_rreload").addEventListener("click", qtLoadReg);
-$("qt_rrows").addEventListener("click", async (e) => {
+$("qt_arows").addEventListener("click", (e) => qtOpenFrom(e));
+$("qt_rrows").addEventListener("click", (e) => qtOpenFrom(e));
+async function qtOpenFrom(e) {
   const o = e.target.closest("[data-qtopen],[data-qtcopy]");
   if (!o) return;
   const copy = !!o.dataset.qtcopy;
@@ -6218,14 +6386,17 @@ $("qt_rrows").addEventListener("click", async (e) => {
     const q = await api(`/quotations/${o.dataset.qtopen || o.dataset.qtcopy}`);
     qt = { lines: q.lines.map((l) => ({ sku: l.sku, part: l.part_number, desc: l.description, make: l.make, cpart: l.client_part,
              qty: String(l.qty), rate: l.rate == null ? "" : String(l.rate), days: /days/.test(l.delivery) ? l.delivery.replace(/\D+/g, "") : "" })),
-           info: {}, id: copy ? null : q.id, no: copy ? "" : q.quote_no, rid: newId(), source: copy ? `copy of ${q.quote_no}` : q.source };
+           info: {}, id: copy ? null : q.id, no: copy ? "" : q.quote_no, rid: newId(), source: copy ? `copy of ${q.quote_no}` : q.source,
+           status: "draft", meta: null };
     $("qt_party").value = q.party; $("qt_city").value = q.city; $("qt_ref").value = copy ? "" : q.ref;
     $("qt_pay").value = q.pay_terms; $("qt_prices").value = q.price_terms; $("qt_freight_t").value = q.freight_terms;
     $("qt_disc").value = q.disc_pct; $("qt_freight").value = q.freight; $("qt_gst_on").checked = q.gst_on;
     $("qt_date").value = copy ? todayISO() : q.quote_date; $("qt_valid").value = copy ? qtPlus(todayISO(), 10) : q.valid_until;
-    $("qt_msg").hidden = true; qtKeep(); qtHead(); qtSetView("new"); qtPrices();
+    $("qt_phone").value = ""; $("qt_email").value = "";
+    $("qt_msg").hidden = true; qtKeep(); qtSetView("new"); qtPrices();
+    if (copy) { qtHead(); qtRender(); qtState(); } else qtLoaded(q);
   } catch (er) { alert("Could not open it: " + er.message); }
-});
+}
 // ---- from Multiple search / Upload document ("Send to: Quotation"): the matched items go into the quotation
 async function sendToQuote(src) {
   const ok = src.rows.filter((r) => r.product && r.product.sku), skip = src.rows.filter((r) => !(r.product && r.product.sku));
@@ -6256,6 +6427,7 @@ async function sendToQuote(src) {
 }
 // Preview: the quotation as the client gets it (the layout of the current AEE quotation), in a new window to print / save as PDF
 $("qt_preview").addEventListener("click", () => {
+  if (qtLocked()) { window.open(`/quotations/${qt.id}/pdf`, "_blank"); return; }
   const party = $("qt_party").value.trim();
   if (!party) { $("qt_warn").textContent = "Choose the party first."; $("qt_party").focus(); return; }
   if (!qt.lines.length) { $("qt_warn").textContent = "Add at least one item."; return; }
@@ -6277,7 +6449,8 @@ $("qt_preview").addEventListener("click", () => {
     <div class="top"><div><h1>AGARWAL EARTHMOVING ENTERPRISES</h1><div>111-D, KAMLA NAGAR, DELHI - 110007</div><div>GST Number: 07AALPG2743F1ZW</div>
       <div>Mobile: +91-9811376055, +91-9811589195</div></div>
       <div style="text-align:right"><div style="font-size:16px;font-weight:bold;letter-spacing:2px">QUOTATION</div><div>Date: <b>${d($("qt_date").value)}</b></div>
-      <div>Quote Ref No.: <b${qt.no ? "" : ' class="sample"'}>${qt.no ? esc(qt.no) : "(not saved yet)"}</b></div><div>Indent No.: ${esc($("qt_ref").value)}</div><div>Valid until: <b>${d($("qt_valid").value)}</b></div></div></div>
+      <div>Quote Ref No.: <b${qt.no ? "" : ' class="sample"'}>${qt.no ? esc(qt.no) : "(not saved yet)"}</b></div>
+      <div class="sample">DRAFT - NOT APPROVED - DO NOT SEND</div><div>Indent No.: ${esc($("qt_ref").value)}</div><div>Valid until: <b>${d($("qt_valid").value)}</b></div></div></div>
     <div style="margin-top:10px"><b>CLIENT NAME</b><div style="font-size:14px;font-weight:bold">${esc(party)}</div><div>${esc($("qt_city").value)}</div></div>
     <table><thead><tr><th>S No.</th><th>Description</th><th>Part No</th><th>HSN</th><th>SKU Code</th><th>QTY</th><th>Unit Price</th><th>Total Price</th><th>Make</th><th>Delivery</th></tr></thead>
     <tbody>${rowsH}</tbody></table>

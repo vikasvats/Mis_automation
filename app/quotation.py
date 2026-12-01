@@ -268,6 +268,12 @@ def _q_out(r, lines=None) -> dict[str, Any]:
            "total": _n(r["total"]), "source": r["source"], "created_by": r["created_by"],
            "created_at": r["created_at"].astimezone().isoformat(), "updated_by": r["updated_by"],
            "updated_at": r["updated_at"].astimezone().isoformat()}
+    ts = lambda k: r[k].astimezone().isoformat() if r.get(k) else None  # noqa: E731
+    out.update({"submitted_at": ts("submitted_at"), "submitted_by": r.get("submitted_by", ""), "approved_at": ts("approved_at"),
+                "approved_by": r.get("approved_by", ""), "approval_note": r.get("approval_note", ""),
+                "returned_note": r.get("returned_note", ""), "sent_at": ts("sent_at"), "sent_by": r.get("sent_by", ""),
+                "sent_via": r.get("sent_via", ""), "client_phone": r.get("client_phone", ""), "client_email": r.get("client_email", ""),
+                "expired": r["status"] in ("approved", "sent") and r["valid_until"] is not None and r["valid_until"] < date.today()})
     if lines is not None:
         out["lines"] = [{"line_no": ln["line_no"], "sku": ln["sku"], "part_number": ln["part_number"], "description": ln["description"],
                          "make": ln["make"], "client_part": ln["client_part"], "hsn": ln["hsn"], "qty": _n(ln["qty"]),
@@ -337,5 +343,254 @@ def party_info(conn, party: str, skus: list[str] | None = None) -> dict[str, Any
             "SELECT sku, client_part FROM quote_client_parts WHERE party_key = %s AND sku = ANY(%s)",
             (pk, [s.upper() for s in skus])).fetchall()}
     conn.commit()
-    return {"terms": {k: t[k] for k in ("city", "pay_terms", "price_terms", "freight_terms")} if t else None,
+    return {"terms": {k: t.get(k, "") for k in ("city", "pay_terms", "price_terms", "freight_terms", "phone", "email")} if t else None,
             "client_parts": parts}
+
+
+# ================================================================ approval and sending (step 2)
+SEND_VIA = ("whatsapp", "email", "other")
+
+
+def _load(conn, qid: int):
+    r = conn.execute("SELECT * FROM quotations WHERE id = %s", (qid,)).fetchone()
+    conn.commit()
+    if not r:
+        raise QuoteError("No such quotation.", 404)
+    return r
+
+
+def _event(conn, qid: int, uname: str, action: str, detail: str = "") -> None:
+    conn.execute("INSERT INTO quotation_events (quotation_id, username, action, detail) VALUES (%s, %s, %s, %s)",
+                 (qid, uname, action, detail[:500]))
+
+
+def _who(user: dict[str, Any] | None) -> tuple[str, bool]:
+    u = user or {}
+    return str(u.get("username") or "")[:60], u.get("role") == "admin"
+
+
+def _mine_or_admin(old, uname: str, admin: bool, what: str) -> None:
+    if not admin and old["created_by"] and old["created_by"] != uname:
+        raise QuoteError(f"{old['quote_no']} was made by {old['created_by']}: only they or an admin can {what} it.", 403)
+
+
+def below_cost(conn, qid: int) -> list[dict[str, Any]]:
+    """Lines quoted below the purchase cost (the cost the platform knows now; else the one known when saved)."""
+    q = conn.execute("SELECT party FROM quotations WHERE id = %s", (qid,)).fetchone()
+    lines = conn.execute("SELECT line_no, sku, rate, cost_then FROM quotation_lines WHERE quotation_id = %s ORDER BY line_no",
+                         (qid,)).fetchall()
+    conn.commit()
+    now = suggest(conn, q["party"] if q else "", [ln["sku"] for ln in lines])["items"] if lines else {}
+    out = []
+    for ln in lines:
+        c = (now.get(ln["sku"], {}).get("last_cost") or {}).get("rate")
+        cost = Decimal(str(c)) if c is not None else ln["cost_then"]
+        if ln["rate"] is not None and cost is not None and ln["rate"] < cost:
+            out.append({"line_no": ln["line_no"], "sku": ln["sku"], "rate": _n(ln["rate"]), "cost": _n(cost)})
+    return out
+
+
+def submit(conn, qid: int, user: dict[str, Any] | None) -> dict[str, Any]:
+    """Draft -> pending: sent to the admin for approval. Every line needs a rate."""
+    uname, admin = _who(user)
+    old = _load(conn, qid)
+    if old["status"] != "draft":
+        raise QuoteError(f"{old['quote_no']} is {old['status']}, not a draft.", 409)
+    _mine_or_admin(old, uname, admin, "send")
+    missing = [r["line_no"] for r in conn.execute(
+        "SELECT line_no FROM quotation_lines WHERE quotation_id = %s AND (rate IS NULL OR rate <= 0) ORDER BY line_no", (qid,)).fetchall()]
+    conn.commit()
+    if missing:
+        raise QuoteError(f"Type the rate of line{'s' if len(missing) > 1 else ''} {', '.join(map(str, missing))} first.")
+    with conn.transaction():
+        conn.execute("""UPDATE quotations SET status = 'pending', submitted_at = now(), submitted_by = %s, returned_note = '',
+                        updated_at = now() WHERE id = %s""", (uname, qid))
+        _event(conn, qid, uname, "sent for approval")
+    return {"status": "ok", "quotation": get(conn, qid)}
+
+
+def approve(conn, qid: int, user: dict[str, Any] | None, note: str = "") -> dict[str, Any]:
+    """Admin: pending -> approved. A line below cost needs the admin's note (why)."""
+    uname, admin = _who(user)
+    if not admin:
+        raise QuoteError("Only an admin can approve quotations.", 403)
+    old = _load(conn, qid)
+    if old["status"] != "pending":
+        raise QuoteError(f"{old['quote_no']} is {old['status']}: only a quotation waiting for approval can be approved.", 409)
+    note = _txt(note, 300)
+    low = below_cost(conn, qid)
+    if low and not note:
+        raise QuoteError("Below purchase cost: " + "; ".join(f"line {x['line_no']} {x['sku']} at {x['rate']} (cost {x['cost']})" for x in low)
+                         + ". Write why in the note to approve it anyway.", 422, "below_cost")
+    with conn.transaction():
+        conn.execute("""UPDATE quotations SET status = 'approved', approved_at = now(), approved_by = %s, approval_note = %s,
+                        updated_at = now() WHERE id = %s""", (uname, note, qid))
+        _event(conn, qid, uname, "approved", note + (f" (below cost: {len(low)} line{'s' if len(low) > 1 else ''})" if low else ""))
+    return {"status": "ok", "quotation": get(conn, qid)}
+
+
+def return_draft(conn, qid: int, user: dict[str, Any] | None, note: str) -> dict[str, Any]:
+    """Admin: pending -> draft, with what to change."""
+    uname, admin = _who(user)
+    if not admin:
+        raise QuoteError("Only an admin can return quotations.", 403)
+    old = _load(conn, qid)
+    if old["status"] != "pending":
+        raise QuoteError(f"{old['quote_no']} is {old['status']}: only a quotation waiting for approval can be returned.", 409)
+    note = _txt(note, 300)
+    if not note:
+        raise QuoteError("Write what should be changed.")
+    with conn.transaction():
+        conn.execute("UPDATE quotations SET status = 'draft', returned_note = %s, updated_at = now() WHERE id = %s", (note, qid))
+        _event(conn, qid, uname, "returned for changes", note)
+    return {"status": "ok", "quotation": get(conn, qid)}
+
+
+def mark_sent(conn, qid: int, user: dict[str, Any] | None, via: str, phone: str = "", email: str = "") -> dict[str, Any]:
+    """Approved -> sent (also sent again later: the latest way is kept). The client's phone / email are remembered."""
+    uname, admin = _who(user)
+    old = _load(conn, qid)
+    if old["status"] not in ("approved", "sent"):
+        raise QuoteError(f"{old['quote_no']} is {old['status']}: it must be approved before it goes to the client.", 409)
+    _mine_or_admin(old, uname, admin, "send")
+    if via not in SEND_VIA:
+        raise QuoteError("Sent how? WhatsApp, email or other.")
+    phone, email = _txt(phone, 40), _txt(email, 120)
+    if email and not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", email):
+        raise QuoteError("The email address does not look right.")
+    with conn.transaction():
+        conn.execute("""UPDATE quotations SET status = 'sent', sent_at = now(), sent_by = %s, sent_via = %s,
+                        client_phone = CASE WHEN %s <> '' THEN %s ELSE client_phone END,
+                        client_email = CASE WHEN %s <> '' THEN %s ELSE client_email END, updated_at = now() WHERE id = %s""",
+                     (uname, via, phone, phone, email, email, qid))
+        pk = party_key(old["party"])
+        conn.execute("""INSERT INTO quote_party_terms (party_key, party, phone, email) VALUES (%s, %s, %s, %s)
+                        ON CONFLICT (party_key) DO UPDATE SET phone = CASE WHEN EXCLUDED.phone <> '' THEN EXCLUDED.phone ELSE quote_party_terms.phone END,
+                        email = CASE WHEN EXCLUDED.email <> '' THEN EXCLUDED.email ELSE quote_party_terms.email END""",
+                     (pk, old["party"], phone, email))
+        _event(conn, qid, uname, "sent again" if old["status"] == "sent" else "sent to client", f"{via} {phone or email}".strip())
+    return {"status": "ok", "quotation": get(conn, qid)}
+
+
+def waiting_count(conn) -> int:
+    n = conn.execute("SELECT count(*) AS n FROM quotations WHERE status = 'pending'").fetchone()["n"]
+    conn.commit()
+    return n
+
+
+# ---------------------------------------------------------------- the PDF (the AEE quotation layout)
+COMPANY = {"name": "AGARWAL EARTHMOVING ENTERPRISES", "addr": "111-D, KAMLA NAGAR, DELHI - 110007",
+           "gst": "GST Number: 07AALPG2743F1ZW", "phone": "Mobile: +91-9811376055, +91-9811589195"}
+
+
+def _l1(v: Any) -> str:
+    """The PDF's built-in font is Latin-1: other characters become '?' (no ₹ sign is printed: numbers only)."""
+    return str(v if v is not None else "").replace("₹", "Rs.").replace("–", "-").replace("—", "-").encode("latin-1", "replace").decode("latin-1")
+
+
+def _money(v: Any) -> str:
+    """Indian grouping, 2 decimals: 137000 -> 1,37,000.00"""
+    d = Decimal(str(v or 0)).quantize(Decimal("0.01"))
+    neg, d = d < 0, abs(d)
+    whole, frac = f"{d:.2f}".split(".")
+    head, tail = whole[:-3], whole[-3:]
+    while len(head) > 2:
+        tail = head[-2:] + "," + tail
+        head = head[:-2]
+    s = (head + "," + tail if head else tail) + "." + frac
+    return ("-" if neg else "") + s
+
+
+def pdf(conn, qid: int) -> tuple[bytes, str]:
+    """The quotation as a PDF file (bytes, file name). Not approved yet: "DRAFT - NOT APPROVED" across the top."""
+    from fpdf import FPDF
+    from fpdf.fonts import FontFace
+    q = get(conn, qid)
+    maker = conn.execute("SELECT full_name FROM users WHERE username = %s", (q["created_by"],)).fetchone() if q["created_by"] else None
+    conn.commit()
+    sign = (maker["full_name"] if maker and maker["full_name"] else q["created_by"]) or ""
+    d = lambda iso: "-".join(reversed(iso.split("-"))) if iso else ""  # noqa: E731
+    doc = FPDF(format="A4", unit="mm")
+    doc.set_auto_page_break(True, margin=14)
+    doc.set_margins(10, 10, 10)
+    doc.add_page()
+    if q["status"] not in ("approved", "sent"):
+        doc.set_text_color(180, 35, 24)
+        doc.set_font("Helvetica", "B", 12)
+        doc.cell(0, 7, "DRAFT - NOT APPROVED - DO NOT SEND", align="C", new_x="LMARGIN", new_y="NEXT")
+        doc.set_text_color(0, 0, 0)
+    top = doc.get_y()
+    doc.set_font("Helvetica", "B", 15)
+    doc.cell(120, 7, COMPANY["name"], new_x="LMARGIN", new_y="NEXT")
+    doc.set_font("Helvetica", "", 9)
+    for line in (COMPANY["addr"], COMPANY["gst"], COMPANY["phone"]):
+        doc.cell(120, 4.6, line, new_x="LMARGIN", new_y="NEXT")
+    yl = doc.get_y()
+    doc.set_xy(130, top)
+    doc.set_font("Helvetica", "B", 14)
+    doc.cell(70, 7, "QUOTATION", align="R", new_x="LEFT", new_y="NEXT")
+    doc.set_font("Helvetica", "", 9)
+    for k, v in (("Date", d(q["quote_date"])), ("Quote Ref No.", q["quote_no"]), ("Indent No.", q["ref"]), ("Valid until", d(q["valid_until"]))):
+        doc.set_x(130)
+        doc.cell(70, 4.6, _l1(f"{k}: {v}"), align="R", new_x="LEFT", new_y="NEXT")
+    doc.set_y(max(yl, doc.get_y()) + 2)
+    doc.set_draw_color(20, 38, 61)
+    doc.set_line_width(0.5)
+    doc.line(10, doc.get_y(), 200, doc.get_y())
+    doc.ln(3)
+    doc.set_font("Helvetica", "B", 9)
+    doc.cell(0, 5, "CLIENT NAME", new_x="LMARGIN", new_y="NEXT")
+    doc.set_font("Helvetica", "B", 11)
+    doc.multi_cell(0, 5.5, _l1(q["party"]), new_x="LMARGIN", new_y="NEXT")
+    if q["city"]:
+        doc.set_font("Helvetica", "", 9)
+        doc.cell(0, 5, _l1(q["city"]), new_x="LMARGIN", new_y="NEXT")
+    doc.ln(2)
+    doc.set_line_width(0.2)
+    doc.set_draw_color(150, 150, 150)
+    doc.set_font("Helvetica", "", 8)
+    heads = ("S No.", "Description", "Part No", "HSN", "SKU Code", "QTY", "Unit Price", "Total Price", "Make", "Delivery")
+    with doc.table(col_widths=(9, 44, 27, 16, 18, 11, 20, 22, 12, 11), line_height=4.4, first_row_as_headings=True,
+                   text_align=("CENTER", "LEFT", "CENTER", "CENTER", "CENTER", "CENTER", "RIGHT", "RIGHT", "CENTER", "CENTER"),
+                   headings_style=FontFace(emphasis="BOLD", fill_color=(238, 241, 245))) as t:
+        r = t.row()
+        for h in heads:
+            r.cell(h)
+        for ln in q["lines"]:
+            rate, qty = ln["rate"], ln["qty"]
+            r = t.row()
+            for v in (ln["line_no"], ln["description"], ln["client_part"] or ln["part_number"], ln["hsn"], ln["sku"], qty,
+                      _money(rate) if rate is not None else "", _money(Decimal(str(rate)) * Decimal(str(qty))) if rate is not None else "",
+                      ln["make"], ln["delivery"] or "On order"):
+                r.cell(_l1(v))
+    sub = Decimal(str(q["subtotal"]))
+    disc = sub * Decimal(str(q["disc_pct"])) / 100
+    net = sub - disc
+    gst = net * GST_DEFAULT / 100 if q["gst_on"] else Decimal(0)
+    rows = [("Basic Amount:", _money(sub))]
+    if disc:
+        rows.append((f"Discount ({q['disc_pct']}%):", "-" + _money(disc)))
+    if q["gst_on"]:
+        rows.append(("GST @ 18%:", _money(gst)))
+    if q["freight"]:
+        rows.append(("Freight:", _money(q["freight"])))
+    rows.append(("Final Amount:", _money(q["total"])))
+    doc.ln(2)
+    for i, (k, v) in enumerate(rows):
+        last = i == len(rows) - 1
+        doc.set_font("Helvetica", "B" if last else "", 10 if last else 9)
+        doc.set_x(120)
+        doc.cell(45, 5.5, k, align="R")
+        doc.cell(35, 5.5, v, align="R", new_x="LMARGIN", new_y="NEXT")
+    doc.ln(4)
+    doc.set_font("Helvetica", "B", 9)
+    doc.cell(0, 5, "TERMS & CONDITION", new_x="LMARGIN", new_y="NEXT")
+    doc.set_font("Helvetica", "", 9)
+    for i, (k, v) in enumerate((("PAYMENT", q["pay_terms"]), ("PRICES", q["price_terms"]), ("FREIGHT", q["freight_terms"]),
+                                ("GST", "18% (included above)" if q["gst_on"] else "Extra as actual")), start=1):
+        doc.cell(0, 4.8, _l1(f"{i}. {k} :- {v or '-'}"), new_x="LMARGIN", new_y="NEXT")
+    doc.ln(8)
+    doc.cell(0, 5, "Regards", new_x="LMARGIN", new_y="NEXT")
+    doc.set_font("Helvetica", "B", 9)
+    doc.cell(0, 5, _l1(sign), new_x="LMARGIN", new_y="NEXT")
+    return bytes(doc.output()), q["quote_no"].replace("/", "-") + ".pdf"

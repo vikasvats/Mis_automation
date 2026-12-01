@@ -780,6 +780,15 @@ class QuoteIn(BaseModel):
     lines: list[QuoteLineIn] = Field(default_factory=list, max_length=300)
 
 
+def _quote_user(request: Request) -> dict | None:
+    """The logged-in user; with AUTH_REQUIRED=off (tests, the gate lets everything through) an unnamed admin."""
+    from app.config import get_settings
+    u = _user_of(request)
+    if not u and not get_settings().auth_required:
+        return {"username": "", "role": "admin"}
+    return u
+
+
 def _quote_call(fn):
     from app import quotation
     try:
@@ -794,13 +803,71 @@ def _quote_call(fn):
 def quotation_save(body: QuoteIn, request: Request) -> dict:
     """Save a quotation (new: the next AEE/Q/<FY>/NNN is given now; with id: change a draft)."""
     from app import quotation
-    return _quote_call(lambda conn: quotation.save(conn, body.model_dump(), _user_of(request)))
+    return _quote_call(lambda conn: quotation.save(conn, body.model_dump(), _quote_user(request)))
 
 
 @app.get("/quotations")
 def quotation_register(q: str = "", status: str = "", days: int | None = None, limit: int = 200) -> dict:
     from app import quotation
     return _quote_call(lambda conn: quotation.register(conn, q[:80], status[:20], days, max(1, min(limit, 1000))))
+
+
+class QuoteNoteIn(BaseModel):
+    note: str = Field(default="", max_length=300)
+
+
+class QuoteSentIn(BaseModel):
+    via: str = Field(max_length=20)
+    phone: str = Field(default="", max_length=40)
+    email: str = Field(default="", max_length=120)
+
+
+@app.post("/quotations/{qid}/submit")
+def quotation_submit(qid: int, request: Request) -> dict:
+    """Draft -> waiting for approval."""
+    from app import quotation
+    return _quote_call(lambda conn: quotation.submit(conn, qid, _quote_user(request)))
+
+
+@app.post("/quotations/{qid}/approve")
+def quotation_approve(qid: int, body: QuoteNoteIn, request: Request) -> dict:
+    """Admin: approve (a line below cost needs a note)."""
+    from app import quotation
+    return _quote_call(lambda conn: quotation.approve(conn, qid, _quote_user(request), body.note))
+
+
+@app.post("/quotations/{qid}/return")
+def quotation_return(qid: int, body: QuoteNoteIn, request: Request) -> dict:
+    """Admin: back to draft, with what to change."""
+    from app import quotation
+    return _quote_call(lambda conn: quotation.return_draft(conn, qid, _quote_user(request), body.note))
+
+
+@app.post("/quotations/{qid}/sent")
+def quotation_sent(qid: int, body: QuoteSentIn, request: Request) -> dict:
+    """Approved -> sent to the client (WhatsApp / email / other)."""
+    from app import quotation
+    return _quote_call(lambda conn: quotation.mark_sent(conn, qid, _quote_user(request), body.via, body.phone, body.email))
+
+
+@app.get("/quotations/{qid}/pdf")
+def quotation_pdf(qid: int):
+    """The quotation as a PDF file (AEE layout). Not approved: marked DRAFT - NOT APPROVED."""
+    from fastapi.responses import Response as _Resp
+
+    from app import quotation
+
+    def run(conn):
+        data, name = quotation.pdf(conn, qid)
+        return _Resp(content=data, media_type="application/pdf", headers={"Content-Disposition": f'inline; filename="{name}"'})
+    return _quote_call(run)
+
+
+@app.get("/quotation/waiting")
+def quotation_waiting() -> dict:
+    """How many quotations wait for an admin's approval (the sidebar badge)."""
+    from app import quotation
+    return _quote_call(lambda conn: {"waiting": quotation.waiting_count(conn)})
 
 
 @app.get("/quotations/{qid}")
