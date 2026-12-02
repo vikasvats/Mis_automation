@@ -280,7 +280,8 @@ def _q_out(r, lines=None) -> dict[str, Any]:
                 "won_at": ts("won_at"), "won_by": r.get("won_by", ""), "won_order_no": r.get("won_order_no", ""),
                 "lost_at": ts("lost_at"), "lost_by": r.get("lost_by", ""), "lost_reason": r.get("lost_reason", ""),
                 "lost_note": r.get("lost_note", ""), "lost_rate": _n(r.get("lost_rate")), "followup_at": ts("followup_at"),
-                "followups": r.get("followups") or 0, "followup_note": r.get("followup_note", "")})
+                "followups": r.get("followups") or 0, "followup_note": r.get("followup_note", ""),
+                "legacy_status": r.get("legacy_status", "")})
     if lines is not None:
         out["lines"] = [{"line_no": ln["line_no"], "sku": ln["sku"], "part_number": ln["part_number"], "description": ln["description"],
                          "make": ln["make"], "client_part": ln["client_part"], "hsn": ln["hsn"], "qty": _n(ln["qty"]),
@@ -371,8 +372,11 @@ def client_part_skus(conn, party: str, parts: list[str]) -> dict[str, dict[str, 
     keys = sorted({n for n in norm.values() if n})
     if not keys:
         return {}
-    rows = conn.execute("""SELECT party_key, sku, regexp_replace(upper(client_part), '[^0-9A-Z]', '', 'g') AS n
-                           FROM quote_client_parts WHERE regexp_replace(upper(client_part), '[^0-9A-Z]', '', 'g') = ANY(%s)""",
+    rows = conn.execute("""SELECT party_key, sku, n FROM (
+                               SELECT party_key, upper(sku) AS sku, regexp_replace(upper(client_part), '[^0-9A-Z]', '', 'g') AS n
+                               FROM quote_client_parts
+                               UNION SELECT party_key, upper(sku), regexp_replace(upper(client_part), '[^0-9A-Z]', '', 'g')
+                               FROM price_list WHERE client_part <> '') x WHERE n = ANY(%s)""",
                         (keys,)).fetchall()
     conn.commit()
     pk = party_key(party or "")
@@ -719,7 +723,7 @@ def stats(conn, days: int | None = 90) -> dict[str, Any]:
     won / (won + lost)), why they were lost, and the same per maker."""
     since = date.today() - timedelta(days=days) if days else date(2000, 1, 1)
     rows = conn.execute("""SELECT status, created_by, total, lost_reason, valid_until, sent_at, won_at
-                           FROM quotations WHERE quote_date >= %s""", (since,)).fetchall()
+                           FROM quotations WHERE quote_date >= %s AND status <> 'old'""", (since,)).fetchall()
     conn.commit()
     today = date.today()
 
@@ -792,10 +796,12 @@ def pdf(conn, qid: int) -> tuple[bytes, str]:
     doc.set_auto_page_break(True, margin=14)
     doc.set_margins(10, 10, 10)
     doc.add_page()
-    if q["status"] not in ("approved", "sent"):
+    mark = "DRAFT - NOT APPROVED - DO NOT SEND" if q["status"] in ("draft", "pending") else \
+        f"OLD QUOTATION (imported, {q.get('legacy_status') or 'status unknown'})" if q["status"] == "old" else ""
+    if mark:
         doc.set_text_color(180, 35, 24)
         doc.set_font("Helvetica", "B", 12)
-        doc.cell(0, 7, "DRAFT - NOT APPROVED - DO NOT SEND", align="C", new_x="LMARGIN", new_y="NEXT")
+        doc.cell(0, 7, _l1(mark), align="C", new_x="LMARGIN", new_y="NEXT")
         doc.set_text_color(0, 0, 0)
     top = doc.get_y()
     doc.set_font("Helvetica", "B", 15)

@@ -19,3 +19,6 @@ logs/
 *.xlsx
 *.xls
 *.csv
+
+# the teammate quotation app export (client prices / quotations): never committed
+quotation-data*.json

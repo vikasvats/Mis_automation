@@ -1057,7 +1057,7 @@
     <div id="qt_regbox" hidden style="margin-top:12px">
       <div class="bar" style="margin:0 0 10px">
         <input id="qt_rq" class="po-in" autocomplete="off" placeholder="Find quote no., client, client's ref., or a part no. / SKU inside any quotation" style="flex:1 1 360px;max-width:560px">
-        <select id="qt_rstatus" class="po-in" style="width:auto"><option value="">All statuses</option><option value="draft">Draft</option><option value="pending">Waiting approval</option><option value="approved">Approved</option><option value="sent">Sent</option><option value="open">With the client (still valid)</option><option value="won">Won</option><option value="lost">Lost</option><option value="expired">Expired</option></select>
+        <select id="qt_rstatus" class="po-in" style="width:auto"><option value="">All statuses</option><option value="draft">Draft</option><option value="pending">Waiting approval</option><option value="approved">Approved</option><option value="sent">Sent</option><option value="open">With the client (still valid)</option><option value="won">Won</option><option value="lost">Lost</option><option value="expired">Expired</option><option value="old">Old (imported)</option></select>
         <select id="qt_rdays" class="po-in" style="width:auto"><option value="">All dates</option><option value="7">Last 7 days</option><option value="30">Last 30 days</option><option value="90">Last 90 days</option><option value="365">Last 12 months</option></select>
         <button id="qt_rreload">Reload</button><span class="hint" id="qt_rcount"></span>
       </div>
@@ -6174,10 +6174,11 @@ function qtKeep() {
   try { localStorage.setItem(QT_KEY, JSON.stringify({ lines: qt.lines, f, id: qt.id, no: qt.no, rid: qt.rid, status: qt.status, meta: qt.meta })); } catch { /* storage blocked */ }
 }
 const QT_ST = { draft: ["Draft", ""], pending: ["Waiting for approval", "dym"], approved: ["Approved", "ok"], sent: ["Sent", "ok"],
-                won: ["Won", "ok"], lost: ["Lost", "bad"] };
+                won: ["Won", "ok"], lost: ["Lost", "bad"], old: ["Old (imported)", ""] };
 const QT_LOST = ["Price high", "Delivery time", "Client chose another make", "No reply from client", "Requirement cancelled", "Other"];   // quotation.LOST_REASONS
 $("qt_lostwhy").innerHTML = `<option value="">Lost: why?</option>` + QT_LOST.map((r) => `<option>${esc(r)}</option>`).join("");
-const qtChip = (q) => q.expired ? `<span class="chip bad" title="Past its Valid until date">Expired</span>`
+const qtChip = (q) => q.status === "old" ? `<span class="chip" title="Imported from the old quotation app (read-only)">Old · ${esc(q.legacy_status || "?")}</span>`
+  : q.expired ? `<span class="chip bad" title="Past its Valid until date">Expired</span>`
   : `<span class="chip ${QT_ST[q.status]?.[1] || ""}">${esc(QT_ST[q.status]?.[0] || q.status)}</span>`;
 function qtHead() {
   $("qt_title").textContent = qt.no ? `${qt.no} · ${(QT_ST[qt.status || "draft"] || ["Draft"])[0]}` : "New quotation";
@@ -6373,7 +6374,7 @@ function qtLoaded(q) {
               client_phone: q.client_phone, client_email: q.client_email, total: q.total, party: q.party, valid_until: q.valid_until, quote_date: q.quote_date,
               won_by: q.won_by, won_at: q.won_at, won_order_no: q.won_order_no, lost_by: q.lost_by, lost_at: q.lost_at,
               lost_reason: q.lost_reason, lost_note: q.lost_note, lost_rate: q.lost_rate, followups: q.followups,
-              followup_at: q.followup_at, followup_note: q.followup_note, orders: q.orders || [] };
+              followup_at: q.followup_at, followup_note: q.followup_note, orders: q.orders || [], legacy_status: q.legacy_status };
   qtKeep(); qtHead(); qtRender(); qtState(); qtBadge();
 }
 const qtWhen = (iso) => iso ? `${fmtDate(iso)} ${new Date(iso).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })}` : "";
@@ -6394,6 +6395,7 @@ function qtState() {
       parts.push(`🏆 won ${qtWhen(m.won_at)}${m.won_by ? ` (${esc(m.won_by)})` : ""}: order <b>${esc(m.won_order_no)}</b>` +
         (ords.length > 1 ? ` · all orders: ${ords.map((o) => `${esc(o.order_number)} (PO ${esc(o.po_number)})`).join(", ")}` : "") + ".");
     }
+    if (st === "old") parts.push(`imported from the old quotation app (status there: <b>${esc(m.legacy_status)}</b>). Read-only: to quote it again, use <b>Copy as new</b> in the Register.`);
     if (st === "lost") parts.push(`lost ${qtWhen(m.lost_at)}${m.lost_by ? ` (${esc(m.lost_by)})` : ""}: <b>${esc(m.lost_reason)}</b>${m.lost_note ? ` · “${esc(m.lost_note)}”` : ""}${m.lost_rate != null ? ` · their rate ${rs(m.lost_rate)}` : ""}.`);
     box.className = "msg" + (st === "pending" ? " dup" : ["approved", "sent", "won"].includes(st) ? " ok" : st === "lost" || m.returned_note ? " err" : "");
     box.innerHTML = parts.join(" ");
@@ -6822,7 +6824,8 @@ async function qtOpenFrom(e) {
   if (qt.lines.length && !qt.id && !confirm("The quotation on screen is not saved. Replace it?")) return;
   try {
     const q = await api(`/quotations/${o.dataset.qtopen || o.dataset.qtcopy}`);
-    qt = { lines: q.lines.map((l) => ({ sku: l.sku, part: l.part_number, desc: l.description, make: l.make, cpart: l.client_part,
+    const noSku = copy ? q.lines.filter((l) => !l.sku).length : 0;
+    qt = { lines: q.lines.filter((l) => !copy || l.sku).map((l) => ({ sku: l.sku, part: l.part_number, desc: l.description, make: l.make, cpart: l.client_part,
              qty: String(l.qty), rate: l.rate == null ? "" : String(l.rate), days: /days/.test(l.delivery) ? l.delivery.replace(/\D+/g, "") : "" })),
            info: {}, id: copy ? null : q.id, no: copy ? "" : q.quote_no, rid: newId(), source: copy ? `copy of ${q.quote_no}` : q.source,
            status: "draft", meta: null };
@@ -6833,6 +6836,7 @@ async function qtOpenFrom(e) {
     $("qt_phone").value = ""; $("qt_email").value = "";
     $("qt_msg").hidden = true; qtKeep(); qtSetView("new"); qtPrices();
     if (copy) { qtHead(); qtRender(); qtState(); } else qtLoaded(q);
+    if (noSku) qtShow(`${noSku} line${noSku === 1 ? "" : "s"} of ${esc(q.quote_no)} had no SKU of ours (not in the item list) and ${noSku === 1 ? "was" : "were"} left out.`, "dup");
   } catch (er) { alert("Could not open it: " + er.message); }
 }
 // ---- from Multiple search / Upload document ("Send to: Quotation"): the matched items go into the quotation
