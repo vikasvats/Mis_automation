@@ -1811,7 +1811,7 @@ $("copy").addEventListener("click", async () => {
     const p = l.pick != null ? l.results[l.pick] : null, x = (p && p.extra) || {};
     const status = p ? (l.manual ? "Set by hand" : l.status === "found" ? "Found" : "Chosen")
       : (l.status === "not_found" ? "Not found" : l.status === "added" ? "Added - choose" : "Not chosen yet");
-    return [l.query, p?.sku, p?.part_number, x["REPL. NO."], x["SIZE"], x["MODEL"], p?.description, x["MAKE"], l.qty, l.rate,
+    return [l.shown || l.query, p?.sku, p?.part_number, x["REPL. NO."], x["SIZE"], x["MODEL"], p?.description, x["MAKE"], l.qty, l.rate,
       bulkAmount(l), p?.unit, x["LOCATION"], status].map(clean).join("\t");
   });
   const tsv = [head.join("\t"), ...rows].join("\n");
@@ -2834,6 +2834,7 @@ async function reenterOrder(id, btn) {
   $("po_result").hidden = true;
   $("po_customer").value = o.customer; $("po_number").value = o.po_number; $("po_date").value = o.po_date;
   $("po_enquiry").value = o.enquiry_number;   // Order date stays today: it is a new punch
+  if (o.quote_id) { po.quoteId = o.quote_id; po.source = o.source || null; }   // punched from a quotation: still that quotation's order
   poNewClientBox();
   const lines = await Promise.all(o.lines.map(async (l) => {
     let p = null;
@@ -2984,7 +2985,7 @@ function fromBulk() {
     rows: bulk.filter((l) => l.status !== "empty").map((l, i) => ({ label: `Row ${i + 1}${l.query ? " (" + l.query + ")" : ""}`,
       product: l.pick != null ? l.results[l.pick] : null,
       qty: NUM_OK.test(l.qty) ? Number(l.qty) : null, rate: NUM_OK.test(l.rate) ? Number(l.rate) : null, rateText: l.rateText || "",
-      asked: l.query || "", by: l.by ?? null, cpart: l.cpart || "", cdesc: l.cdesc || "" })),
+      asked: l.query || "", by: bulkMode === "quote" ? (l.by || "") : null, cpart: l.cpart || "", cdesc: l.cdesc || "" })),
   };
 }
 // Every row must have a product with a SKU, a qty and a rate. Problems are shown on the sending screen.

@@ -560,8 +560,21 @@ def order_sent(conn, order_id: int, uname: str = "") -> str | None:
                                AND detail LIKE %s""", (q["id"], o["order_number"] + " %")).fetchone()
         if done:
             return q["quote_no"]
-        _won(conn, q, uname, o["order_number"], f"{o['order_number']} (PO {o['po_number']}) punched from this quotation")
+        detail = f"{o['order_number']} (PO {o['po_number']}) punched from this quotation"
+        if q["status"] == "won" and q["won_order_no"] and _deleted_order(conn, q["won_order_no"]):
+            # its order was deleted from Order_Log and punched again (corrected): the new order is the won one
+            conn.execute("UPDATE quotations SET won_order_no = %s, updated_at = now() WHERE id = %s", (o["order_number"], q["id"]))
+            _event(conn, q["id"], uname, "won", f"{detail}; {q['won_order_no']} was deleted from Order_Log")
+        else:
+            _won(conn, q, uname, o["order_number"], detail)
     return q["quote_no"]
+
+
+def _deleted_order(conn, order_no: str) -> bool:
+    """Punched here, then marked deleted from Order_Log, and no order in Order_Log now carries that number."""
+    r = conn.execute("""SELECT bool_or(status = 'cancelled') AS gone, bool_or(status = 'sent') AS live FROM orders
+                        WHERE upper(order_number) = upper(%s)""", (order_no,)).fetchone()
+    return bool(r and r["gone"] and not r["live"])
 
 
 def link_order(conn, qid: int, user: dict[str, Any] | None, order_no: str) -> dict[str, Any]:

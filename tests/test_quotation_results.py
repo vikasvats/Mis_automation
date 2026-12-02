@@ -156,3 +156,21 @@ def test_stats(db, products):  # noqa: F811
     assert dict(s["lost_reasons"]) == {"Price high": 1, "Delivery time": 1}
     assert s["makers"][0]["maker"] == "ramesh" and s["makers"][0]["total"] == 4
     assert qt.register(db, status="open")["quotations"] == []
+
+
+def test_won_order_deleted_and_punched_again(db, products, api):  # noqa: F811
+    client, sheet = api
+    q = quote(db)
+    o = client.post("/orders", json=punch_body(products, q["id"])).json()
+    assert qt.get(db, q["id"])["won_order_no"] == o["order_number"]
+    from app import orders
+
+    def gone(conn):   # Order_Log read again: the order's rows were deleted by hand
+        conn.execute("DELETE FROM order_log_lines")
+        conn.commit()
+    old = orders.mark_removed(db, o["id"], gone)
+    assert old["quote_id"] == q["id"]                       # the page carries it into the punch form again
+    again = client.post("/orders", json=punch_body(products, q["id"], po="PO-77B")).json()
+    w = qt.get(db, q["id"])
+    assert w["status"] == "won" and w["won_order_no"] == again["order_number"] != o["order_number"]
+    assert "was deleted from Order_Log" in w["events"][-1]["detail"]
