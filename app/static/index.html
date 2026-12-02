@@ -295,7 +295,7 @@
   .grid input:focus { background:var(--select); box-shadow:inset 0 0 0 2px var(--accent); }
   .grid input.bad { background:var(--bad-bg); color:var(--bad); }
   .grid td.c1 { min-width:260px; } .grid td.c2, .grid td.c3 { width:110px; }
-  .grid.g5 td.c1, .grid.g5 td.c3 { min-width:170px; width:auto; } .grid.g5 td.c2 { min-width:280px; width:auto; } .grid.g5 td.c4, .grid.g5 td.c5 { width:90px; min-width:0; }
+  .grid.gq td.c1 { min-width:200px; } .grid.gq td.c2 { min-width:320px; width:auto; } .grid.gq td.c3, .grid.gq td.c4 { width:100px; }
   .grid button.x { padding:2px 7px; margin:0 2px; }
   .head div.tot-ok { background:var(--ok-bg); border-color:var(--ok-line); color:var(--ok); }
   .head div.tot-bad { background:var(--bad-bg); border-color:var(--bad-line); color:var(--bad); }
@@ -1569,11 +1569,11 @@ function parseLines(text) {
   const lines = text.replace(/\r/g, "").split("\n");
   while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
   return lines.map((l) => {
-    if (bulkMode === "quote") {   // Client Part No · Description · Our Part No / SKU · Qty · Rate: searched by ours, else the client's, else the description
+    if (bulkMode === "quote") {   // Client Part No · Description · Qty · Rate: searched by the client's part no., else the description
       const p = l.split("\t"), g = (i) => (p[i] || "").trim();
-      const cpart = g(0), cdesc = g(1), ours = g(2);
-      return { query: ours || cpart || cdesc, by: ours ? "ours" : cpart ? "client" : cdesc ? "desc" : "", cpart, cdesc,
-               qty: cleanNum(g(3)), rate: cleanNum(g(4)), rateText: g(4) };
+      const cpart = g(0), cdesc = g(1);
+      return { query: cpart || cdesc, by: cpart ? "client" : cdesc ? "desc" : "", cpart, cdesc,
+               qty: cleanNum(g(2)), rate: cleanNum(g(3)), rateText: g(3) };
     }
     const [query, qty, rate] = l.split("\t");
     return { query: (query || "").trim(), qty: cleanNum(qty), rate: cleanNum(rate), rateText: (rate || "").trim() };
@@ -1613,6 +1613,13 @@ async function runBulk() {
       row.pick = desc ? null : autoPick(row);
       return row;
     });
+    // Description only: the word search (as Single search; sizes like M20X70 in it don't stop it). Offered, never picked.
+    await Promise.all(bulk.filter((r) => r.by === "desc").slice(0, 100).map(async (r) => {
+      try {
+        const d = await api("/products/search?limit=5&q=" + encodeURIComponent(r.cdesc));
+        if (d.results?.length) { r.results = d.results; r.status = "did_you_mean"; r.pick = null; }
+      } catch { /* keeps what the list search found */ }
+    }));
     renderBulk();
   } catch (e) {
     $("bulkmsg").hidden = false; $("bulkmsg").textContent = "Search failed: " + e.message;
@@ -1726,6 +1733,9 @@ function bulkExtra(l) {
   if (l.cdesc && l.by !== "desc") bits.push(esc(l.cdesc));
   if (l.via) bits.push(`<span style="color:var(--accent-ink)">→ ${esc(l.via.sku)}: client part no. remembered${l.via.this_client ? "" : " (from another client)"}</span>`);
   if (l.by === "desc") bits.push("searched by the description: choose the product");
+  const p = l.pick != null ? l.results[l.pick] : null, k = (v) => String(v || "").toUpperCase().replace(/[^0-9A-Z]/g, "");
+  if (p && l.cpart && k(p.part_number) !== k(l.cpart))
+    bits.push(`<span style="color:var(--warn)">our part ${esc(p.part_number)}: the quotation keeps the client's part no. ${esc(l.cpart)}</span>`);
   return bits.length ? `<div class="hint">${bits.join(" · ")}</div>` : "";
 }
 // Products total = Qty × Rate of every row (in paise, so it is exact).
@@ -1818,7 +1828,7 @@ let pasteMode = "text";
 // Orders & IMS: 3 columns. The Quotation page's Multiple search (the same section, moved there): 5 columns, and its own
 // list and results (each kept while the other is used).
 let bulkMode = "ims";
-const BULK_COLS = { ims: ["Part No. / SKU", "Qty", "Rate"], quote: ["Client Part No", "Description", "Our Part No / SKU", "Qty", "Rate"] };
+const BULK_COLS = { ims: ["Part No. / SKU", "Qty", "Rate"], quote: ["Client Part No", "Description", "Qty", "Rate"] };
 const gridN = () => BULK_COLS[bulkMode].length;
 const blankRow = () => Array(gridN()).fill("");
 const bulkStash = {};
@@ -1830,12 +1840,12 @@ function setBulkMode(m) {
   const st = bulkStash[m] || { text: "", bulk: [] };
   $("bulk").value = st.text; bulk = st.bulk; $("bulkmsg").hidden = true;
   $("gridhead").innerHTML = `<tr><th>#</th>${BULK_COLS[m].map((c) => `<th>${esc(c)}</th>`).join("")}<th></th></tr>`;
-  $("bulkgrid").classList.toggle("g5", m === "quote");
+  $("bulkgrid").classList.toggle("gq", m === "quote");
   $("bulkcols").textContent = m === "quote"
-    ? "Columns: Client Part No · Description · Our Part No / SKU · Qty · Rate. Fill what you have: searched by our part no. / SKU, else the client's part no., else the description. A blank rate is suggested from this client's last rate."
+    ? "Columns: Client Part No · Description · Qty · Rate. The client's part no. is searched in our item list (else the description). If you choose another part (a replacement), the client's part no. stays on the quotation as they gave it. A blank rate is suggested from this client's last rate."
     : "Columns: Part No. / SKU · Qty · Rate (Qty and Rate are optional). Copy them straight from Excel.";
   $("bulk").placeholder = m === "quote"
-    ? "Paste from Excel: Client Part No, Description, Our Part No / SKU, Qty, Rate (tab-separated).\n\n6Y-1234\tTRACK ROLLER\t\t2\n\tHEX BOLT M18X65\t\t20\n\t\tAE11381\t1\t49000"
+    ? "Paste from Excel: Client Part No, Description, Qty, Rate (tab-separated).\n\n6Y-1234\tTRACK ROLLER\t2\n9W7209\tTOOTH POINT\t4\t1250\n\tHEX BOLT M18X65\t20"
     : "Paste part numbers or SKU codes, one per line.\nCopy up to three columns straight from Excel: part number, qty, rate.\n\n113-TF-93047\t2\t1250\nAE2834\n9W7209.ITR\t4";
   if (pasteMode === "sheet") textToGrid();
   renderBulk();
