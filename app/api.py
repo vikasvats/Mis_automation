@@ -946,6 +946,87 @@ def quotation_client_parts(body: QuoteClientPartsIn) -> dict:
     return _quote_call(lambda conn: {"skus": quotation.client_part_skus(conn, body.party, [x[:80] for x in body.parts])})
 
 
+# ---------------------------------------------------------------- AEE Agent: the part no. inside a pasted line, learning
+class AeeExtractIn(BaseModel):
+    party: str = Field(default="", max_length=200)
+    lines: list[str] = Field(default_factory=list, max_length=500)
+
+
+class AeePairIn(BaseModel):
+    alias: str = Field(max_length=200)
+    sku: str = Field(max_length=60)
+
+
+class AeeLearnIn(BaseModel):
+    party: str = Field(default="", max_length=200)
+    pairs: list[AeePairIn] = Field(default_factory=list, max_length=500)
+
+
+class AeeForgetIn(BaseModel):
+    party_key: str = Field(default="", max_length=200)
+    alias_norm: str = Field(max_length=200)
+    sku: str = Field(max_length=60)
+
+
+def _aee_call(fn):
+    from app import aee_agent
+    try:
+        with connect() as conn:
+            return fn(conn)
+    except aee_agent.AeeError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc))
+
+
+@app.post("/products/extract")
+def aee_extract(body: AeeExtractIn) -> dict:
+    """Read-only: the part no. inside each pasted line (item list, what this client wrote before, approved rules)."""
+    from app import aee_agent
+    return _aee_call(lambda conn: {"lines": aee_agent.extract(conn, body.party, [x[:300] for x in body.lines])})
+
+
+@app.post("/aee/learn")
+def aee_learn(body: AeeLearnIn, request: Request) -> dict:
+    """The products people chose for what the client wrote (Send from Multiple search / a document)."""
+    from app import aee_agent
+    uname = str((_quote_user(request) or {}).get("username") or "")[:60]
+    return _aee_call(lambda conn: aee_agent.learn(conn, body.party, [p.model_dump() for p in body.pairs], uname))
+
+
+@app.get("/aee/learning")
+def aee_learning(q: str = "") -> dict:
+    from app import aee_agent
+    return _aee_call(lambda conn: aee_agent.learning(conn, q[:80]))
+
+
+@app.get("/aee/waiting")
+def aee_waiting() -> dict:
+    from app import aee_agent
+    return _aee_call(lambda conn: {"waiting": aee_agent.waiting_count(conn)})
+
+
+@app.post("/aee/rules/{rule_id}/approve")
+def aee_approve(rule_id: int, request: Request) -> dict:
+    """Admin: use this prefix / suffix rule from now on."""
+    from app import aee_agent
+    uname = str((_quote_user(request) or {}).get("username") or "")[:60]
+    return _aee_call(lambda conn: aee_agent.decide(conn, rule_id, True, uname))
+
+
+@app.post("/aee/rules/{rule_id}/reject")
+def aee_reject(rule_id: int, request: Request) -> dict:
+    """Admin: never use / offer this rule."""
+    from app import aee_agent
+    uname = str((_quote_user(request) or {}).get("username") or "")[:60]
+    return _aee_call(lambda conn: aee_agent.decide(conn, rule_id, False, uname))
+
+
+@app.post("/aee/aliases/forget")
+def aee_forget(body: AeeForgetIn) -> dict:
+    """Admin: forget a remembered text (it was wrong)."""
+    from app import aee_agent
+    return _aee_call(lambda conn: aee_agent.forget(conn, body.party_key, body.alias_norm, body.sku))
+
+
 @app.post("/quotation/link-candidates")
 def quotation_link_candidates(body: QuoteClientPartsIn) -> dict:
     """Read-only: products now in the item list for the client part numbers of "no SKU" lines."""

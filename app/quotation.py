@@ -210,6 +210,10 @@ def _remember(conn, head: dict, lines: list[dict]) -> None:
             conn.execute("""INSERT INTO quote_client_parts (party_key, sku, client_part) VALUES (%s, %s, %s)
                             ON CONFLICT (party_key, sku) DO UPDATE SET client_part = EXCLUDED.client_part, updated_at = now()""",
                          (pk, ln["sku"], ln["client_part"]))
+    # AEE Agent: a prefix / suffix around our part no. in the client's part no. is an example for a rule
+    from app import aee_agent
+    aee_agent.learn(conn, head["party"], [{"alias": ln["client_part"], "sku": ln["sku"]} for ln in lines if ln["sku"] and ln["client_part"]],
+                    memory=False)
 
 
 def _insert_lines(conn, qid: int, lines: list[dict]) -> None:
@@ -397,7 +401,8 @@ def client_part_skus(conn, party: str, parts: list[str]) -> dict[str, dict[str, 
                                SELECT party_key, upper(sku) AS sku, regexp_replace(upper(client_part), '[^0-9A-Z]', '', 'g') AS n
                                FROM quote_client_parts
                                UNION SELECT party_key, upper(sku), regexp_replace(upper(client_part), '[^0-9A-Z]', '', 'g')
-                               FROM price_list WHERE client_part <> '') x WHERE n = ANY(%s)""",
+                               FROM price_list WHERE client_part <> ''
+                               UNION SELECT party_key, upper(sku), alias_norm FROM part_aliases) x WHERE n = ANY(%s)""",
                         (keys,)).fetchall()
     conn.commit()
     pk = party_key(party or "")
@@ -514,6 +519,9 @@ def link_lines(conn, qid: int, user: dict[str, Any] | None, links: list[dict[str
                 conn.execute("""INSERT INTO quote_client_parts (party_key, sku, client_part) VALUES (%s, %s, %s)
                                 ON CONFLICT (party_key, sku) DO UPDATE SET client_part = EXCLUDED.client_part, updated_at = now()""",
                              (pk, p["sku"], ln["client_part"]))
+        from app import aee_agent
+        aee_agent.learn(conn, old["party"], [{"alias": ln["client_part"], "sku": p["sku"]} for n, ln, p in todo if ln["client_part"]],
+                        uname, memory=False)
         _event(conn, qid, uname, "products linked", "; ".join(f"line {n} {ln['client_part'] or ln['description'][:30]} → {p['sku']}"
                                                              for n, ln, p in todo))
     return {"status": "ok", "quotation": get(conn, qid), "linked": len(todo)}

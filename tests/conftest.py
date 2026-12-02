@@ -45,7 +45,7 @@ def db(test_db_url):
     conn.execute("TRUNCATE products, corrections, import_runs, import_errors, raw_import, orders, import_entries, "
                  "party_settings, import_history, product_stock, sync_status, stock_moves, order_log_lines, "
                  "order_line_decisions, purchase_requests, local_purchase_entries, picklists, sheet_dropdowns, "
-                 "users, sessions, auth_log, activity_log, tally_entries, sheet_edits, bom_lines, bom_imports, bom_kits, sheet_changes, quotations, quote_counters, quote_party_terms, quote_client_parts, price_list, price_list_log "
+                 "users, sessions, auth_log, activity_log, tally_entries, sheet_edits, bom_lines, bom_imports, bom_kits, sheet_changes, quotations, quote_counters, quote_party_terms, quote_client_parts, price_list, price_list_log, part_aliases, aee_rules, aee_rule_examples "
                  "RESTART IDENTITY CASCADE")
     conn.commit()
     from app.search import clear_replacement_index

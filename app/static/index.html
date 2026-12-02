@@ -563,6 +563,15 @@
   <div class="bar" style="margin:14px 0 0;justify-content:flex-end"><button type="button" id="price_cancel">Cancel</button><button class="primary" id="price_save">Save to In/Out</button></div>
   <div class="hint" style="margin-top:8px">Only the items saved at ₹0 are listed. Leave a box empty to keep that item at ₹0 for now. Written to column N (Unit Price) of those rows in In/Out (Manual)1, with your name in the Edit history (Undo is there).</div>
 </form></dialog>
+<!-- AEE AGENT: what it learned from the products people chose; prefix / suffix rules wait for an admin's approval -->
+<dialog id="aeedlg" style="max-width:920px;width:calc(100vw - 32px)">
+  <div class="bar" style="margin:0"><b style="font-size:16px">🧠 AEE Agent: what it learned</b><span style="flex:1"></span><button type="button" id="aee_close">Close</button></div>
+  <div class="hint" style="margin-top:6px">AEE Agent learns from the products you choose in Multiple search, in uploaded documents and on quotations
+    (no AI, nothing leaves this computer). <b>Remembered texts</b> are used at once: this client's first, another client's only when it was always
+    the same product. A <b>prefix / suffix</b> seen around our part no. in <span id="aee_need">3</span> different part numbers becomes a rule, used only after an admin approves it.</div>
+  <div id="aee_body" style="margin-top:10px"></div>
+  <div id="aee_msg" class="msg" hidden></div>
+</dialog>
 <!-- EDIT ORDER: one punched order as Order_Log has it; Save writes the changes there (the sheet checks every row first) -->
 <div id="oe" class="oe-wrap" hidden>
   <div class="oe-box" role="dialog" aria-modal="true" aria-labelledby="oe_title">
@@ -1419,6 +1428,7 @@
       <button id="go" class="primary">SEARCH</button>
       <button id="copy" hidden>Copy results for Excel</button>
       <button id="clear">Clear</button>
+      <button id="aee_open" title="What AEE Agent learned from the products you chose (rules wait for an admin's approval)">🧠 AEE Agent <span class="chip dym" id="aee_cnt" hidden title="Rules waiting for an admin's approval"></span></button>
       <span id="summary"></span>
     </div>
     <div class="hint">Green = found · Yellow = not exact, click the right product · Red = not found. Typos, spaces, dashes and O/0 mix-ups are handled.</div>
@@ -1685,7 +1695,7 @@ function parseLines(text) {
         if (d.found) { cpart = d.cpart; cdesc = d.desc; split = true; }
       }
       return { query: cpart || cdesc, by: cpart ? "client" : cdesc ? "desc" : "", cpart, cdesc,
-               qty: cleanNum(qty), rate: cleanNum(rate), rateText: rate, split, text: s ? s.text : "" };
+               qty: cleanNum(qty), rate: cleanNum(rate), rateText: rate, split, text: s ? s.text : split ? g(1) : "" };
     }
     if (s) return { query: s.cpart || s.text, qty: cleanNum(s.qty), rate: cleanNum(s.rate), rateText: s.rate, split: s.found, text: s.text };
     const [query, qty, rate] = l.split("\t");
@@ -1701,6 +1711,25 @@ $("clear").addEventListener("click", () => {
   (pasteMode === "sheet" ? $("gridrows").querySelector("input") : $("bulk")).focus();
 });
 
+// What AEE Agent found in a line: x = {part (as written), query (what to search), via: memory | list | rule | near, ...}.
+// The client's own words stay (the client part no. as written); only what is searched changes.
+function aeeApply(l, x) {
+  if (!x || !x.via) return;
+  l.alias = x.part;
+  if (!/\s/.test(x.part) && bulkMode === "quote") {   // a word of the line (not the whole description remembered)
+    if (x.part !== l.cpart) {   // another word is the part no.: the rest is the description
+      const src = l.text || [l.cpart, l.cdesc].filter(Boolean).join(" ");
+      l.cdesc = src.replace(x.part, " ").replace(/\s+/g, " ").replace(/^[\s,;:\-–]+|[\s,;:\-–]+$/g, "").trim();
+      l.cpart = x.part; l.split = true;
+    }
+    l.by = "client";
+  }
+  l.query = x.query;
+  if (x.via === "memory") l.via = { sku: x.sku, this_client: x.this_client };
+  else if (x.via === "rule" || x.via === "near") l.aee = x;
+}
+const aeeAffix = (x) => [x.prefix && `“${esc(x.prefix)}” in front`, x.suffix && `“${esc(x.suffix)}” at the end`].filter(Boolean).join(" and ");
+
 async function runBulk() {
   if (pasteMode === "sheet") gridToText();
   const lines = parseLines($("bulk").value);
@@ -1709,11 +1738,12 @@ async function runBulk() {
       !confirm("Search again? Products you chose by hand and rows you added below will be replaced by the new search.")) return;
   const btn = $("go"); btn.disabled = true; btn.textContent = "Searching…"; $("bulkmsg").hidden = true;
   try {
-    const asked = lines.filter((l) => l.by === "client").map((l) => l.cpart);
-    if (asked.length) {   // the client's own part no. used in an earlier quotation: our SKU is known
+    // AEE Agent: the part no. in each line checked against the item list, what this client wrote before, approved rules
+    const ask = lines.map((l) => l.text || (bulkMode === "quote" ? l.cpart || l.cdesc : l.query) || "");
+    if (ask.some((x) => x.trim())) {
       try {
-        const m = (await api("/quotation/client-parts", jsonPost({ party: $("qt_party").value.trim(), parts: asked }))).skus || {};
-        for (const l of lines) if (l.by === "client" && m[l.cpart]) { l.via = m[l.cpart]; l.query = m[l.cpart].sku; }
+        const ex = (await api("/products/extract", jsonPost({ party: bulkMode === "quote" ? $("qt_party").value.trim() : "", lines: ask }))).lines || [];
+        lines.forEach((l, i) => aeeApply(l, ex[i]));
       } catch { /* searched as typed */ }
     }
     const body = { lines: lines.map((l) => ({ query: l.query, qty: l.qty || null })) };
@@ -1721,13 +1751,15 @@ async function runBulk() {
     bulk = data.lines.map((l, i) => {
       const s = lines[i] || {}, desc = s.by === "desc";
       const row = { ...l, qty: s.qty || "", rate: s.rate || "", rateText: s.rateText || "", manual: false, by: s.by, cpart: s.cpart, cdesc: s.cdesc,
-                    via: s.via || null, shown: s.by === "client" ? s.cpart : desc ? s.cdesc : null, split: !!s.split, text: s.text || "" };
-      if (desc && row.status === "found") row.status = "did_you_mean";   // found by words: you choose
-      row.pick = desc ? null : autoPick(row);
+                    via: s.via || null, shown: s.by === "client" ? s.cpart : desc ? s.cdesc : null, split: !!s.split, text: s.text || "",
+                    alias: s.alias || "", aee: s.aee || null };
+      if (desc && !s.via && row.status === "found") row.status = "did_you_mean";   // found by words: you choose
+      if (s.aee?.via === "near" && row.status === "found") row.status = "did_you_mean";   // AEE Agent only offers it
+      row.pick = (desc && !s.via) || s.aee?.via === "near" ? null : autoPick(row);
       return row;
     });
     // Description only: the word search (as Single search; sizes like M20X70 in it don't stop it). Offered, never picked.
-    await Promise.all(bulk.filter((r) => r.by === "desc").slice(0, 100).map(async (r) => {
+    await Promise.all(bulk.filter((r) => r.by === "desc" && !r.via).slice(0, 100).map(async (r) => {
       try {
         const d = await api("/products/search?limit=5&q=" + encodeURIComponent(r.cdesc));
         if (d.results?.length) { r.results = d.results; r.status = "did_you_mean"; r.pick = null; }
@@ -1840,15 +1872,17 @@ function renderBulk() {
 
 // Quotation's Multiple search: what else the row says (the client's part no. / description) and how it was found
 function bulkExtra(l) {
-  if (!l.by) return l.split ? `<div class="hint">part no. taken from: ${esc(l.text)}</div>` : "";
   const bits = [];
-  if (l.split) bits.push(`<span style="color:var(--accent-ink)">part no. taken from the text</span>`);
-  if (l.cpart && l.by !== "client") bits.push(`client part ${esc(l.cpart)}`);
-  if (l.cdesc && l.by !== "desc") bits.push(esc(l.cdesc));
-  if (l.via) bits.push(`<span style="color:var(--accent-ink)">→ ${esc(l.via.sku)}: client part no. remembered${l.via.this_client ? "" : " (from another client)"}</span>`);
-  if (l.by === "desc") bits.push("searched by the description: choose the product");
+  if (l.split) bits.push(l.by ? `<span style="color:var(--accent-ink)">part no. taken from the text</span>` : `part no. taken from: ${esc(l.text)}`);
+  if (l.cpart && l.by && l.by !== "client") bits.push(`client part ${esc(l.cpart)}`);
+  if (l.cdesc && l.by && l.by !== "desc") bits.push(esc(l.cdesc));
+  if (l.via) bits.push(`<span style="color:var(--accent-ink)">→ ${esc(l.via.sku)}: AEE Agent remembers “${esc(l.alias || l.cpart)}” ` +
+    `(chosen before${l.by ? (l.via.this_client ? " for this client" : " for another client") : ""})</span>`);
+  if (l.aee?.via === "rule") bits.push(`<span style="color:var(--accent-ink)">AEE Agent rule: ${esc(l.aee.part)} = our ${esc(l.aee.query)} (${aeeAffix(l.aee)} left out)</span>`);
+  if (l.aee?.via === "near") bits.push(`<span style="color:var(--warn)">AEE Agent: ${esc(l.aee.part)} looks like our ${esc(l.aee.query)} with ${aeeAffix(l.aee)} extra. Check it and choose.</span>`);
+  if (l.by === "desc" && !l.via) bits.push("searched by the description: choose the product");
   const p = l.pick != null ? l.results[l.pick] : null, k = (v) => String(v || "").toUpperCase().replace(/[^0-9A-Z]/g, "");
-  if (p && l.cpart && k(p.part_number) !== k(l.cpart))
+  if (l.by && p && l.cpart && k(p.part_number) !== k(l.cpart))
     bits.push(`<span style="color:var(--warn)">our part ${esc(p.part_number)}: the quotation keeps the client's part no. ${esc(l.cpart)}</span>`);
   return bits.length ? `<div class="hint">${bits.join(" · ")}</div>` : "";
 }
@@ -3097,7 +3131,7 @@ function fromInvoice() {
     doc: { type: d.document_type, company: d.company_name, buyer: d.buyer_name, number: d.invoice_number,
            date: d.invoice_date, currency: d.currency },
     rows: inv.lines.map((l, i) => ({ label: `Row ${i + 1}${l.invoice.part_number ? " (" + l.invoice.part_number + ")" : ""}`,
-      product: l.pick != null ? l.results[l.pick] : null, qty: l.invoice.quantity, rate: l.invoice.rate, asked: l.invoice.part_number || "", cdesc: l.invoice.description || "" })),
+      product: l.pick != null ? l.results[l.pick] : null, qty: l.invoice.quantity, rate: l.invoice.rate, asked: l.invoice.part_number || "", cdesc: l.invoice.description || "", alias: l.invoice.part_number || "" })),
   };
 }
 function fromBulk() {
@@ -3106,7 +3140,8 @@ function fromBulk() {
     rows: bulk.filter((l) => l.status !== "empty").map((l, i) => ({ label: `Row ${i + 1}${l.query ? " (" + l.query + ")" : ""}`,
       product: l.pick != null ? l.results[l.pick] : null,
       qty: NUM_OK.test(l.qty) ? Number(l.qty) : null, rate: NUM_OK.test(l.rate) ? Number(l.rate) : null, rateText: l.rateText || "",
-      asked: l.query || "", by: bulkMode === "quote" ? (l.by || "") : null, cpart: l.cpart || "", cdesc: l.cdesc || "" })),
+      asked: l.query || "", by: bulkMode === "quote" ? (l.by || "") : null, cpart: l.cpart || "", cdesc: l.cdesc || "",
+      alias: l.alias || (bulkMode === "quote" ? l.cpart || (l.by === "desc" ? l.cdesc : "") : l.query) || "" })),
   };
 }
 // Every row must have a product with a SKU, a qty and a rate. Problems are shown on the sending screen.
@@ -4118,8 +4153,17 @@ async function sendToLocalPurchase(src) {
 }
 
 const SEND_TO = { punch: sendToPunch, import: sendToImport, lp: sendToLocalPurchase, quote: (src) => sendToQuote(src) };
-$("invsend").addEventListener("click", () => { const go = SEND_TO[$("invdest").value]; if (go) go(fromInvoice()); });
-$("bulksend").addEventListener("click", () => { const go = SEND_TO[$("bulkdest").value]; if (go) go(fromBulk()); });
+// Send: AEE Agent learns which product was chosen for what the client wrote (only when it differs from our part no.)
+function aeeSend(task, src) {
+  const go = SEND_TO[task];
+  if (!go) return;
+  Promise.resolve(go(src)).catch(() => {}).finally(() => {
+    const pairs = src.rows.filter((r) => r.product?.sku && String(r.alias || "").trim()).map((r) => ({ alias: String(r.alias).trim().slice(0, 200), sku: r.product.sku }));
+    if (pairs.length) api("/aee/learn", jsonPost({ party: task === "quote" ? $("qt_party").value.trim() : "", pairs })).then(aeeBadge).catch(() => {});
+  });
+}
+$("invsend").addEventListener("click", () => aeeSend($("invdest").value, fromInvoice()));
+$("bulksend").addEventListener("click", () => aeeSend($("bulkdest").value, fromBulk()));
 
 // ---------- import ----------
 $("refresh").addEventListener("click", async () => {
@@ -6780,6 +6824,67 @@ $("qt_frows").addEventListener("click", async (e) => {
   }
   qtOpenFrom(e);
 });
+// ---------- AEE Agent: what it learned (rules wait for an admin's approval; wrong memories can be forgotten) ----------
+let aeeData = null, aeeTimer = null;
+async function aeeBadge() {
+  if (typeof me === "undefined" || me.role === "accounts") return;
+  try {
+    const n = (await api("/aee/waiting")).waiting || 0;
+    $("aee_cnt").hidden = !n || !isAdminUi(); $("aee_cnt").textContent = n;
+  } catch { /* next time */ }
+}
+async function aeeOpen() {
+  $("aee_msg").hidden = true;
+  if (!$("aeedlg").open) $("aeedlg").showModal();
+  await aeeLoad();
+}
+async function aeeLoad() {
+  try { aeeData = await api("/aee/learning?q=" + encodeURIComponent($("aee_q")?.value || "")); } catch (e) { $("aee_body").innerHTML = `<div class="hint">Could not load: ${esc(e.message)}</div>`; return; }
+  const d = aeeData, admin = isAdminUi(), q = $("aee_q")?.value || "";
+  $("aee_need").textContent = d.need;
+  const ex = (r) => r.shown.map((x) => `${esc(x.alias)} → <b>${esc(x.sku)}</b> (${esc(x.part)})${x.party ? ` <span class="hint">${esc(x.party)}</span>` : ""}`).join("<br>");
+  const rules = (list, btns, empty) => list.length ? `<table><thead><tr><th>Rule</th><th class="num">Examples</th><th>Seen in</th><th></th></tr></thead><tbody>${list.map((r) =>
+      `<tr><td><b>${esc(r.label)}</b>${r.decided_by ? `<div class="sup">${esc(r.status)} by ${esc(r.decided_by)} ${r.decided_at ? clockOf(r.decided_at) : ""}</div>` : ""}</td><td class="num">${r.examples}</td>
+       <td style="white-space:normal;min-width:260px">${ex(r)}</td><td style="white-space:nowrap">${btns(r)}</td></tr>`).join("")}</tbody></table>` : `<div class="hint">${empty}</div>`;
+  const b = (id, act, label, cls = "") => admin ? `<button data-aeerule="${id}" data-act="${act}" class="${cls}" style="padding:2px 10px">${label}</button>` : "";
+  $("aee_body").innerHTML =
+    `<h4 style="margin:6px 0">Waiting for approval (${d.waiting.length})</h4>` +
+      rules(d.waiting, (r) => b(r.id, "approve", "✓ Approve", "primary") + " " + b(r.id, "reject", "✕ Reject"), "Nothing waiting.") + (admin ? "" : `<div class="hint">An admin approves rules.</div>`) +
+    `<h4 style="margin:14px 0 6px">In use (${d.approved.length})</h4>` + rules(d.approved, (r) => b(r.id, "reject", "Stop using"), "No rule approved yet.") +
+    `<h4 style="margin:14px 0 6px">Still learning (${d.learning.length})</h4>` + rules(d.learning, () => "", `No prefix / suffix seen yet.`) +
+    (d.rejected.length ? `<details style="margin-top:10px"><summary class="hint">Rejected (${d.rejected.length}): never used or offered</summary>${rules(d.rejected, (r) => r.examples >= d.need ? b(r.id, "approve", "Approve after all") : "", "")}</details>` : "") +
+    `<h4 style="margin:14px 0 6px">Remembered texts (${d.aliases_total})</h4>
+     <input id="aee_q" class="po-in" placeholder="Search client, text or SKU" value="${esc(q)}" autocomplete="off" style="max-width:320px;margin-bottom:6px">
+     ${d.aliases.length ? `<div style="max-height:40vh;overflow:auto"><table><thead><tr><th>Client</th><th>Written as</th><th>Our SKU</th><th class="num">Times</th><th>Last by</th><th></th></tr></thead><tbody>${d.aliases.map((a, i) =>
+       `<tr><td>${esc(a.party)}</td><td><b>${esc(a.alias)}</b></td><td>${esc(a.sku)}</td><td class="num">${a.times}</td><td>${esc(a.by)}<div class="sup">${clockOf(a.at)}</div></td>
+        <td>${admin ? `<button data-aeeforget="${i}" style="padding:2px 8px" title="It was wrong: forget it">Forget</button>` : ""}</td></tr>`).join("")}</tbody></table></div>`
+       : `<div class="hint">${q ? "Nothing matches." : "Nothing remembered yet: it learns when you Send rows whose text differs from our part no."}</div>`}`;
+  const qi = $("aee_q");
+  if (q && qi) { qi.focus(); qi.setSelectionRange(q.length, q.length); }
+}
+$("aee_open").addEventListener("click", aeeOpen);
+$("aee_close").addEventListener("click", () => { $("aeedlg").close(); aeeBadge(); });
+$("aee_body").addEventListener("input", (e) => { if (e.target.id === "aee_q") { clearTimeout(aeeTimer); aeeTimer = setTimeout(aeeLoad, 300); } });
+$("aee_body").addEventListener("click", async (e) => {
+  const m = $("aee_msg"), show = (t, cls) => { m.className = "msg " + cls; m.textContent = t; m.hidden = false; };
+  const r = e.target.closest("[data-aeerule]"), f = e.target.closest("[data-aeeforget]");
+  try {
+    if (r) {
+      const res = await poFetch(`/aee/rules/${r.dataset.aeerule}/${r.dataset.act}`, jsonPost({}));
+      if (!res.ok) throw new Error(detailText(res.data.detail) || "HTTP " + res.status);
+      show(res.data.now === "approved" ? `✓ ${res.data.rule}: used from now on.` : `${res.data.rule}: not used.`, "ok");
+    } else if (f) {
+      const a = aeeData.aliases[+f.dataset.aeeforget];
+      if (!confirm(`Forget that ${a.party} wrote “${a.alias}” for ${a.sku}?`)) return;
+      const res = await poFetch("/aee/aliases/forget", jsonPost({ party_key: a.party_key, alias_norm: a.alias_norm, sku: a.sku }));
+      if (!res.ok) throw new Error(detailText(res.data.detail) || "HTTP " + res.status);
+      show(`Forgotten: “${a.alias}” → ${a.sku}.`, "ok");
+    } else return;
+    await aeeLoad(); aeeBadge();
+  } catch (er) { show(er.message, "err"); }
+});
+setTimeout(aeeBadge, 3000);
+
 // ---------- Sheets page: the copies of the Google Sheets (view-only) + what changed in them ----------
 let shv = { tab: "orderlog", sort: "", dir: "", filters: {}, rows: [], total: 0, seq: 0, cols: [] }, shvTimer = null;
 const SHV_KIND = { changed: ["changed", "dym"], removed: ["deleted", "bad"], added: ["added", "ok"] };
