@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import csv
 import io
+import logging
 import re
 from collections import defaultdict
 from datetime import date, datetime, timedelta
@@ -28,6 +29,8 @@ from typing import Any
 import requests
 
 from app.config import get_settings
+
+log = logging.getLogger(__name__)
 
 MANUAL_GID = "1525898616"   # In/Out (Manual)1
 IMPORT_GID = "1289813831"   # IMPORT IN
@@ -272,7 +275,11 @@ OL_FIELDS = ("sheet_row", "order_number", "order_date", "customer", "po_number",
 def _replace(conn, table: str, fields: tuple[str, ...], rows: list[dict[str, Any]], before=None) -> None:
     with conn.transaction():
         if before:      # e.g. note what changed in the sheet since the last copy (same transaction)
-            before(conn)
+            try:
+                with conn.transaction():      # a savepoint: if noting the changes fails, the copy is still replaced
+                    before(conn)
+            except Exception as exc:  # noqa: BLE001
+                log.warning("%s: changes not noted: %s", table, exc)
         conn.execute(f"DELETE FROM {table}")
         with conn.cursor() as cur, cur.copy(f"COPY {table} ({', '.join(fields)}) FROM STDIN") as copy:
             for r in rows:

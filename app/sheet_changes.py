@@ -18,9 +18,11 @@ KEEP_DAYS = 90
 MAX_LOGGED = 2000          # one read with more differences than this: the first ones are listed, plus a note
 
 # per copy: the sheet's name, the compared fields (labels), how two versions of one row are recognised
-MOVE_CMP = (("sku", "SKU"), ("direction", "In/Out"), ("date_text", "Date"), ("qty_text", "Qty"), ("part_number", "Part No"),
-            ("description", "Description"), ("make", "Make"), ("ref", "Ref (J)"), ("party", "Party (K)"),
-            ("invoice_no", "Invoice (L)"), ("unit_price", "Price"), ("location", "Location"))
+# In/Out and IMPORT IN: Part No / Description / Make are looked up from the item list by the SKU (99% the same as the
+# item list): they are shown, not compared, so editing one item in the item list doesn't "change" all its rows.
+MOVE_CMP = (("sku", "SKU"), ("direction", "In/Out"), ("date_text", "Date"), ("qty_text", "Qty"), ("ref", "Ref (J)"),
+            ("party", "Party (K)"), ("invoice_no", "Invoice (L)"), ("unit_price", "Price"), ("location", "Location"))
+MOVE_SHOW = MOVE_CMP[:4] + (("part_number", "Part No"), ("description", "Description")) + MOVE_CMP[4:]
 OL_CMP = (("order_number", "Order No"), ("order_date", "Date"), ("customer", "Client"), ("po_number", "PO No"), ("sku", "SKU"),
           ("part_number", "Part No"), ("description", "Description"), ("make", "Make"), ("ordered_qty", "Qty"),
           ("unit_price", "Rate"), ("enquiry_number", "Enquiry"), ("status", "Status"))
@@ -109,9 +111,9 @@ def record(conn, tab: str, old: list[dict], new: list[dict]) -> int:
     if not old:
         return 0
     if tab == "Order_Log":
-        cmp, key = OL_CMP, (lambda r: (_v(r.get("order_number")), _v(r.get("sku"))))
+        cmp, show, key = OL_CMP, OL_CMP, (lambda r: (_v(r.get("order_number")), _v(r.get("sku"))))
     else:
-        cmp, key = MOVE_CMP, (lambda r: (_v(r.get("sku")), _v(r.get("direction")), _v(r.get("date_text"))))
+        cmp, show, key = MOVE_CMP, MOVE_SHOW, (lambda r: (_v(r.get("sku")), _v(r.get("direction")), _v(r.get("date_text"))))
     found = diff(old, new, cmp, key)
     if not found:
         return 0
@@ -131,7 +133,7 @@ def record(conn, tab: str, old: list[dict], new: list[dict]) -> int:
         if d["kind"] == "changed" and r.get("sheet_row") in edited_rows:
             via = "platform"
         summary = "; ".join(f"{lbl}: {a or '(blank)'} → {b or '(blank)'}" for lbl, a, b in d["fields"]) if d["kind"] == "changed" \
-            else _row_text(r, cmp)
+            else _row_text(r, show)
         rows.append((tab, d["kind"], r.get("sheet_row"), _v(r.get("order_number") or r.get("party") or r.get("ref"))[:200],
                      _v(r.get("sku"))[:60], summary[:2000], via, _json(d["old"]), _json(d["new"])))
     if len(found) > MAX_LOGGED:

@@ -63,3 +63,16 @@ def test_sheets_page_tabs(db):
     import pytest
     with pytest.raises(sv.SheetsError):
         sv.rows(db, "nope")
+
+
+def test_lookup_columns_and_a_failing_log(db):
+    # Description / Part No of In/Out rows follow the item list: a new description there is not a change of the row
+    old, new = [mv(2, "AE1")], [dict(mv(2, "AE1"), description="NEW NAME", part_number="P-NEW")]
+    assert sc.diff(old, new, sc.MOVE_CMP, KEY) == []
+    # noting the changes fails: the copy is replaced all the same
+    d._replace(db, "stock_moves", d.MOVE_FIELDS, [mv(2, "AE1")])
+
+    def broken(conn):
+        conn.execute("SELECT * FROM no_such_table")
+    d._replace(db, "stock_moves", d.MOVE_FIELDS, [mv(2, "AE1"), mv(3, "AE9")], broken)
+    assert db.execute("SELECT count(*) AS n FROM stock_moves").fetchone()["n"] == 2
