@@ -456,7 +456,7 @@ def link_candidates(conn, party: str, parts: list[str]) -> dict[str, list[dict[s
         if k and k["sku"] in by_sku and k["sku"] not in {x["sku"] for x in c}:
             r = by_sku[k["sku"]]
             c.append({"sku": r["sku"], "part_number": r["part_number"] or "", "description": r["description"] or "", "make": r["make"] or "",
-                      "via": "this client's earlier quotation" if k["this_client"] else "another client's quotation"})
+                      "via": "chosen before for this client" if k["this_client"] else "chosen before for another client"})
         if c:
             out[p] = c
     return out
