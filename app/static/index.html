@@ -517,6 +517,7 @@
     <button data-page="work" title="Orders &amp; IMS" class="on"><span class="ico">&#9776;</span><span class="lbl">Orders &amp; IMS</span></button>
     <button data-page="bom" title="BOM: the child items of each kit / assembly" id="nav_bom"><span class="ico">&#10070;</span><span class="lbl">BOM</span></button>
     <button data-page="quote" title="Quotation: make, save and find quotations (rate history, stock, margin)" id="nav_quote"><span class="ico">&#8377;</span><span class="lbl">Quotation <span class="chip dym" id="nav_quote_cnt" hidden title="Waiting for approval"></span></span></button>
+    <button data-page="sheets" title="Sheets: the Google Sheets as the platform last read them (view-only), and what changed in them" id="nav_sheets"><span class="ico">&#9638;</span><span class="lbl">Sheets <span class="chip bad" id="nav_sheets_cnt" hidden title="Rows changed or deleted in the sheets by hand in the last 24 hours"></span></span></button>
     <button data-page="edits" title="Edit history: who changed what in the sheets from the platform" id="nav_edits"><span class="ico">&#9998;</span><span class="lbl">Edit history</span></button>
     <button data-page="accounts" title="Accounts: enter in Tally" hidden id="nav_accounts"><span class="ico">&#8377;</span><span class="lbl">Accounts</span></button>
     <button data-page="users" title="Users (admin)" hidden id="nav_users"><span class="ico">&#9881;</span><span class="lbl">Users</span></button>
@@ -950,6 +951,28 @@
   </section>
 
   <!-- QUOTATION (SAMPLE, 2026-12-01): build a quotation from the item list with rate suggestions; nothing is saved or sent -->
+  <!-- SHEETS: the platform's copies of the Google Sheets, view-only; Changes = what changed between two reads -->
+  <section id="tab-sheets" hidden>
+    <nav class="dtabs" id="sh_tabs">
+      <button data-sht="orderlog" class="on">Order_Log <span class="cnt" id="shn_orderlog"></span></button>
+      <button data-sht="pick">Out rows (Picklist) <span class="cnt" id="shn_pick"></span></button>
+      <button data-sht="lp">In rows (Local Purchase) <span class="cnt" id="shn_lp"></span></button>
+      <button data-sht="import">IMPORT IN <span class="cnt" id="shn_import"></span></button>
+      <button data-sht="stock">Stock (IMS) <span class="cnt" id="shn_stock"></span></button>
+      <button data-sht="changes">Changes <span class="cnt" id="shn_changes"></span></button>
+    </nav>
+    <div class="bar" style="margin:12px 0 8px">
+      <input id="sh_q" class="po-in" autocomplete="off" placeholder="Search all columns (order no., SKU, party, invoice …)" style="flex:1 1 300px;max-width:440px">
+      <label id="sh_addedbox" hidden style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="sh_added"> also show added rows</label>
+      <button id="sh_clear">Clear filters</button>
+      <button id="sh_export" title="The rows as filtered here, as an Excel file">⬇ Excel</button>
+      <span class="hint" id="sh_info"></span>
+    </div>
+    <div class="hint" id="sh_legend" style="margin:0 0 6px"></div>
+    <div class="card" style="overflow:auto;max-height:68vh;padding:0"><table id="sh_table"></table></div>
+    <div class="bar" style="margin-top:8px"><button id="sh_more" hidden>Show more</button><span class="hint" id="sh_count"></span></div>
+  </section>
+
   <section id="tab-quote" hidden>
     <nav class="dtabs" id="qt_tabs">
       <button data-qtv="new" class="on">New quotation</button>
@@ -1486,7 +1509,7 @@ function setPageChrome(p) {
   page = p;
   document.querySelectorAll(".snav button").forEach((x) => x.classList.toggle("on", x.dataset.page === p));
   const title = { dash: "Dashboard", board: "Orders Dashboard", users: "Users", accounts: "Accounts: enter in Tally",
-                  edits: "Edit history", bom: "BOM", quote: "Quotation" }[p] || "Orders & IMS";
+                  edits: "Edit history", bom: "BOM", quote: "Quotation", sheets: "Sheets" }[p] || "Orders & IMS";
   $("pagetitle").textContent = title;
   document.title = title + " · AEE";
   $("worktabs").hidden = p !== "work";
@@ -1498,17 +1521,19 @@ function setPageChrome(p) {
   $("tab-edits").hidden = p !== "edits";
   $("tab-bom").hidden = p !== "bom";
   $("tab-quote").hidden = p !== "quote";
+  $("tab-sheets").hidden = p !== "sheets";
   if (p !== "quote" && typeof qtGiveBack === "function") qtGiveBack();
 }
 function showPage(p) {
   if (me.role === "accounts") p = "accounts";                  // the accountant sees the Accounts page only
   if (p === "users" && $("nav_users").hidden) p = "work";      // only admins have the Users page
   if (p === "accounts" && $("nav_accounts").hidden) p = "work";
-  if (p === "dash" || p === "board" || p === "users" || p === "accounts" || p === "edits" || p === "bom" || p === "quote") {
+  if (p === "dash" || p === "board" || p === "users" || p === "accounts" || p === "edits" || p === "bom" || p === "quote" || p === "sheets") {
     setPageChrome(p);
     for (const t of WORK_TABS) $("tab-" + t).hidden = true;
     if (p === "dash") openDash(); else if (p === "board") openBoard(); else if (p === "users") openUsers();
-    else if (p === "edits") loadEdits(); else if (p === "bom") openBom(); else if (p === "quote") openQuote(); else openAccounts();
+    else if (p === "edits") loadEdits(); else if (p === "bom") openBom(); else if (p === "quote") openQuote();
+    else if (p === "sheets") shvOpen(); else openAccounts();
   } else {
     (document.querySelector("#worktabs button.on") || document.querySelector("#worktabs button")).click();
   }
@@ -4997,13 +5022,14 @@ $("sh_reload").addEventListener("click", () => { shMsg(""); loadShort(); });
 // ---------- the logged-in user: name + Log out / Change password; the Users page for admins ----------
 (async () => {
   try { me = await api("/auth/me"); } catch { return; }      // 401 -> api() already went to the login page
-  if (!me.auth) { if (typeof qtBadge === "function") qtBadge(); return; }   // login switched off (tests): nothing else to show
+  if (!me.auth) { if (typeof qtBadge === "function") qtBadge(); if (typeof shvCounts === "function") shvCounts(); return; }   // login switched off (tests): nothing else to show
   $("who_name").textContent = me.full_name || me.username;
   $("who_full").textContent = me.full_name || me.username;
   $("who_role").textContent = `${me.username} · ${{ admin: "Admin", accounts: "Accounts" }[me.role] || "Staff"}`;
   $("whoami").hidden = false;
   $("nav_users").hidden = me.role !== "admin";
   if (typeof qtBadge === "function") qtBadge();
+  if (me.role !== "accounts" && typeof shvCounts === "function") shvCounts();   // the sidebar: sheet rows changed by hand today
   $("bom_upl").hidden = me.role !== "admin";   // the BOM page may have opened before the role was known
   $("nav_accounts").hidden = !["admin", "accounts"].includes(me.role);
   if (me.role === "accounts") {   // the accountant's login: the Accounts page only
@@ -5860,6 +5886,7 @@ function restoreDraft() {
   if (s?.page === "edits") showPage("edits");
   if (s?.page === "bom") showPage("bom");
   if (s?.page === "quote") showPage("quote");
+  if (s?.page === "sheets") showPage("sheets");
   if (s?.page === "users" || s?.page === "accounts") setTimeout(() => showPage(s.page), 800);   // after /auth/me says the role
 }
 // ---------- edits from the platform: Edit order (Order_Log), invoice no. of a NEED INVOICE purchase, Edit history ----------
@@ -6623,6 +6650,92 @@ $("qt_frows").addEventListener("click", async (e) => {
   }
   qtOpenFrom(e);
 });
+// ---------- Sheets page: the copies of the Google Sheets (view-only) + what changed in them ----------
+let shv = { tab: "orderlog", sort: "", dir: "", filters: {}, rows: [], total: 0, seq: 0, cols: [] }, shvTimer = null;
+const SHV_KIND = { changed: ["changed", "dym"], removed: ["deleted", "bad"], added: ["added", "ok"] };
+function shvOpen() { shvCounts(); shvLoad(false); }
+async function shvCounts() {
+  try {
+    const c = await api("/sheets/counts");
+    for (const k of ["orderlog", "pick", "lp", "import", "stock", "changes"]) $("shn_" + k).textContent = Number(c[k] || 0).toLocaleString("en-IN");
+    $("nav_sheets_cnt").hidden = !c.changes_recent; $("nav_sheets_cnt").textContent = c.changes_recent;
+  } catch { /* counts wait for the next look */ }
+}
+function shvParams() {
+  const p = new URLSearchParams();
+  if ($("sh_q").value.trim()) p.set("q", $("sh_q").value.trim());
+  for (const [k, v] of Object.entries(shv.filters)) if (v.trim()) p.set("f_" + k, v.trim());
+  if (shv.sort) { p.set("sort", shv.sort); p.set("dir", shv.dir); }
+  if (shv.tab === "changes") p.set("kinds", $("sh_added").checked ? "changed,removed,added" : "changed,removed");
+  return p;
+}
+async function shvLoad(more) {
+  const my = ++shv.seq, p = shvParams();
+  p.set("limit", 300); p.set("offset", more ? shv.rows.length : 0);
+  try {
+    const d = await api(`/sheets/${shv.tab}?${p}`);
+    if (my !== shv.seq) return;
+    shv.rows = more ? shv.rows.concat(d.rows) : d.rows; shv.total = d.total; shv.cols = d.cols;
+    const when = (k) => d.synced[k] ? clockOf(d.synced[k]) : "–";
+    $("sh_info").textContent = shv.tab === "stock" ? `IMS stock as of ${when("stock")}` : shv.tab === "orderlog" ? `Order_Log read ${when("orderlog")}`
+      : shv.tab === "changes" ? "Kept 90 days" : `In/Out + IMPORT IN read ${when("moves")}`;
+    $("sh_legend").innerHTML = shv.tab === "changes"
+      ? `What changed in the sheets between two reads by the platform (every few minutes). <span class="chip dym">changed</span> a cell of a row changed ·
+         <span class="chip bad">deleted</span> a row is gone from the sheet · <span class="chip ok">added</span> a new row. Rows that only moved (sorted, a row deleted above) don't count.
+         “platform” = written by the platform itself (Punch Order, Edit history); the rest was done in the sheet by hand (Google doesn't tell who).`
+      : `From: <b>${esc(d.src)}</b>, as the platform last read it. View-only: change rows in the Google Sheet, they show here after the next read. Click a heading to sort.`;
+    shvRender();
+  } catch (e) { $("sh_table").innerHTML = `<tbody><tr><td class="hint">Could not load: ${esc(e.message)}</td></tr></tbody>`; }
+}
+function shvRender() {
+  const cols = shv.cols;
+  const head = `<thead><tr>${cols.map((c) => `<th data-shsort="${c.key}" style="cursor:pointer;white-space:nowrap"${c.kind === "num" ? ' class="num"' : ""}>${esc(c.label)}${shv.sort === c.key ? (shv.dir === "asc" ? " ▲" : " ▼") : ""}</th>`).join("")}</tr>
+    <tr>${cols.map((c) => `<th style="padding:3px 4px"><input data-shf="${c.key}" value="${esc(shv.filters[c.key] || "")}" placeholder="filter" autocomplete="off" style="width:100%;min-width:60px;padding:3px 6px;font-size:12px;border:1px solid var(--line);border-radius:5px;background:var(--field);color:var(--ink)"></th>`).join("")}</tr></thead>`;
+  let last, alt = false;
+  const body = shv.rows.map((r) => {
+    if (r._grp !== undefined) { if (last !== undefined && r._grp !== last) alt = !alt; last = r._grp; }
+    return `<tr${alt ? ' style="background:var(--stripe)"' : ""}>${cols.map((c) => {
+      let v = r[c.key];
+      if (c.key === "kind") v = `<span class="chip ${SHV_KIND[v]?.[1] || ""}">${esc(SHV_KIND[v]?.[0] || v)}</span>`;
+      else if (c.key === "at") v = v ? `${fmtDate(v)} ${new Date(v).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })}` : "";
+      else if (c.key === "via") v = v ? `<span class="chip">${esc(v)}</span>` : `<span class="hint">by hand</span>`;
+      else if (c.kind === "num" && v != null && v !== "") v = c.key === "sheet_row" ? esc(v) : num(v);
+      else v = esc(v ?? "");
+      return `<td${c.kind === "num" ? ' class="num"' : ""}${c.key === "summary" || c.key === "description" ? ' style="white-space:normal;min-width:220px"' : ' style="white-space:nowrap"'}>${v}</td>`;
+    }).join("")}</tr>`;
+  }).join("") || `<tr><td colspan="${cols.length}" class="hint" style="padding:16px">${shv.tab === "changes" ? "No changes recorded yet." : "No rows match."}</td></tr>`;
+  $("sh_table").innerHTML = head + `<tbody>${body}</tbody>`;
+  $("sh_count").textContent = `showing ${shv.rows.length.toLocaleString("en-IN")} of ${shv.total.toLocaleString("en-IN")} rows`;
+  $("sh_more").hidden = shv.rows.length >= shv.total;
+}
+$("sh_tabs").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-sht]"); if (!b) return;
+  $("sh_tabs").querySelectorAll("button").forEach((x) => x.classList.toggle("on", x === b));
+  shv = { ...shv, tab: b.dataset.sht, sort: "", dir: "", filters: {}, rows: [] };
+  $("sh_addedbox").hidden = shv.tab !== "changes";
+  shvLoad(false);
+});
+$("sh_table").addEventListener("click", (e) => {
+  const th = e.target.closest("[data-shsort]"); if (!th) return;
+  if (shv.sort === th.dataset.shsort) shv.dir = shv.dir === "asc" ? "desc" : "asc"; else { shv.sort = th.dataset.shsort; shv.dir = "asc"; }
+  shvLoad(false);
+});
+$("sh_table").addEventListener("input", (e) => {
+  const k = e.target.dataset.shf; if (k == null) return;
+  shv.filters[k] = e.target.value;
+  clearTimeout(shvTimer);
+  shvTimer = setTimeout(async () => {
+    const pos = e.target.selectionStart;
+    await shvLoad(false);
+    const i = $("sh_table").querySelector(`[data-shf="${k}"]`); if (i) { i.focus(); i.setSelectionRange(pos, pos); }
+  }, 350);
+});
+$("sh_q").addEventListener("input", () => { clearTimeout(shvTimer); shvTimer = setTimeout(() => shvLoad(false), 350); });
+$("sh_added").addEventListener("change", () => shvLoad(false));
+$("sh_more").addEventListener("click", () => shvLoad(true));
+$("sh_clear").addEventListener("click", () => { $("sh_q").value = ""; shv.filters = {}; shv.sort = ""; shv.dir = ""; shvLoad(false); });
+$("sh_export").addEventListener("click", () => window.open(`/sheets/${shv.tab}/export?${shvParams()}`, "_blank"));
+setInterval(() => { if (!document.hidden && me.role !== "accounts") shvCounts(); }, 5 * 60 * 1000);
 // ---- Price lists (step 4): one rate per client + our SKU. Admins import (preview first), change or remove rates.
 let plData = null, plPrev = null, plSeq = 0, plTimer = null;
 const plAdmin = () => me.role === "admin" || me.auth === false;

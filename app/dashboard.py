@@ -269,8 +269,10 @@ OL_FIELDS = ("sheet_row", "order_number", "order_date", "customer", "po_number",
              "make", "ordered_qty", "unit_price", "enquiry_number", "status")
 
 
-def _replace(conn, table: str, fields: tuple[str, ...], rows: list[dict[str, Any]]) -> None:
+def _replace(conn, table: str, fields: tuple[str, ...], rows: list[dict[str, Any]], before=None) -> None:
     with conn.transaction():
+        if before:      # e.g. note what changed in the sheet since the last copy (same transaction)
+            before(conn)
         conn.execute(f"DELETE FROM {table}")
         with conn.cursor() as cur, cur.copy(f"COPY {table} ({', '.join(fields)}) FROM STDIN") as copy:
             for r in rows:
@@ -285,7 +287,13 @@ def sync_moves(conn, manual: list[list[str]] | None = None, imported: list[list[
         moves = parse_moves(manual if manual is not None else fetch_tab(MANUAL_GID), "manual")
         moves += parse_moves(imported if imported is not None else fetch_tab(IMPORT_GID), "import")
         _guard(conn, "moves", len(moves))
-        _replace(conn, "stock_moves", MOVE_FIELDS, moves)
+
+        def changes(c) -> None:
+            from app import sheet_changes
+            old = c.execute(f"SELECT {', '.join(MOVE_FIELDS)} FROM stock_moves").fetchall()
+            for src, tab in (("manual", "In/Out (Manual)1"), ("import", "IMPORT IN")):
+                sheet_changes.record(c, tab, [r for r in old if r["source"] == src], [r for r in moves if r["source"] == src])
+        _replace(conn, "stock_moves", MOVE_FIELDS, moves, changes)
     except Exception as exc:
         conn.rollback()
         _status(conn, "moves", message=f"Not updated: {exc}")
@@ -304,7 +312,11 @@ def sync_order_log(conn, answer: dict[str, Any] | None = None) -> dict[str, Any]
             answer = get_order_sheet().order_log()
         lines = parse_order_log(answer["header"], answer["rows"], answer.get("first_row", 2))
         _guard(conn, "orderlog", len(lines))
-        _replace(conn, "order_log_lines", OL_FIELDS, lines)
+
+        def changes(c) -> None:
+            from app import sheet_changes
+            sheet_changes.record(c, "Order_Log", c.execute(f"SELECT {', '.join(OL_FIELDS)} FROM order_log_lines").fetchall(), lines)
+        _replace(conn, "order_log_lines", OL_FIELDS, lines, changes)
     except Exception as exc:
         conn.rollback()
         _status(conn, "orderlog", message=f"Not updated: {exc}")

@@ -952,6 +952,47 @@ def quotation_party(name: str = "", skus: str = "") -> dict:
     return _quote_call(lambda conn: quotation.party_info(conn, name[:200], [s for s in skus.split(",") if s.strip()][:300]))
 
 
+# ---------- the Sheets page: the platform's copies of the Google Sheets, view-only (+ what changed) ----------
+def _sheets_args(request: Request) -> dict:
+    qp = request.query_params
+    return {"q": qp.get("q", "")[:100], "filters": {k[2:]: v[:100] for k, v in qp.items() if k.startswith("f_")},
+            "sort": qp.get("sort", "")[:40], "direction": qp.get("dir", "")[:4],
+            "kinds": [k for k in qp.get("kinds", "").split(",") if k in ("changed", "removed", "added")] or None}
+
+
+@app.get("/sheets/counts")
+def sheets_counts() -> dict:
+    from app import sheets_view
+    with connect() as conn:
+        return sheets_view.counts(conn)
+
+
+@app.get("/sheets/{tab}/export")
+def sheets_export(tab: str, request: Request):
+    """The rows of a tab as they are filtered on screen, as an Excel file."""
+    from fastapi.responses import Response as _Resp
+
+    from app import sheets_view
+    try:
+        with connect() as conn:
+            data, name = sheets_view.export_xlsx(conn, tab, **_sheets_args(request))
+    except sheets_view.SheetsError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    return _Resp(content=data, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                 headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+
+@app.get("/sheets/{tab}")
+def sheets_rows(tab: str, request: Request, limit: int = 300, offset: int = 0) -> dict:
+    """Rows of one of the sheet copies (or the Changes), newest first; search, column filters (f_<column>=text), sort."""
+    from app import sheets_view
+    try:
+        with connect() as conn:
+            return sheets_view.rows(conn, tab, limit=limit, offset=offset, **_sheets_args(request))
+    except sheets_view.SheetsError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
 # ---------- price lists per client (quotations step 4) ----------
 def _price_call(fn):
     from app import price_list
