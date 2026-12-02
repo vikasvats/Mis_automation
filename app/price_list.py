@@ -31,13 +31,18 @@ def _h(v: Any) -> str:
 
 
 def _col_kind(h: str) -> str | None:
-    """What a heading means. The client's own part no. and ours are told apart by the words in the heading."""
+    """What a heading means. The client's own part no. and ours are told apart by the words in the heading;
+    "Part Description" / "Item Name" are descriptions, not part numbers."""
     if not h:
         return None
-    if re.search(r"\b(TOTAL|AMOUNT|VALUE|GST|TAX|DISC)", h):
+    if re.search(r"\b(TOTAL|AMOUNT|VALUE|GST|TAX)", h):
         return None
     if re.search(r"\b(RATE|PRICE)\b", h):
-        return "rate"
+        return "rate"                       # "Rate after discount" too
+    if re.search(r"\bDISC", h):
+        return None                         # "Disc %"
+    if re.search(r"\bDESC", h) or re.search(r"\b(ITEM|PART|PRODUCT|MATERIAL)\s+NAME\b", h):
+        return "description"
     if h in ("SKU", "SKU CODE", "SKU NO", "OUR SKU", "AEE SKU"):
         return "sku"
     if re.search(r"\b(CLIENT|CUSTOMER|BUYER)\b.*\b(PART|CODE|ITEM|MATERIAL)", h):
@@ -107,8 +112,13 @@ def read_file(data: bytes, filename: str) -> list[dict[str, Any]]:
     if at is None:
         raise PriceListError("No heading row found: the file needs a Rate / Price column and a Part No. / SKU / "
                              "Description column (in one of the first 15 rows).")
-    kinds = [_col_kind(_h(c)) for c in rows[at]]
+    heads = [_h(c) for c in rows[at]]
+    kinds = [_col_kind(h) for h in heads]
     first = {k: kinds.index(k) for k in set(kinds) if k}
+    rates = [i for i, k in enumerate(kinds) if k == "rate"]
+    if len(rates) > 1:   # "Old Rate" / "New Rate", "Rate" / "Rate after disc": the new / final one
+        pref = [i for i in rates if re.search(r"\b(NEW|REVISED|FINAL|CURRENT|APPROVED|NET|AFTER|DISCOUNTED|OFFER)", heads[i])]
+        first["rate"] = pref[0] if pref else rates[0]
     out = []
     for n, row in enumerate(rows[at + 1:], start=at + 2):
         get = lambda k: (str(row[first[k]]).strip() if k in first and first[k] < len(row) and row[first[k]] is not None else "")  # noqa: E731
@@ -117,6 +127,7 @@ def read_file(data: bytes, filename: str) -> list[dict[str, Any]]:
         if not any(r[k] for k in ("sku", "part", "client_part", "description")):
             continue
         r["rate"] = _num(row[first["rate"]]) if first["rate"] < len(row) else None
+        r["rate_col"] = str(rows[at][first["rate"]] or "").strip()
         out.append(r)
         if len(out) > MAX_ROWS:
             raise PriceListError(f"The file has more than {MAX_ROWS} rows: split it.")
@@ -149,7 +160,9 @@ def preview(conn, party: str, rows: list[dict[str, Any]]) -> dict[str, Any]:
         if not code and cp and cp in remembered:
             code, r["via"] = remembered[cp]["sku"], "client part no. remembered"
         queries.append(code or r["part"] or r["client_part"])
-    found = bulk_search(conn, [{"query": q or ""} for q in queries]) if any(queries) else []
+    found: list = []
+    for i in range(0, len(queries), 400):   # bulk_search takes at most MAX_BULK_LINES (500) lines a call
+        found += bulk_search(conn, [{"query": q or ""} for q in queries[i:i + 400]])
     have = {x["sku"]: x for x in conn.execute(
         "SELECT sku, rate, valid_until, source, updated_at FROM price_list WHERE party_key = %s", (party_key(party),)).fetchall()}
     conn.commit()
@@ -171,7 +184,7 @@ def preview(conn, party: str, rows: list[dict[str, Any]]) -> dict[str, Any]:
         old = have.get(row["pick"]) if row["pick"] else None
         row["now"] = {"rate": _n(old["rate"]), "valid_until": old["valid_until"].isoformat() if old["valid_until"] else None} if old else None
         out.append(row)
-    return {"party": party, "rows": out,
+    return {"party": party, "rows": out, "rate_column": rows[0].get("rate_col", "") if rows else "",
             "summary": {s: sum(1 for x in out if x["status"] == s) for s in ("found", "choose", "not_found")}}
 
 

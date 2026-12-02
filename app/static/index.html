@@ -6688,7 +6688,7 @@ $("pl_read").addEventListener("click", async () => {
   const f = $("pl_file").files[0], party = $("pl_party").value.trim();
   if (!party) { alert("Choose the client first."); $("pl_party").focus(); return; }
   if (!f) { alert("Choose the file first."); return; }
-  const b = $("pl_read"); b.disabled = true; b.textContent = "Reading…";
+  const b = $("pl_read"); b.disabled = true; b.textContent = "Reading… (a big file takes up to a minute)";
   try {
     const fd = new FormData(); fd.append("party", party); fd.append("file", f);
     plPrev = await api("/pricelists/preview", { method: "POST", body: fd });
@@ -6700,7 +6700,7 @@ $("pl_read").addEventListener("click", async () => {
 function plRenderPrev() {
   const rows = plPrev.rows, s = plPrev.summary, on = rows.filter((r) => r.on && r.pick).length;
   $("pl_prev").hidden = false;
-  $("pl_psum").innerHTML = `<b>${esc(plPrev.file)}</b> for <b>${esc(plPrev.party)}</b>: <span class="chip ok">${s.found} matched</span> <span class="chip dym">${s.choose} to choose</span> <span class="chip bad">${s.not_found} not found</span> · <b>${on}</b> ticked to save`;
+  $("pl_psum").innerHTML = `<b>${esc(plPrev.file)}</b> for <b>${esc(plPrev.party)}</b>${plPrev.rate_column ? ` (rates from column “${esc(plPrev.rate_column)}”)` : ""}: <span class="chip ok">${s.found} matched</span> <span class="chip dym">${s.choose} to choose</span> <span class="chip bad">${s.not_found} not found</span> · <b>${on}</b> ticked to save`;
   $("pl_save").textContent = `💾 Save ${on} rate${on === 1 ? "" : "s"}`; $("pl_save").disabled = !on;
   $("pl_prows").innerHTML = rows.map((r, i) => {
     const file = [r.client_part && `client part <b>${esc(r.client_part)}</b>`, r.part && `part ${esc(r.part)}`, r.sku && `SKU ${esc(r.sku)}`, r.description && esc(r.description)].filter(Boolean).join(" · ");
@@ -6710,7 +6710,8 @@ function plRenderPrev() {
     else item = `<select class="po-in" data-plpick="${i}" style="width:auto;max-width:420px"><option value="">${r.options.length ? "choose…" : "not found"}</option>` +
       r.options.map((o) => `<option value="${esc(o.sku)}"${o.sku === r.pick ? " selected" : ""}>${esc(o.sku)} · ${esc(o.part_number)} · ${esc(o.description)}${o.make ? " · " + esc(o.make) : ""}</option>`).join("") +
       `</select> <input class="po-in" data-plsku="${i}" placeholder="or type SKU" value="${!opt && r.pick ? esc(r.pick) : ""}" style="width:120px">`;
-    const now = r.now ? (r.now.rate === r.rate ? `${rs(r.now.rate)} <span class="sup">same</span>` : `${rs(r.now.rate)} → <b>${rs(r.rate)}</b>`) : r.pick ? `<span class="sup">new</span>` : "";
+    const cur = r.now || (r.pick && plData && plData.rows.find((x) => x.sku === r.pick)) || null;
+    const now = cur ? (cur.rate === r.rate ? `${rs(cur.rate)} <span class="sup">same</span>` : `${rs(cur.rate)} → <b>${rs(r.rate)}</b>`) : r.pick ? `<span class="sup">new</span>` : "";
     return `<tr class="${r.status === "found" ? "found" : r.status === "choose" ? "dym" : "not_found"}"><td><input type="checkbox" data-plon="${i}"${r.on ? " checked" : ""}${r.problem ? " disabled" : ""}></td>
       <td>${r.row}</td><td>${file}</td><td class="num">${r.rate != null ? rs(r.rate) : ""}${r.problem ? `<div class="sup" style="color:var(--bad)">${esc(r.problem)}</div>` : ""}</td>
       <td>${item}</td><td class="num">${now}</td></tr>`;
@@ -6799,7 +6800,7 @@ async function qtLoadReg() {
   const my = ++qtRegSeq;
   try {
     const days = $("qt_rdays").value, st = $("qt_rstatus").value;
-    const d = await api(`/quotations?q=${encodeURIComponent($("qt_rq").value.trim())}${days ? "&days=" + days : ""}${st ? "&status=" + st : ""}&limit=300`);
+    const d = await api(`/quotations?q=${encodeURIComponent($("qt_rq").value.trim())}${days ? "&days=" + days : ""}${st ? "&status=" + st : ""}&limit=1000`);
     if (my !== qtRegSeq) return;
     if (!$("qt_rq").value.trim() && !$("qt_rdays").value && !st) $("qt_nreg").textContent = d.quotations.length;
     $("qt_rcount").textContent = `${d.quotations.length} quotation${d.quotations.length === 1 ? "" : "s"} · next number ${d.next_no}`;

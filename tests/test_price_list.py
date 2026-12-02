@@ -104,3 +104,14 @@ def test_approval_keeps_an_imported_contract_rate(db, products):  # noqa: F811
     assert r["saved"] == 1 and r["kept"] == ["AE11538"]
     rows = {x["sku"]: x for x in pl.listing(db, PARTY)["rows"]}
     assert rows["AE11538"]["rate"] == 80 and rows["AE11538"]["valid_until"] and rows["AE11248"]["rate"] == 9100
+
+
+def test_headings_and_big_files(db, products):  # noqa: F811
+    assert [pl._col_kind(pl._h(h)) for h in ["Part Description", "Item Name", "Customer Part No", "Part No.", "Disc %",
+                                              "Rate after Disc", "Total Price", "GST Amount", "SKU Code", "Unit Price (Rs)"]] == \
+        ["description", "description", "client_part", "part", None, "rate", None, None, "sku", "rate"]
+    rows = pl.read_file(xlsx([["Part No", "Old Rate", "New Rate"], ["Case1650.Segment", 100, 120]]), "a.xlsx")
+    assert rows[0]["rate"] == 120 and rows[0]["rate_col"] == "New Rate"
+    big = [["SKU", "Rate"]] + [["AE11248", 9000]] * 450 + [["Case1650.Segment", 8000]] * 300   # 750 rows: searched in parts
+    p = pl.preview(db, PARTY, pl.read_file(xlsx(big), "big.xlsx"))
+    assert len(p["rows"]) == 750 and p["summary"]["found"] == 750 and p["rows"][-1]["pick"] == "AE11248"
