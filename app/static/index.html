@@ -1062,8 +1062,9 @@
         <button id="qt_rreload">Reload</button><span class="hint" id="qt_rcount"></span>
       </div>
       <div class="card" style="overflow-x:auto"><table>
-        <thead><tr><th>Quote no.</th><th>Date</th><th>Client</th><th class="num">Items</th><th class="num">Total</th><th>Status</th><th>Made by</th><th></th></tr></thead>
-        <tbody id="qt_rrows"><tr><td colspan="8" class="hint">Loading…</td></tr></tbody></table></div>
+        <thead><tr><th>Quote no.</th><th>Date</th><th>Client</th><th class="num">Items</th><th class="num">Total</th><th>Status</th><th>Made by</th></tr></thead>
+        <tbody id="qt_rrows"><tr><td colspan="7" class="hint">Loading…</td></tr></tbody></table></div>
+      <p class="hint">Click a row to see its items here. <b>Open</b> shows the whole quotation; <b>Copy as new</b> starts a new quotation with the same client and items.</p>
     </div>
     <div id="qt_fupbox" hidden style="margin-top:12px">
       <div class="bar" style="margin:0"><b>Results</b>
@@ -6802,21 +6803,49 @@ async function qtLoadReg() {
     if (my !== qtRegSeq) return;
     if (!$("qt_rq").value.trim() && !$("qt_rdays").value && !st) $("qt_nreg").textContent = d.quotations.length;
     $("qt_rcount").textContent = `${d.quotations.length} quotation${d.quotations.length === 1 ? "" : "s"} · next number ${d.next_no}`;
-    $("qt_rrows").innerHTML = d.quotations.map((q) => `<tr><td><b>${esc(q.quote_no)}</b>${q.ref ? `<div class="sup">ref ${esc(q.ref)}</div>` : ""}
+    $("qt_rrows").innerHTML = d.quotations.map((q) => `<tr data-qtrow="${q.id}" style="cursor:pointer" title="Click to see the items"><td><b>${esc(q.quote_no)}</b>${q.ref && q.ref !== q.quote_no ? `<div class="sup">ref ${esc(q.ref)}</div>` : ""}
+        <div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:4px"><button data-qtview="${q.id}" style="padding:2px 8px;font-size:13px">▸ Items</button><button data-qtopen="${q.id}" class="primary" style="padding:2px 8px;font-size:13px">Open</button><button data-qtcopy="${q.id}" style="padding:2px 8px;font-size:13px" title="A new quotation with the same client and items (gets its own number when saved)">Copy as new</button></div>
         ${q.hits.length ? `<div class="sup" style="color:var(--accent-ink)">found: ${q.hits.map((h) => `${esc(h.part_number)} (${esc(h.sku)}) × ${num(h.qty)}${h.rate != null ? " @ " + rs(h.rate) : ""}`).join(" · ")}</div>` : ""}</td>
       <td>${fmtDate(q.quote_date)}</td><td><b>${esc(q.party)}</b>${q.city ? `<div class="sup">${esc(q.city)}</div>` : ""}</td>
       <td class="num">${q.items}</td><td class="num">${rs(q.total)}</td><td>${qtChip(q)}${q.status === "draft" && q.returned_note ? `<div class="sup" style="color:var(--bad)">returned: ${esc(q.returned_note)}</div>` : ""}${q.status === "won" ? `<div class="sup">${esc(q.won_order_no)}</div>` : ""}${q.status === "lost" ? `<div class="sup">${esc(q.lost_reason)}</div>` : ""}</td>
-      <td>${esc(q.created_by)}<div class="sup">${clockOf(q.created_at)}</div></td>
-      <td style="white-space:nowrap"><button data-qtopen="${q.id}">Open</button> <button data-qtcopy="${q.id}" title="A new quotation with the same client and items (gets its own number when saved)">Copy as new</button></td></tr>`).join("")
-      || `<tr><td colspan="8" class="hint">${$("qt_rq").value.trim() ? "No quotation matches." : "No quotations yet."}</td></tr>`;
-  } catch (e) { $("qt_rrows").innerHTML = `<tr><td colspan="8" class="hint">Could not load: ${esc(e.message)}</td></tr>`; }
+      <td>${esc(q.created_by)}<div class="sup">${q.status === "old" ? fmtDate(q.created_at) : clockOf(q.created_at)}</div></td></tr>`).join("")
+      || `<tr><td colspan="7" class="hint">${$("qt_rq").value.trim() ? "No quotation matches." : "No quotations yet."}</td></tr>`;
+  } catch (e) { $("qt_rrows").innerHTML = `<tr><td colspan="7" class="hint">Could not load: ${esc(e.message)}</td></tr>`; }
+}
+// A register row clicked: its items open right below it (click again to close)
+async function qtRegItems(id, tr) {
+  const next = tr.nextElementSibling;
+  if (next && next.dataset.qtdet === String(id)) { next.remove(); tr.querySelector("[data-qtview]").textContent = "▸ Items"; return; }
+  const det = document.createElement("tr");
+  det.dataset.qtdet = id;
+  det.innerHTML = `<td colspan="7" class="hint">Loading the items…</td>`;
+  tr.after(det); tr.querySelector("[data-qtview]").textContent = "▾ Items";
+  try {
+    const q = await api(`/quotations/${id}`);
+    const rows = q.lines.map((l) => { const amt = (Number(l.qty) || 0) * (Number(l.rate) || 0);
+      return `<tr><td>${l.line_no}</td><td><b>${esc(l.sku) || `<span class="hint">no SKU</span>`}</b></td><td>${esc(l.part_number)}</td><td>${esc(l.client_part)}</td>
+        <td>${esc(l.description)}</td><td>${esc(l.make)}</td><td class="num">${num(l.qty)}</td><td class="num">${l.rate != null ? rs(l.rate) : "–"}</td>
+        <td class="num">${amt ? rs(amt) : "–"}</td></tr>`; }).join("");
+    det.innerHTML = `<td colspan="7" style="background:var(--soft);padding:10px 12px">
+      <div style="overflow-x:auto"><table style="background:var(--card)"><thead><tr><th>#</th><th>SKU</th><th>Our part no.</th><th>Client part no.</th><th>Description</th>
+        <th>Make</th><th class="num">Qty</th><th class="num">Rate</th><th class="num">Amount</th></tr></thead><tbody>${rows || `<tr><td colspan="9" class="hint">No items.</td></tr>`}</tbody></table></div>
+      <div class="bar" style="margin:8px 0 0"><span class="hint">${esc(q.pay_terms)}${q.price_terms ? " · " + esc(q.price_terms) : ""}${q.valid_until ? " · valid until " + fmtDate(q.valid_until) : ""}
+        · total <b>${rs(q.total)}</b>${q.gst_on ? " incl. GST" : ""}</span><span style="flex:1"></span>
+        <button data-qtpdf="${q.id}">📄 PDF</button><button data-qtopen="${q.id}" class="primary">Open</button><button data-qtcopy="${q.id}">Copy as new</button></div></td>`;
+  } catch (e) { det.innerHTML = `<td colspan="7" class="hint">Could not load: ${esc(e.message)}</td>`; }
 }
 $("qt_rq").addEventListener("input", () => { clearTimeout(qtRegTimer); qtRegTimer = setTimeout(qtLoadReg, 300); });
 $("qt_rdays").addEventListener("change", qtLoadReg);
 $("qt_rstatus").addEventListener("change", qtLoadReg);
 $("qt_rreload").addEventListener("click", qtLoadReg);
 $("qt_arows").addEventListener("click", (e) => qtOpenFrom(e));
-$("qt_rrows").addEventListener("click", (e) => qtOpenFrom(e));
+$("qt_rrows").addEventListener("click", (e) => {
+  const pdf = e.target.closest("[data-qtpdf]");
+  if (pdf) { window.open(`/quotations/${pdf.dataset.qtpdf}/pdf`, "_blank"); return; }
+  if (e.target.closest("[data-qtopen],[data-qtcopy]")) { qtOpenFrom(e); return; }
+  const tr = e.target.closest("tr[data-qtrow]");
+  if (tr && !e.target.closest("[data-qtdet]") && (e.target.closest("[data-qtview]") || !e.target.closest("button,a,input,select"))) qtRegItems(+tr.dataset.qtrow, tr);
+});
 async function qtOpenFrom(e) {
   const o = e.target.closest("[data-qtopen],[data-qtcopy]");
   if (!o) return;
