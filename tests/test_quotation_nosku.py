@@ -87,6 +87,25 @@ def test_old_quotations_are_not_linked(data):
         qt.link_lines(data, q["id"], ADMIN, [{"line_no": 1, "sku": "AE13001"}])
 
 
+def test_item_no_longer_in_the_list(data):
+    data.execute("UPDATE products SET is_active = false WHERE sku = 'AE3'")
+    data.commit()
+    got = qt.suggest(data, "X", ["AE1", "AE3", "NOPE"])["items"]
+    assert (got["AE1"]["in_list"], got["AE3"]["in_list"], got["NOPE"]["in_list"]) == (True, False, False)
+
+
+def test_link_api_checks_its_input(data, monkeypatch, test_db_url):
+    import psycopg
+    from fastapi.testclient import TestClient
+    from psycopg.rows import dict_row
+    monkeypatch.setattr("app.api.connect", lambda: psycopg.connect(test_db_url, row_factory=dict_row))
+    from app.api import app
+    q = make(data, [NOSKU, {"sku": "AE1", "qty": 1, "rate": 150}])
+    c = TestClient(app)
+    assert c.post(f"/quotations/{q['id']}/link", json={"links": [{"line_no": "abc", "sku": "AE2"}]}).status_code == 422
+    assert c.post(f"/quotations/{q['id']}/link", json={"links": [{"line_no": 1, "sku": "AE2"}]}).status_code == 409   # a draft
+
+
 def test_pdf_sample_layout(data):
     q = make(data, [NOSKU, {"sku": "AE1", "qty": 2, "rate": 150, "delivery": "Ready"}])
     raw, _ = qt.pdf(data, q["id"])

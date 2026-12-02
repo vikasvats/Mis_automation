@@ -40,7 +40,8 @@ def suggest(conn, party: str, skus: list[str]) -> dict[str, Any]:
                            ORDER BY move_date DESC NULLS LAST, sheet_row DESC""", (bases,)).fetchall()
     prods = {r["sku"]: r for r in conn.execute(
         """SELECT DISTINCT ON (upper(sku)) upper(sku) AS sku, part_number, description, extra->>'MAKE' AS make,
-                  extra->>'LOCATION' AS location FROM products WHERE upper(sku) = ANY(%s) ORDER BY upper(sku), is_active DESC, id DESC""",
+                  extra->>'LOCATION' AS location, is_active FROM products WHERE upper(sku) = ANY(%s)
+           ORDER BY upper(sku), is_active DESC, id DESC""",
         (keys,)).fetchall()}
     stock = stock_for(conn, keys)
     conn.commit()
@@ -57,6 +58,8 @@ def suggest(conn, party: str, skus: list[str]) -> dict[str, Any]:
         out[k] = {
             "part_number": p.get("part_number"), "description": p.get("description"), "make": p.get("make"),
             "location": p.get("location"), "stock": _n(stock.get(k)), "hsn": HSN_DEFAULT,
+            "in_list": bool(p.get("is_active")),          # false: not (or no longer) in the item list: can't be saved
+
             "last_sold_party": {"rate": _n(to_party["unit_price"]), "date": _d(to_party["order_date"]),
                                 "order": to_party["order_number"], "qty": _n(to_party["ordered_qty"])} if to_party else None,
             "last_sold_any": {"rate": _n(anyone["unit_price"]), "date": _d(anyone["order_date"]), "customer": anyone["customer"],
@@ -501,10 +504,12 @@ def link_lines(conn, qid: int, user: dict[str, Any] | None, links: list[dict[str
     pk = party_key(old["party"])
     with conn.transaction():
         for n, ln, p in todo:
-            conn.execute("""UPDATE quotation_lines SET sku = %s, part_number = %s, make = %s,
-                            description = CASE WHEN description = '' THEN %s ELSE description END
-                            WHERE quotation_id = %s AND line_no = %s AND sku = ''""",
-                         (p["sku"], p["part_number"] or "", p["make"] or "", p["description"] or "", qid, n))
+            done = conn.execute("""UPDATE quotation_lines SET sku = %s, part_number = %s, make = %s,
+                                   description = CASE WHEN description = '' THEN %s ELSE description END
+                                   WHERE quotation_id = %s AND line_no = %s AND sku = ''""",
+                                (p["sku"], p["part_number"] or "", p["make"] or "", p["description"] or "", qid, n)).rowcount
+            if not done:                              # someone else linked it a moment ago: nothing is changed
+                raise QuoteError(f"Line {n} was just linked by someone else. Open {old['quote_no']} again.", 409)
             if ln["client_part"] and ln["client_part"].upper() != (p["part_number"] or "").upper():
                 conn.execute("""INSERT INTO quote_client_parts (party_key, sku, client_part) VALUES (%s, %s, %s)
                                 ON CONFLICT (party_key, sku) DO UPDATE SET client_part = EXCLUDED.client_part, updated_at = now()""",

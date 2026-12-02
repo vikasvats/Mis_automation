@@ -953,15 +953,20 @@ def quotation_link_candidates(body: QuoteClientPartsIn) -> dict:
     return _quote_call(lambda conn: {"candidates": quotation.link_candidates(conn, body.party, [x[:80] for x in body.parts])})
 
 
+class QuoteLinkItem(BaseModel):
+    line_no: int = Field(ge=1, le=1000)
+    sku: str = Field(max_length=60)
+
+
 class QuoteLinkIn(BaseModel):
-    links: list[dict] = Field(default_factory=list, max_length=300)     # [{line_no, sku}]
+    links: list[QuoteLinkItem] = Field(default_factory=list, max_length=300)
 
 
 @app.post("/quotations/{qid}/link")
 def quotation_link(qid: int, body: QuoteLinkIn, request: Request) -> dict:
     """Our product for "no SKU" lines (one click): only SKU / our part no. / make are filled in."""
     from app import quotation
-    return _quote_call(lambda conn: quotation.link_lines(conn, qid, _quote_user(request), body.links))
+    return _quote_call(lambda conn: quotation.link_lines(conn, qid, _quote_user(request), [x.model_dump() for x in body.links]))
 
 
 @app.get("/logo.png")

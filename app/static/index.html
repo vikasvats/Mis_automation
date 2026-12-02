@@ -6277,6 +6277,11 @@ async function qtCands() {
 }
 const qtLinesOf = (q) => q.lines.map((l) => ({ no: l.line_no, sku: l.sku, part: l.part_number, desc: l.description, make: l.make, cpart: l.client_part,
   qty: String(l.qty), rate: l.rate == null ? "" : String(l.rate), days: /days/.test(l.delivery) ? l.delivery.replace(/\D+/g, "") : "" }));
+const qtAt = (sku) => qt.lines.findIndex((l) => l.sku && l.sku.toUpperCase() === String(sku).toUpperCase());
+// "Link all": the lines with ONE product found, not already on the quotation (that one is linked by its own button)
+const qtLinkAll = () => qt.lines.map((l, i) => ({ i, c: l.sku ? [] : qt.cands?.[l.cpart] || [] }))
+  .filter((x, k, all) => x.c.length === 1 && qtAt(x.c[0].sku) < 0 && all.findIndex((y) => y.c.length === 1 && y.c[0].sku === x.c[0].sku) === k)
+  .map((x) => ({ i: x.i, p: x.c[0] }));
 // pairs: [{ i: the line's index, p: our product }]. A draft is changed on screen (then Save); a quotation past draft is
 // changed by the platform (only SKU / our part no. / make; written in its history).
 async function qtLink(pairs) {
@@ -6335,7 +6340,7 @@ function qtRender() {
       : `<span class="chip dym" title="Not in our item list (yet): it stays on the quotation as the client wrote it. The SKU Code is empty on the PDF.">no SKU</span>
         <input class="po-in" data-qtf="desc" value="${esc(l.desc)}" placeholder="description, as the client wrote it" style="width:100%;min-width:180px;margin-top:3px">` +
         cands.map((c) => `<div class="sup" style="color:var(--ok)">🔗 now in the item list: <b>${esc(c.sku)}</b> · ${esc(c.part_number)} · ${esc(c.description)}${c.make ? " · " + esc(c.make) : ""}
-          <span class="hint">(same ${esc(c.via)})</span> <button data-qtlink="${i}" data-sku="${esc(c.sku)}" style="padding:1px 8px;font-size:12px">Link</button></div>`).join("") +
+          <span class="hint">(same ${esc(c.via)})</span>${qtAt(c.sku) >= 0 ? ` <b style="color:var(--warn)">already on line ${qtAt(c.sku) + 1}</b>` : ""} <button data-qtlink="${i}" data-sku="${esc(c.sku)}" style="padding:1px 8px;font-size:12px">Link</button></div>`).join("") +
         (qt.status === "old" ? "" : `<input class="po-in" data-qtpick="${i}" placeholder="pick our product…" autocomplete="off" style="width:100%;min-width:160px;margin-top:3px;font-size:12px">`);
     return `<tr data-i="${i}"><td>${i + 1}</td>
       <td>${item}</td>
@@ -6365,7 +6370,7 @@ function qtTotals() {
   $("qt_sub").textContent = rs(t.sub); $("qt_gst").textContent = rs(Math.round(t.gst * 100) / 100); $("qt_total").textContent = rs(Math.round(t.total * 100) / 100);
   const noRate = qt.lines.filter((l) => l.sku && !(Number(l.rate) > 0)).length, noSku = qt.lines.filter((l) => !l.sku).length;
   const below = qt.lines.filter((l) => { const c = qt.info[l.sku]?.last_cost; return c && Number(l.rate) > 0 && Number(l.rate) < c.rate; }).length;
-  const one = qt.status === "old" ? 0 : qt.lines.filter((l) => !l.sku && (qt.cands?.[l.cpart] || []).length === 1).length;
+  const one = qt.status === "old" ? 0 : qtLinkAll().length;
   $("qt_warn").innerHTML = [noRate ? `${noRate} item${noRate > 1 ? "s" : ""} without a rate` : "",
                             noSku ? `${noSku} without a product of ours (no SKU)` : "",
                             one ? `<b style="color:var(--ok)">🔗 ${one} now in the item list</b> <button id="qt_linkall" style="padding:2px 10px">Link ${one === 1 ? "it" : "all " + one}</button>` : "",
@@ -6374,8 +6379,7 @@ function qtTotals() {
 $("qt_q").addEventListener("input", () => poSearch($("qt_q"), qtAdd));
 $("qt_q").addEventListener("keydown", (e) => { if (e.key === "Enter" && !poDrop.hidden) { e.preventDefault(); pickFirst(); } if (e.key === "Escape") poDrop.hidden = true; });
 $("qt_warn").addEventListener("click", (e) => {
-  if (!e.target.closest("#qt_linkall")) return;
-  qtLink(qt.lines.map((l, i) => ({ i, c: l.sku ? [] : qt.cands?.[l.cpart] || [] })).filter((x) => x.c.length === 1).map((x) => ({ i: x.i, p: x.c[0] })));
+  if (e.target.closest("#qt_linkall")) qtLink(qtLinkAll());
 });
 $("qt_rows").addEventListener("input", (e) => {
   if (e.target.dataset.qtpick != null) { const i = +e.target.dataset.qtpick; poSearch(e.target, (p) => qtLink([{ i, p }])); return; }
@@ -6984,7 +6988,7 @@ async function qtLoadReg() {
     $("qt_rcount").textContent = `${d.quotations.length} quotation${d.quotations.length === 1 ? "" : "s"} · next number ${d.next_no}`;
     $("qt_rrows").innerHTML = d.quotations.map((q) => `<tr data-qtrow="${q.id}" style="cursor:pointer" title="Click to see the items"><td><b>${esc(q.quote_no)}</b>${q.ref && q.ref !== q.quote_no ? `<div class="sup">ref ${esc(q.ref)}</div>` : ""}
         <div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:4px"><button data-qtview="${q.id}" style="padding:2px 8px;font-size:13px">▸ Items</button><button data-qtopen="${q.id}" class="primary" style="padding:2px 8px;font-size:13px">Open</button><button data-qtcopy="${q.id}" style="padding:2px 8px;font-size:13px" title="A new quotation with the same client and items (gets its own number when saved)">Copy as new</button></div>
-        ${q.hits.length ? `<div class="sup" style="color:var(--accent-ink)">found: ${q.hits.map((h) => `${esc(h.part_number)} (${esc(h.sku)}) × ${num(h.qty)}${h.rate != null ? " @ " + rs(h.rate) : ""}`).join(" · ")}</div>` : ""}</td>
+        ${q.hits.length ? `<div class="sup" style="color:var(--accent-ink)">found: ${q.hits.map((h) => `${esc(h.part_number)} (${esc(h.sku) || "no SKU"}) × ${num(h.qty)}${h.rate != null ? " @ " + rs(h.rate) : ""}`).join(" · ")}</div>` : ""}</td>
       <td>${fmtDate(q.quote_date)}</td><td><b>${esc(q.party)}</b>${q.city ? `<div class="sup">${esc(q.city)}</div>` : ""}</td>
       <td class="num">${q.items}</td><td class="num">${rs(q.total)}</td><td>${qtChip(q)}${q.status === "draft" && q.returned_note ? `<div class="sup" style="color:var(--bad)">returned: ${esc(q.returned_note)}</div>` : ""}${q.status === "won" ? `<div class="sup">${esc(q.won_order_no)}</div>` : ""}${q.status === "lost" ? `<div class="sup">${esc(q.lost_reason)}</div>` : ""}${q.linkable ? `<div><span class="chip dym" title="A no-SKU line's client part no. is now in our item list: Open it and press Link">🔗 product found</span></div>` : ""}</td>
       <td>${esc(q.created_by)}<div class="sup">${q.status === "old" ? fmtDate(q.created_at) : clockOf(q.created_at)}</div></td></tr>`).join("")
@@ -7040,8 +7044,22 @@ async function qtOpenFrom(e) {
     $("qt_disc").value = q.disc_pct; $("qt_freight").value = q.freight; $("qt_gst_on").checked = q.gst_on;
     $("qt_date").value = copy ? todayISO() : q.quote_date; $("qt_valid").value = copy ? qtPlus(todayISO(), 10) : q.valid_until;
     $("qt_phone").value = ""; $("qt_email").value = "";
-    $("qt_msg").hidden = true; qtKeep(); qtSetView("new"); qtPrices();
+    $("qt_msg").hidden = true;
+    // a copy: an item no longer in the item list (e.g. an old .OFF SKU) can't be saved: it becomes a "no SKU" line
+    const gone = [];
+    if (copy && qt.lines.some((l) => l.sku)) {
+      try {
+        const inf = (await api("/quotation/prices", jsonPost({ party: q.party, skus: qt.lines.map((l) => l.sku).filter(Boolean) }))).items || {};
+        for (const l of qt.lines) {
+          const k = String(l.sku || "").toUpperCase();
+          if (k && inf[k] && !inf[k].in_list) { gone.push(l.sku); Object.assign(l, { sku: "", part: "", make: "" }); }
+        }
+      } catch { /* checked again when it is saved */ }
+    }
+    qtKeep(); qtSetView("new"); qtPrices();
     if (copy) { qtHead(); qtRender(); qtState(); } else qtLoaded(q);
+    if (gone.length) qtShow(`${gone.length} item${gone.length === 1 ? " is" : "s are"} no longer in the item list (${gone.map(esc).join(", ")}): ` +
+      `kept as “no SKU” line${gone.length === 1 ? "" : "s"} with the client part no. and description. Pick our product on the line if there is one now.`, "dup");
   } catch (er) { alert("Could not open it: " + er.message); }
 }
 // ---- from Multiple search / Upload document ("Send to: Quotation"): EVERY row goes into the quotation (the user's rule
