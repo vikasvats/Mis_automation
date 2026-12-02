@@ -790,14 +790,14 @@ def pdf(conn, qid: int) -> tuple[bytes, str]:
     q = get(conn, qid)
     maker = conn.execute("SELECT full_name FROM users WHERE username = %s", (q["created_by"],)).fetchone() if q["created_by"] else None
     conn.commit()
-    sign = (maker["full_name"] if maker and maker["full_name"] else q["created_by"]) or ""
+    sign = "" if q["status"] == "old" else (maker["full_name"] if maker and maker["full_name"] else q["created_by"]) or ""
     d = lambda iso: "-".join(reversed(iso.split("-"))) if iso else ""  # noqa: E731
     doc = FPDF(format="A4", unit="mm")
     doc.set_auto_page_break(True, margin=14)
     doc.set_margins(10, 10, 10)
     doc.add_page()
-    mark = "DRAFT - NOT APPROVED - DO NOT SEND" if q["status"] in ("draft", "pending") else \
-        f"OLD QUOTATION (imported, {q.get('legacy_status') or 'status unknown'})" if q["status"] == "old" else ""
+    # only a draft / waiting quotation is marked; an imported old one prints like the original (the user's wish)
+    mark = "DRAFT - NOT APPROVED - DO NOT SEND" if q["status"] in ("draft", "pending") else ""
     if mark:
         doc.set_text_color(180, 35, 24)
         doc.set_font("Helvetica", "B", 12)
