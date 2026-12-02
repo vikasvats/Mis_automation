@@ -32,7 +32,8 @@ HALF_LOGIN = {"/auth/totp", "/auth/setup", "/auth/logout", "/auth/me"}
 # Actions only an admin may do (method, path pattern). Everything under /admin/ is admin-only too.
 ADMIN_ONLY = [("POST", re.compile(r"^/orders/\d+/removed$")), ("POST", re.compile(r"^/dashboard/decision$")),
               ("POST", re.compile(r"^/import(/csv)?$")), ("POST", re.compile(r"^/parts/approve$")),
-              ("POST", re.compile(r"^/bom/import$")), ("POST", re.compile(r"^/quotations/\d+/(approve|return|reopen)$"))]
+              ("POST", re.compile(r"^/bom/import$")), ("POST", re.compile(r"^/quotations/\d+/(approve|return|reopen)$")),
+              ("POST", re.compile(r"^/pricelists/(preview|save|remove)$"))]
 # Another program (e.g. Supplier Hub) may call these with the X-Service-Token header (SERVICE_TOKEN in .env).
 SERVICE_PATHS = {"/invoices/extract", "/documents/extract-text", "/parts/suggest", "/products/search",
                  "/products/search/bulk"}
@@ -43,7 +44,7 @@ ACCOUNTS_PATHS = {"/", "/auth/me", "/auth/logout", "/auth/password", "/auth/logo
 # POSTs that only read (search, stock figures, reading a document): not written to the "who saved what" log
 READ_ONLY_POSTS = {"/products/stock", "/products/search/bulk", "/match", "/documents/extract-text",
                    "/invoices/extract", "/parts/suggest", "/purchase/reload", "/quotation/prices",
-                   "/quotation/client-parts"}
+                   "/quotation/client-parts", "/pricelists/preview"}
 
 
 def client_ip(request: Request) -> str:

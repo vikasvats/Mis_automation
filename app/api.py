@@ -829,11 +829,16 @@ def quotation_submit(qid: int, request: Request) -> dict:
     return _quote_call(lambda conn: quotation.submit(conn, qid, _quote_user(request)))
 
 
+class QuoteApproveIn(BaseModel):
+    note: str = Field(default="", max_length=300)
+    to_price_list: bool = False            # the admin's tick: also save these rates to the client's price list
+
+
 @app.post("/quotations/{qid}/approve")
-def quotation_approve(qid: int, body: QuoteNoteIn, request: Request) -> dict:
+def quotation_approve(qid: int, body: QuoteApproveIn, request: Request) -> dict:
     """Admin: approve (a line below cost needs a note)."""
     from app import quotation
-    return _quote_call(lambda conn: quotation.approve(conn, qid, _quote_user(request), body.note))
+    return _quote_call(lambda conn: quotation.approve(conn, qid, _quote_user(request), body.note, body.to_price_list))
 
 
 @app.post("/quotations/{qid}/return")
@@ -945,6 +950,75 @@ def quotation_party(name: str = "", skus: str = "") -> dict:
     """What the platform remembers for this client: terms, city, their part no. for these SKUs (comma separated)."""
     from app import quotation
     return _quote_call(lambda conn: quotation.party_info(conn, name[:200], [s for s in skus.split(",") if s.strip()][:300]))
+
+
+# ---------- price lists per client (quotations step 4) ----------
+def _price_call(fn):
+    from app import price_list
+    try:
+        with connect() as conn:
+            return fn(conn)
+    except price_list.PriceListError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc))
+    except DatabaseNotConfigured as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+
+
+@app.get("/pricelists")
+def pricelists(party: str = "", q: str = "") -> dict:
+    """The clients with a price list; with party: its rates (and the latest changes)."""
+    from app import price_list
+    return _price_call(lambda conn: price_list.listing(conn, party[:200], q[:80]))
+
+
+@app.post("/pricelists/preview")
+async def pricelists_preview(party: str = Form(...), file: UploadFile = File(...)) -> dict:
+    """Admin: read a client's price list (.xlsx / .csv) and match its rows to our items. Nothing is saved."""
+    from app import price_list
+    data = await file.read(MAX_UPLOAD_BYTES + 1)
+    if len(data) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail=f"The file is bigger than {MAX_UPLOAD_BYTES // (1024 * 1024)} MB.")
+
+    def run() -> dict:
+        rows = price_list.read_file(data, file.filename or "")
+        return _price_call(lambda conn: {**price_list.preview(conn, party[:200], rows), "file": (file.filename or "")[:120]})
+    try:
+        return await run_in_threadpool(run)
+    except price_list.PriceListError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc))
+
+
+class PriceRowIn(BaseModel):
+    sku: str = Field(max_length=60)
+    rate: str | float
+    client_part: str = Field(default="", max_length=80)
+
+
+class PriceSaveIn(BaseModel):
+    party: str = Field(max_length=200)
+    rows: list[PriceRowIn] = Field(max_length=2000)
+    valid_until: str | None = Field(default=None, max_length=20)
+    source: str = Field(default="typed", max_length=120)
+
+
+@app.post("/pricelists/save")
+def pricelists_save(body: PriceSaveIn, request: Request) -> dict:
+    """Admin: save these rates to the client's price list (after the preview, or a typed change)."""
+    from app import price_list
+    return _price_call(lambda conn: price_list.save(conn, body.party, [r.model_dump() for r in body.rows], _quote_user(request),
+                                                    body.source, body.valid_until or None))
+
+
+class PriceRemoveIn(BaseModel):
+    party: str = Field(max_length=200)
+    sku: str = Field(max_length=60)
+
+
+@app.post("/pricelists/remove")
+def pricelists_remove(body: PriceRemoveIn, request: Request) -> dict:
+    """Admin: take one item off the client's price list (kept in the change log)."""
+    from app import price_list
+    return _price_call(lambda conn: price_list.remove(conn, body.party, body.sku, _quote_user(request)))
 
 
 @app.get("/bom/kits")

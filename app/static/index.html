@@ -956,6 +956,7 @@
       <button data-qtv="reg">Register <span class="cnt" id="qt_nreg"></span></button>
       <button data-qtv="appr">Approvals <span class="cnt" id="qt_nappr"></span></button>
       <button data-qtv="fup">Follow-up &amp; results <span class="cnt" id="qt_nfup"></span></button>
+      <button data-qtv="plist">Price lists</button>
       <button data-qtv="multi">Multiple search</button>
       <button data-qtv="invoice">Upload document</button>
     </nav>
@@ -1004,6 +1005,7 @@
         <b>Approve this quotation?</b> <span class="hint" id="qt_apprinfo"></span>
         <div class="bar" style="margin:8px 0 0">
           <input id="qt_apprnote" class="po-in" autocomplete="off" maxlength="300" placeholder="Note (needed to approve a rate below cost, or to return it)" style="flex:1 1 320px">
+          <label style="display:flex;gap:6px;align-items:center" title="The rates of this quotation become this client's price-list rates"><input type="checkbox" id="qt_topl" checked> also save these rates to the client's price list</label>
           <button id="qt_approve" class="primary">✓ Approve</button>
           <button id="qt_return">↩ Return for changes</button>
         </div>
@@ -1073,6 +1075,38 @@
       <div class="card" style="overflow-x:auto;margin-top:6px"><table>
         <thead><tr><th>Quote no.</th><th>Client</th><th>Sent</th><th>Valid until</th><th class="num">Total</th><th>Last follow-up</th><th></th></tr></thead>
         <tbody id="qt_frows"></tbody></table></div>
+    </div>
+    <div id="qt_plbox" hidden style="margin-top:12px">
+      <div class="bar" style="margin:0 0 8px">
+        <input id="pl_party" list="qt_parties" class="po-in" autocomplete="off" placeholder="Choose the client" style="flex:1 1 300px;max-width:440px">
+        <input id="pl_q" class="po-in" autocomplete="off" placeholder="Find SKU, part no., client part no. or description" style="flex:1 1 260px;max-width:380px">
+        <button id="pl_copy" title="Copy this client's price list, to paste into Excel">Copy for Excel</button>
+        <span class="hint" id="pl_count"></span>
+      </div>
+      <div id="pl_clients" class="hint" style="margin:0 0 10px"></div>
+      <div id="pl_import" class="rec-box" hidden style="padding:12px;margin:0 0 12px">
+        <b>Import a price list</b> <span class="hint">Excel (.xlsx) or CSV with a heading row: a <b>Rate / Price</b> column and a <b>Client Part No / Part No / SKU / Description</b> column.
+          It is read and matched first: you check every row, nothing is saved until you press Save.</span>
+        <div class="bar" style="margin:8px 0 0">
+          <input type="file" id="pl_file" accept=".xlsx,.csv,.txt">
+          <label>Valid until (optional) <input type="date" id="pl_valid" class="po-in" style="width:auto"></label>
+          <button id="pl_read" class="primary">Read file</button>
+        </div>
+        <div id="pl_prev" hidden style="margin-top:10px">
+          <div class="bar" style="margin:0 0 6px"><span id="pl_psum"></span><span style="flex:1"></span>
+            <button id="pl_save" class="primary">💾 Save ticked rates</button><button id="pl_pclose">Close</button></div>
+          <div style="overflow-x:auto;max-height:520px"><table>
+            <thead><tr><th><input type="checkbox" id="pl_all" checked title="Tick / untick all"></th><th>Row</th><th>In the file</th><th class="num">Rate</th>
+              <th>Our item</th><th class="num">Now in the list</th></tr></thead>
+            <tbody id="pl_prows"></tbody></table></div>
+        </div>
+      </div>
+      <div class="card" style="overflow-x:auto"><table>
+        <thead><tr><th>SKU</th><th>Our part no.</th><th>Description</th><th>Client part no.</th><th class="num">Rate</th><th>Valid until</th><th>From</th><th>Updated</th><th></th></tr></thead>
+        <tbody id="pl_rows"><tr><td colspan="9" class="hint">Choose a client.</td></tr></tbody></table></div>
+      <details style="margin-top:10px"><summary class="hint">Latest changes to this price list</summary><div id="pl_log" class="hint" style="margin-top:6px"></div></details>
+      <p class="hint">In a quotation, this client's price-list rate is suggested first (then their last order rate). Admins fill it by importing a file,
+        by changing a rate here, or with the tick “save these rates to the price list” when approving a quotation.</p>
     </div>
     <div id="qt_apprlist" hidden style="margin-top:12px">
       <p class="hint" style="margin:0 0 8px">Quotations waiting for an admin's approval. Open one to check the rates, margins and stock, then Approve or Return it with a note.</p>
@@ -6203,8 +6237,9 @@ function qtSuggest() {
   let n = 0;
   for (const l of qt.lines) {
     if (!l.wantSugg || (l.rate !== "" && !l.sugg)) continue;
-    const sp = qt.info[l.sku]?.last_sold_party;
-    if (sp) { l.rate = String(sp.rate); l.sugg = `this client's last rate (${sp.order}, ${fmtDate(sp.date)})`; n++; }
+    const pr = qt.info[l.sku]?.price_list, sp = qt.info[l.sku]?.last_sold_party;
+    if (pr) { l.rate = String(pr.rate); l.sugg = `this client's price list${pr.valid_until ? ` (valid until ${fmtDate(pr.valid_until)})` : ""}`; n++; }
+    else if (sp) { l.rate = String(sp.rate); l.sugg = `this client's last rate (${sp.order}, ${fmtDate(sp.date)})`; n++; }
     else if (l.sugg) { l.rate = ""; l.sugg = null; n++; }
   }
   if (n) qtKeep();
@@ -6217,7 +6252,9 @@ function qtRender() {
     const inf = qt.info[l.sku] || {}, rate = Number(l.rate) || 0, qty = Number(l.qty) || 0;
     const use = (lbl, h, title) => h ? `<button class="chip" data-qtuse="${i}" data-rate="${h.rate}" title="${esc(title)}" style="cursor:pointer;margin:1px 2px 1px 0">${lbl} ${rs(h.rate)}</button>` : "";
     const sp = inf.last_sold_party, sa = inf.last_sold_any, c = inf.last_cost;
-    const hist = [use("this client", sp, sp ? `${sp.order} · ${fmtDate(sp.date)} · qty ${num(sp.qty)}` : ""),
+    const pr = inf.price_list;
+    const hist = [use("price list", pr, pr ? `${pr.source} · ${fmtDate(pr.date)}${pr.valid_until ? " · valid until " + fmtDate(pr.valid_until) : ""}` : ""),
+                  use("this client", sp, sp ? `${sp.order} · ${fmtDate(sp.date)} · qty ${num(sp.qty)}` : ""),
                   use("others", sa, sa ? `${sa.customer} · ${sa.order} · ${fmtDate(sa.date)}` : "")].join("") || `<span class="hint">never sold</span>`;
     const m = qtMargin(rate, c?.rate);
     const costTxt = c ? `<div class="sup">cost ${rs(c.rate)} (${esc(c.source)}, ${fmtDate(c.date)})${m != null ? ` · <b style="color:var(--${m < 10 ? "bad" : m < 20 ? "warn" : "ok"})">margin ${m}%</b>` : ""}</div>` : `<div class="sup">no purchase cost found</div>`;
@@ -6398,7 +6435,7 @@ async function qtAct(path, body, okMsg) {
   try {
     const r = await poFetch(`/quotations/${qt.id}/${path}`, jsonPost(body || {}));
     if (!r.ok) throw new Error(detailText(r.data.detail) || "HTTP " + r.status);
-    qtLoaded(r.data.quotation); qtShow(okMsg(r.data.quotation), "ok"); return r.data.quotation;
+    qtLoaded(r.data.quotation); qtShow(okMsg(r.data.quotation, r.data), r.data.warning ? "dup" : "ok"); return r.data.quotation;
   } catch (e) { qtShow(esc(e.message), "err"); return null; }
 }
 $("qt_submit").addEventListener("click", async () => {
@@ -6408,8 +6445,11 @@ $("qt_submit").addEventListener("click", async () => {
     if (q) await qtAct("submit", {}, (x) => `✓ <b>${esc(x.quote_no)}</b> sent for approval. An admin approves it (or returns it with a note).`);
   } finally { b.disabled = false; }
 });
-$("qt_approve").addEventListener("click", () => qtAct("approve", { note: $("qt_apprnote").value.trim() },
-  (x) => { $("qt_apprnote").value = ""; return `✓ <b>${esc(x.quote_no)}</b> approved. It can be sent to the client now.`; }));
+$("qt_approve").addEventListener("click", () => qtAct("approve", { note: $("qt_apprnote").value.trim(), to_price_list: $("qt_topl").checked },
+  (x, d) => { $("qt_apprnote").value = ""; return `✓ <b>${esc(x.quote_no)}</b> approved. It can be sent to the client now.` +
+    (d.price_list ? ` ${d.price_list.saved} rate${d.price_list.saved === 1 ? "" : "s"} saved to ${esc(x.party)}'s price list (${d.price_list.changed} changed).` +
+      (d.price_list.kept?.length ? ` Kept the client's imported rate for ${d.price_list.kept.map(esc).join(", ")}.` : "") : "") +
+    (d.warning ? `<div class="warn">⚠ ${esc(d.warning)}</div>` : ""); }));
 $("qt_return").addEventListener("click", () => {
   if (!$("qt_apprnote").value.trim()) { qtShow("Write in the note what should be changed.", "err"); $("qt_apprnote").focus(); return; }
   qtAct("return", { note: $("qt_apprnote").value.trim() }, (x) => { $("qt_apprnote").value = ""; return `↩ ${esc(x.quote_no)} returned to ${esc(x.created_by || "its maker")} for changes.`; });
@@ -6580,6 +6620,121 @@ $("qt_frows").addEventListener("click", async (e) => {
   }
   qtOpenFrom(e);
 });
+// ---- Price lists (step 4): one rate per client + our SKU. Admins import (preview first), change or remove rates.
+let plData = null, plPrev = null, plSeq = 0, plTimer = null;
+const plAdmin = () => me.role === "admin" || me.auth === false;
+function plOpen() {
+  $("pl_import").hidden = !plAdmin();
+  if (!$("pl_party").value.trim() && $("qt_party").value.trim()) $("pl_party").value = $("qt_party").value.trim();
+  plLoad();
+}
+async function plLoad() {
+  const my = ++plSeq, party = $("pl_party").value.trim();
+  try {
+    const d = await api(`/pricelists?party=${encodeURIComponent(party)}&q=${encodeURIComponent($("pl_q").value.trim())}`);
+    if (my !== plSeq) return;
+    plData = d;
+    $("pl_clients").innerHTML = d.clients.length ? "Clients with a price list: " + d.clients.map((c) =>
+      `<a href="#" data-plparty="${esc(c.party)}">${esc(c.party)}</a> (${c.items})`).join(" · ") : "No price lists yet.";
+    const admin = plAdmin();
+    $("pl_count").textContent = party ? `${d.rows.length} item${d.rows.length === 1 ? "" : "s"}` : "";
+    $("pl_rows").innerHTML = !party ? `<tr><td colspan="9" class="hint">Choose a client.</td></tr>` : d.rows.map((r) => `<tr>
+      <td><b>${esc(r.sku)}</b></td><td>${esc(r.part_number)}</td><td>${esc(r.description)}${r.make ? `<div class="sup">${esc(r.make)}</div>` : ""}</td>
+      <td>${esc(r.client_part)}</td><td class="num"><b>${rs(r.rate)}</b></td>
+      <td>${r.valid_until ? fmtDate(r.valid_until) : "–"}${r.expired ? ` <span class="chip bad">expired</span>` : ""}</td>
+      <td>${esc(r.source)}</td><td>${esc(r.updated_by)}<div class="sup">${fmtDate(r.updated_at)}</div></td>
+      <td style="white-space:nowrap">${admin ? `<button data-pledit="${esc(r.sku)}" title="Change the rate">✎</button> <button data-plrm="${esc(r.sku)}" title="Take it off the price list">✕</button>` : ""}</td></tr>`).join("")
+      || `<tr><td colspan="9" class="hint">${$("pl_q").value.trim() ? "Nothing matches." : "No price list for this client yet." + (admin ? " Import one above." : "")}</td></tr>`;
+    $("pl_log").innerHTML = d.log.map((x) => `${fmtDate(x.at)} ${esc(x.username)}: <b>${esc(x.sku)}</b> ${x.old_rate == null ? "added" : rs(x.old_rate)} → ${x.new_rate == null ? "removed" : rs(x.new_rate)} <span class="sup">(${esc(x.source)})</span>`).join("<br>") || "No changes yet.";
+  } catch (e) { $("pl_rows").innerHTML = `<tr><td colspan="9" class="hint">Could not load: ${esc(e.message)}</td></tr>`; }
+}
+$("pl_party").addEventListener("change", () => { $("pl_prev").hidden = true; plPrev = null; plLoad(); });
+$("pl_q").addEventListener("input", () => { clearTimeout(plTimer); plTimer = setTimeout(plLoad, 300); });
+$("pl_clients").addEventListener("click", (e) => { const a = e.target.closest("[data-plparty]"); if (!a) return; e.preventDefault(); $("pl_party").value = a.dataset.plparty; $("pl_party").dispatchEvent(new Event("change")); });
+async function plSave(rows, source, valid) {
+  const r = await poFetch("/pricelists/save", jsonPost({ party: $("pl_party").value.trim(), rows, source, valid_until: valid || null }));
+  if (!r.ok) throw new Error(detailText(r.data.detail) || "HTTP " + r.status);
+  return r.data;
+}
+$("pl_rows").addEventListener("click", async (e) => {
+  const ed = e.target.closest("[data-pledit]"), rm = e.target.closest("[data-plrm]");
+  if (ed) {
+    const row = plData.rows.find((x) => x.sku === ed.dataset.pledit);
+    const v = prompt(`New rate for ${row.sku} (${row.part_number}) for ${$("pl_party").value.trim()}:`, row.rate);
+    if (v == null || !v.trim()) return;
+    try { await plSave([{ sku: row.sku, rate: v.trim().replace(/[₹,\s]/g, ""), client_part: row.client_part }], "typed", row.valid_until); plLoad(); }
+    catch (er) { alert(er.message); }
+  }
+  if (rm) {
+    if (!confirm(`Take ${rm.dataset.plrm} off ${$("pl_party").value.trim()}'s price list?`)) return;
+    const r = await poFetch("/pricelists/remove", jsonPost({ party: $("pl_party").value.trim(), sku: rm.dataset.plrm })).catch(() => null);
+    if (!r || !r.ok) { alert(r ? detailText(r.data.detail) : "Could not reach the platform."); return; }
+    plLoad();
+  }
+});
+$("pl_copy").addEventListener("click", async () => {
+  if (!plData || !plData.rows.length) return;
+  const head = ["SKU", "Our part no.", "Description", "Client part no.", "Rate", "Valid until"];
+  const clean = (v) => String(v ?? "").replace(/[\t\n\r]+/g, " ");
+  const tsv = [head, ...plData.rows.map((r) => [r.sku, r.part_number, r.description, r.client_part, r.rate, r.valid_until || ""])].map((r) => r.map(clean).join("\t")).join("\n");
+  $("pl_copy").textContent = (await copyText(tsv)) ? "Copied ✓" : "Copy blocked";
+  setTimeout(() => ($("pl_copy").textContent = "Copy for Excel"), 2000);
+});
+// ---- import: read + match (nothing saved), then the ticked rows are saved with one click
+$("pl_read").addEventListener("click", async () => {
+  const f = $("pl_file").files[0], party = $("pl_party").value.trim();
+  if (!party) { alert("Choose the client first."); $("pl_party").focus(); return; }
+  if (!f) { alert("Choose the file first."); return; }
+  const b = $("pl_read"); b.disabled = true; b.textContent = "Reading…";
+  try {
+    const fd = new FormData(); fd.append("party", party); fd.append("file", f);
+    plPrev = await api("/pricelists/preview", { method: "POST", body: fd });
+    plPrev.rows.forEach((r) => { r.on = !!r.pick && r.rate > 0 && !r.problem; });
+    plRenderPrev();
+  } catch (e) { alert("Not read: " + e.message); }
+  finally { b.disabled = false; b.textContent = "Read file"; }
+});
+function plRenderPrev() {
+  const rows = plPrev.rows, s = plPrev.summary, on = rows.filter((r) => r.on && r.pick).length;
+  $("pl_prev").hidden = false;
+  $("pl_psum").innerHTML = `<b>${esc(plPrev.file)}</b> for <b>${esc(plPrev.party)}</b>: <span class="chip ok">${s.found} matched</span> <span class="chip dym">${s.choose} to choose</span> <span class="chip bad">${s.not_found} not found</span> · <b>${on}</b> ticked to save`;
+  $("pl_save").textContent = `💾 Save ${on} rate${on === 1 ? "" : "s"}`; $("pl_save").disabled = !on;
+  $("pl_prows").innerHTML = rows.map((r, i) => {
+    const file = [r.client_part && `client part <b>${esc(r.client_part)}</b>`, r.part && `part ${esc(r.part)}`, r.sku && `SKU ${esc(r.sku)}`, r.description && esc(r.description)].filter(Boolean).join(" · ");
+    const opt = r.options.find((o) => o.sku === r.pick);
+    let item;
+    if (r.status === "found") item = `<span class="chip ok">${esc(r.pick)}</span>${r.via ? ` <span class="sup">${esc(r.via)}</span>` : ""}`;
+    else item = `<select class="po-in" data-plpick="${i}" style="width:auto;max-width:420px"><option value="">${r.options.length ? "choose…" : "not found"}</option>` +
+      r.options.map((o) => `<option value="${esc(o.sku)}"${o.sku === r.pick ? " selected" : ""}>${esc(o.sku)} · ${esc(o.part_number)} · ${esc(o.description)}${o.make ? " · " + esc(o.make) : ""}</option>`).join("") +
+      `</select> <input class="po-in" data-plsku="${i}" placeholder="or type SKU" value="${!opt && r.pick ? esc(r.pick) : ""}" style="width:120px">`;
+    const now = r.now ? (r.now.rate === r.rate ? `${rs(r.now.rate)} <span class="sup">same</span>` : `${rs(r.now.rate)} → <b>${rs(r.rate)}</b>`) : r.pick ? `<span class="sup">new</span>` : "";
+    return `<tr class="${r.status === "found" ? "found" : r.status === "choose" ? "dym" : "not_found"}"><td><input type="checkbox" data-plon="${i}"${r.on ? " checked" : ""}${r.problem ? " disabled" : ""}></td>
+      <td>${r.row}</td><td>${file}</td><td class="num">${r.rate != null ? rs(r.rate) : ""}${r.problem ? `<div class="sup" style="color:var(--bad)">${esc(r.problem)}</div>` : ""}</td>
+      <td>${item}</td><td class="num">${now}</td></tr>`;
+  }).join("");
+}
+$("pl_prows").addEventListener("change", (e) => {
+  const d = e.target.dataset, r = plPrev.rows[+(d.plpick ?? d.plsku ?? d.plon)];
+  if (d.plpick != null) { r.pick = e.target.value || null; r.on = !!r.pick && !r.problem; }
+  if (d.plsku != null) { r.pick = e.target.value.trim().toUpperCase() || null; r.on = !!r.pick && !r.problem; }
+  if (d.plon != null) r.on = e.target.checked;
+  plRenderPrev();
+});
+$("pl_all").addEventListener("change", (e) => { plPrev?.rows.forEach((r) => { r.on = e.target.checked && !!r.pick && !r.problem; }); if (plPrev) plRenderPrev(); });
+$("pl_pclose").addEventListener("click", () => { $("pl_prev").hidden = true; plPrev = null; });
+$("pl_save").addEventListener("click", async () => {
+  const rows = plPrev.rows.filter((r) => r.on && r.pick).map((r) => ({ sku: r.pick, rate: String(r.rate), client_part: r.client_part || r.part || "" }));
+  if (!rows.length) return;
+  if (plPrev.party !== $("pl_party").value.trim()) { alert(`The file was read for ${plPrev.party}. Choose that client again, or read the file again.`); return; }
+  if (!confirm(`Save ${rows.length} rate${rows.length === 1 ? "" : "s"} to ${plPrev.party}'s price list?`)) return;
+  const b = $("pl_save"); b.disabled = true;
+  try {
+    const d = await plSave(rows, `Excel: ${plPrev.file}`.slice(0, 120), $("pl_valid").value);
+    $("pl_prev").hidden = true; plPrev = null; $("pl_file").value = "";
+    alert(`✓ ${d.saved} rate${d.saved === 1 ? "" : "s"} saved to ${d.party}'s price list (${d.changed} new or changed, ${d.same} the same).`);
+    plLoad();
+  } catch (e) { alert(e.message); b.disabled = false; }
+});
 // ---- the sidebar badge: quotations waiting for an admin
 async function qtBadge() {
   if (me.role === "accounts") return;
@@ -6626,12 +6781,13 @@ function qtGiveBack() {
 function qtSetView(v) {
   qtView = v;
   $("qt_tabs").querySelectorAll("button").forEach((b) => b.classList.toggle("on", b.dataset.qtv === v));
-  $("qt_newbox").hidden = v !== "new"; $("qt_regbox").hidden = v !== "reg"; $("qt_apprlist").hidden = v !== "appr"; $("qt_fupbox").hidden = v !== "fup";
+  $("qt_newbox").hidden = v !== "new"; $("qt_regbox").hidden = v !== "reg"; $("qt_apprlist").hidden = v !== "appr"; $("qt_fupbox").hidden = v !== "fup"; $("qt_plbox").hidden = v !== "plist";
   qtGiveBack();
   if (v === "multi" || v === "invoice") qtBorrow(v);
   if (v === "reg") qtLoadReg();
   if (v === "appr") qtLoadAppr();
   if (v === "fup") qtLoadFup();
+  if (v === "plist") plOpen();
 }
 $("qt_tabs").addEventListener("click", (e) => { const b = e.target.closest("button[data-qtv]"); if (b) qtSetView(b.dataset.qtv); });
 // ---- Register

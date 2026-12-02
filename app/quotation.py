@@ -44,6 +44,8 @@ def suggest(conn, party: str, skus: list[str]) -> dict[str, Any]:
         (keys,)).fetchall()}
     stock = stock_for(conn, keys)
     conn.commit()
+    from app.price_list import for_party
+    plist = for_party(conn, party, keys)
     out: dict[str, Any] = {}
     for k in keys:
         b = base_sku(k)
@@ -60,6 +62,7 @@ def suggest(conn, party: str, skus: list[str]) -> dict[str, Any]:
             "last_sold_any": {"rate": _n(anyone["unit_price"]), "date": _d(anyone["order_date"]), "customer": anyone["customer"],
                               "order": anyone["order_number"]} if anyone else None,
             "times_sold": len(mine),
+            "price_list": plist.get(k),
             "last_cost": {"rate": _n(buy["unit_price"]), "date": _d(buy["move_date"]), "supplier": buy["party"],
                           "source": "IMPORT IN" if buy["source"] == "import" else "local purchase"} if buy else None,
         }
@@ -450,7 +453,7 @@ def submit(conn, qid: int, user: dict[str, Any] | None) -> dict[str, Any]:
     return {"status": "ok", "quotation": get(conn, qid)}
 
 
-def approve(conn, qid: int, user: dict[str, Any] | None, note: str = "") -> dict[str, Any]:
+def approve(conn, qid: int, user: dict[str, Any] | None, note: str = "", to_price_list: bool = False) -> dict[str, Any]:
     """Admin: pending -> approved. A line below cost needs the admin's note (why)."""
     uname, admin = _who(user)
     if not admin:
@@ -467,7 +470,30 @@ def approve(conn, qid: int, user: dict[str, Any] | None, note: str = "") -> dict
         conn.execute("""UPDATE quotations SET status = 'approved', approved_at = now(), approved_by = %s, approval_note = %s,
                         updated_at = now() WHERE id = %s""", (uname, note, qid))
         _event(conn, qid, uname, "approved", note + (f" (below cost: {len(low)} line{'s' if len(low) > 1 else ''})" if low else ""))
-    return {"status": "ok", "quotation": get(conn, qid)}
+    out = {"status": "ok", "quotation": get(conn, qid)}
+    if to_price_list:
+        from app import price_list
+        rows = [{"sku": ln["sku"], "rate": ln["rate"], "client_part": ln["client_part"]} for ln in conn.execute(
+            "SELECT sku, rate, client_part FROM quotation_lines WHERE quotation_id = %s AND rate > 0 ORDER BY line_no", (qid,)).fetchall()]
+        # a rate imported from the client's own list (Excel) and still valid is their contract: a quotation doesn't change it
+        contract = {x["sku"] for x in conn.execute(
+            """SELECT sku FROM price_list WHERE party_key = %s AND source LIKE 'Excel:%%'
+               AND (valid_until IS NULL OR valid_until >= current_date)""", (party_key(old["party"]),)).fetchall()}
+        conn.commit()
+        kept = [x["sku"] for x in rows if x["sku"].upper() in contract]
+        rows = [x for x in rows if x["sku"].upper() not in contract]
+        try:
+            r = price_list.save(conn, old["party"], rows, user, f"approved {old['quote_no']}") if rows else                 {"status": "ok", "saved": 0, "changed": 0, "same": 0, "party": old["party"]}
+            r["kept"] = kept
+            out["price_list"] = r
+            with conn.transaction():
+                _event(conn, qid, uname, "rates saved to price list", f"{r['saved']} rate{'s' if r['saved'] != 1 else ''} ({r['changed']} changed)"
+                       + (f"; kept the client's imported rate for {', '.join(kept)}" if kept else ""))
+            out["quotation"] = get(conn, qid)
+        except price_list.PriceListError as exc:
+            conn.rollback()
+            out["warning"] = f"Approved, but the rates were not saved to the price list: {exc}"
+    return out
 
 
 def return_draft(conn, qid: int, user: dict[str, Any] | None, note: str) -> dict[str, Any]:
