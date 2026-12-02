@@ -87,3 +87,19 @@ def test_forget_and_quotation_save_teaches(items):
     qt.save(items, b, {"username": "ram", "role": "staff"})
     rules = aee.learning(items)["learning"]
     assert ("prefix", "QQ", 1) in [(x["kind"], x["value"], x["examples"]) for x in rules]
+
+
+def test_general_words_and_another_clients_make(items):
+    add(items, "80X95X60", "AE4557")
+    for pk, sku, cp in (("MONTECARLO", "AE12189", "YN12B02403P1"), ("XLTD", "AE7100", "M20X70")):
+        items.execute("INSERT INTO quote_client_parts (party_key, sku, client_part) VALUES (%s, %s, %s)", (pk, sku, cp))
+    items.commit()
+    # our own part no.: another client's make is not used (the search shows the makes); this client's is
+    assert ex(items, "YN12B02403P1", party="Other")[0]["via"] == "list"
+    assert ex(items, "YN12B02403P1", party="Montecarlo")[0]["via"] == "memory"
+    # a size alone in a longer line is too general to remember; the whole line is fine
+    assert ex(items, "Hex bolt M20X70", party="XLTD")[0] == {}
+    assert ex(items, "M20X70", party="XLTD")[0]["sku"] == "AE7100"
+    # a size of our list loses to the client's own number in the same line
+    assert ex(items, "Bush 80X95X60 YN99Z99999P1")[0] == {}
+    assert ex(items, "Bush 80X95X60")[0]["part"] == "80X95X60"

@@ -56,6 +56,11 @@ def _tokens(text: str) -> list[str]:
     return out
 
 
+def _partlike(tok: str) -> bool:
+    k = _k(tok)
+    return len(k) >= 6 and _digits(k) >= 3 and not MODEL.match(tok) and not SIZE.match(tok)
+
+
 def _score(tok: str) -> tuple:
     n = _k(tok)
     return (0 if MODEL.match(tok) else 1 if SIZE.match(tok) else 2, _digits(n), len(n))
@@ -108,14 +113,22 @@ def extract(conn, party: str, texts: list[str]) -> list[dict[str, Any]]:
         r: dict[str, Any] = {}
         for key in [t for t in toks if _digits(_k(t))] + ([whole] if whole else []):
             m = mem.get(key)
-            if m:
-                r = {"part": key, "query": m["sku"], "sku": m["sku"], "via": "memory", "this_client": m["this_client"]}
-                break
+            if not m:
+                continue
+            if key != whole and (MODEL.match(key) or SIZE.match(key)):
+                continue            # "M20X70", "SK220" alone in a longer line: too general to remember
+            if not m["this_client"] and cat.find(key):
+                continue            # our own part no. (maybe several makes): another client's make is not this one's choice
+            r = {"part": key, "query": m["sku"], "sku": m["sku"], "via": "memory", "this_client": m["this_client"]}
+            break
         if not r:
             hits = [t for t in toks if cat.find(t)]
             if hits:
                 best = max(hits, key=_score)
-                if not (MODEL.match(best) and len(toks) > 1):
+                general = MODEL.match(best) or SIZE.match(best)
+                other = [t for t in toks if t != best and _partlike(t)]
+                # a model / a size of our list only when the line has nothing else: the client's own number wins
+                if not (MODEL.match(best) and len(toks) > 1) and not (general and other):
                     r = {"part": best, "query": best, "via": "list"}
         if not r:
             for t in sorted(toks, key=_score, reverse=True):

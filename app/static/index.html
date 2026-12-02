@@ -1697,9 +1697,10 @@ function parseLines(text) {
       return { query: cpart || cdesc, by: cpart ? "client" : cdesc ? "desc" : "", cpart, cdesc,
                qty: cleanNum(qty), rate: cleanNum(rate), rateText: rate, split, text: s ? s.text : split ? g(1) : "" };
     }
-    if (s) return { query: s.cpart || s.text, qty: cleanNum(s.qty), rate: cleanNum(s.rate), rateText: s.rate, split: s.found, text: s.text };
+    // typed: what was pasted (Copy for Excel / Send show it, not what AEE Agent searched for it)
+    if (s) return { query: s.cpart || s.text, qty: cleanNum(s.qty), rate: cleanNum(s.rate), rateText: s.rate, split: s.found, text: s.text, typed: s.text };
     const [query, qty, rate] = l.split("\t");
-    return { query: (query || "").trim(), qty: cleanNum(qty), rate: cleanNum(rate), rateText: (rate || "").trim() };
+    return { query: (query || "").trim(), qty: cleanNum(qty), rate: cleanNum(rate), rateText: (rate || "").trim(), typed: (query || "").trim() };
   });
 }
 
@@ -1752,7 +1753,7 @@ async function runBulk() {
       const s = lines[i] || {}, desc = s.by === "desc";
       const row = { ...l, qty: s.qty || "", rate: s.rate || "", rateText: s.rateText || "", manual: false, by: s.by, cpart: s.cpart, cdesc: s.cdesc,
                     via: s.via || null, shown: s.by === "client" ? s.cpart : desc ? s.cdesc : null, split: !!s.split, text: s.text || "",
-                    alias: s.alias || "", aee: s.aee || null };
+                    alias: s.alias || "", aee: s.aee || null, typed: s.typed || "" };
       if (desc && !s.via && row.status === "found") row.status = "did_you_mean";   // found by words: you choose
       if (s.aee?.via === "near" && row.status === "found") row.status = "did_you_mean";   // AEE Agent only offers it
       row.pick = (desc && !s.via) || s.aee?.via === "near" ? null : autoPick(row);
@@ -1959,7 +1960,7 @@ $("copy").addEventListener("click", async () => {
     const p = l.pick != null ? l.results[l.pick] : null, x = (p && p.extra) || {};
     const status = p ? (l.manual ? "Set by hand" : l.status === "found" ? "Found" : "Chosen")
       : (l.status === "not_found" ? "Not found" : l.status === "added" ? "Added - choose" : "Not chosen yet");
-    return [l.shown || l.query, p?.sku, p?.part_number, x["REPL. NO."], x["SIZE"], x["MODEL"], p?.description, x["MAKE"], l.qty, l.rate,
+    return [l.shown || l.typed || l.query, p?.sku, p?.part_number, x["REPL. NO."], x["SIZE"], x["MODEL"], p?.description, x["MAKE"], l.qty, l.rate,
       bulkAmount(l), p?.unit, x["LOCATION"], status].map(clean).join("\t");
   });
   const tsv = [head.join("\t"), ...rows].join("\n");
@@ -3140,7 +3141,7 @@ function fromBulk() {
     rows: bulk.filter((l) => l.status !== "empty").map((l, i) => ({ label: `Row ${i + 1}${l.query ? " (" + l.query + ")" : ""}`,
       product: l.pick != null ? l.results[l.pick] : null,
       qty: NUM_OK.test(l.qty) ? Number(l.qty) : null, rate: NUM_OK.test(l.rate) ? Number(l.rate) : null, rateText: l.rateText || "",
-      asked: l.query || "", by: bulkMode === "quote" ? (l.by || "") : null, cpart: l.cpart || "", cdesc: l.cdesc || "",
+      asked: l.alias || l.query || "", by: bulkMode === "quote" ? (l.by || "") : null, cpart: l.cpart || "", cdesc: l.cdesc || "",
       alias: l.alias || (bulkMode === "quote" ? l.cpart || (l.by === "desc" ? l.cdesc : "") : l.query) || "" })),
   };
 }
