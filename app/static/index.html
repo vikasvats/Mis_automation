@@ -1624,17 +1624,70 @@ const priceAsk = (text) => foreignPrice(text).ask;
 const looseNum = (v) => { const s = cleanNum(v); return s === "" ? null : NUM_OK.test(s) ? Number(s) : NaN; };
 const NUM_OK = /^\d+(\.\d+)?$/;
 
+// ---- A line copied from an email / PO table (2026-12-02, the user's example): "Bushing YN12B02403P1 SK220 | EA | 2".
+// The part number is inside the text: it is taken out (the rest is the description), the unit (EA, NOS ...) is dropped,
+// the numbers after the text are the qty (and the rate). Rows already in columns (a part no. alone first) stay as they are.
+const UNIT_RE = /^(ea|each|nos?|no\.|pcs?|pc\.|pieces?|sets?|kits?|mtrs?|meters?|ltrs?|kgs?|pairs?|prs|units?|uom|qty)\.?$/i;
+const SIZE_RE = /^M?\d+(\.\d+)?\s*[X*]\s*\d/i;                  // M20X70, 80X95X60: sizes, not part numbers
+const MODEL_RE = /^[A-Z]{1,3}-?\d{2,4}[A-Z]{0,4}$/i;           // SK220, SK-220, EC210B, PC200LC: machine models
+function partScore(tok) {
+  const n = String(tok).toUpperCase().replace(/[^0-9A-Z]/g, ""), d = (n.match(/\d/g) || []).length;
+  if (n.length < 5 || d < 3 || SIZE_RE.test(tok) || MODEL_RE.test(tok)) return 0;
+  if (/^\d+$/.test(n) && n.length < 6) return 0;               // a short plain number: a qty or a size
+  return d * 2 + n.length;
+}
+// cells of a pasted line: tabs (Excel, an email table), else 2+ spaces (copied from a PDF)
+const lineCells = (l) => (/\t/.test(l) ? l.split("\t") : l.trim().split(/\s{2,}/));
+function freeForm(cells) {
+  const c = cells.map((v) => (v || "").trim());
+  if (c.some((v) => UNIT_RE.test(v))) return true;                                    // a unit column: a table from a PO / email
+  if (/^\d{1,3}$/.test(c[0]) && /[A-Za-z]{3}/.test(c[1] || "")) return true;         // a serial no. first
+  return /\s/.test(c[0]) && /(^|\s)[A-Za-z]{3,}(?=\s|$)/.test(c[0]);                  // words: "Bushing YN12B02403P1 SK220"
+}
+function smartRow(cells) {
+  let c = cells.map((v) => (v || "").trim());
+  if (/^\d{1,3}$/.test(c[0]) && c.length > 1 && /[A-Za-z]{3}/.test(c[1])) c = c.slice(1);   // the serial no.
+  const text = [], nums = [];
+  for (const v of c) {
+    if (!v || UNIT_RE.test(v)) continue;
+    const x = cleanNum(v);
+    if (text.length && NUM_OK.test(x)) { if (!/^\d{6,}$/.test(x)) nums.push(x); }     // 6+ digits after the text: an HSN code
+    else text.push(v);
+  }
+  let t = text.join(" ").replace(/\s+/g, " ").trim(), qty = nums[0] || "";
+  if (!qty) {   // the qty written in the text: "Qty: 2", "2 nos", "4 pcs"
+    const m = t.match(/\b(?:qty|quantity)\s*[:=-]?\s*(\d+(?:\.\d+)?)/i) || t.match(/(?:^|\s)(\d+(?:\.\d+)?)\s*(?:nos?|pcs?|ea|each|sets?|units?|kits?)\.?(?=\s|$)/i);
+    if (m) { qty = m[1]; t = t.replace(m[0], " ").replace(/\s+/g, " ").trim(); }
+  }
+  let best = "", score = 0;
+  for (const tok of t.split(" ")) {
+    const k = tok.replace(/^[(\[,;:]+|[)\],;:.]+$/g, ""), s = partScore(k);
+    if (s > score) { best = k; score = s; }
+  }
+  const desc = best ? t.replace(best, " ").replace(/\s+/g, " ").replace(/^[\s,;:\-–]+|[\s,;:\-–]+$/g, "").trim() : t;
+  return { cpart: best, desc, qty, rate: nums[1] || "", text: t, found: !!best };
+}
+// the grid's columns for a smart row
+const smartCols = (s) => bulkMode === "quote" ? [s.cpart, s.desc, s.qty, s.rate] : [s.cpart || s.text, s.qty, s.rate];
+
 // One line per product: part number / SKU, then optional Qty and Rate (tab-separated, as Excel copies).
 function parseLines(text) {
   const lines = text.replace(/\r/g, "").split("\n");
   while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
   return lines.map((l) => {
+    const cells = lineCells(l), free = l.trim() && freeForm(cells), s = free ? smartRow(cells) : null;
     if (bulkMode === "quote") {   // Client Part No · Description · Qty · Rate: searched by the client's part no., else the description
       const p = l.split("\t"), g = (i) => (p[i] || "").trim();
-      const cpart = g(0), cdesc = g(1);
+      let cpart = g(0), cdesc = g(1), qty = g(2), rate = g(3), split = false;
+      if (s) ({ cpart, desc: cdesc, qty, rate, found: split } = s);
+      else if (!cpart && cdesc) {   // no client part no., but one inside the description: taken out of it
+        const d = smartRow([cdesc]);
+        if (d.found) { cpart = d.cpart; cdesc = d.desc; split = true; }
+      }
       return { query: cpart || cdesc, by: cpart ? "client" : cdesc ? "desc" : "", cpart, cdesc,
-               qty: cleanNum(g(2)), rate: cleanNum(g(3)), rateText: g(3) };
+               qty: cleanNum(qty), rate: cleanNum(rate), rateText: rate, split, text: s ? s.text : "" };
     }
+    if (s) return { query: s.cpart || s.text, qty: cleanNum(s.qty), rate: cleanNum(s.rate), rateText: s.rate, split: s.found, text: s.text };
     const [query, qty, rate] = l.split("\t");
     return { query: (query || "").trim(), qty: cleanNum(qty), rate: cleanNum(rate), rateText: (rate || "").trim() };
   });
@@ -1668,7 +1721,7 @@ async function runBulk() {
     bulk = data.lines.map((l, i) => {
       const s = lines[i] || {}, desc = s.by === "desc";
       const row = { ...l, qty: s.qty || "", rate: s.rate || "", rateText: s.rateText || "", manual: false, by: s.by, cpart: s.cpart, cdesc: s.cdesc,
-                    via: s.via || null, shown: s.by === "client" ? s.cpart : desc ? s.cdesc : null };
+                    via: s.via || null, shown: s.by === "client" ? s.cpart : desc ? s.cdesc : null, split: !!s.split, text: s.text || "" };
       if (desc && row.status === "found") row.status = "did_you_mean";   // found by words: you choose
       row.pick = desc ? null : autoPick(row);
       return row;
@@ -1787,8 +1840,9 @@ function renderBulk() {
 
 // Quotation's Multiple search: what else the row says (the client's part no. / description) and how it was found
 function bulkExtra(l) {
-  if (!l.by) return "";
+  if (!l.by) return l.split ? `<div class="hint">part no. taken from: ${esc(l.text)}</div>` : "";
   const bits = [];
+  if (l.split) bits.push(`<span style="color:var(--accent-ink)">part no. taken from the text</span>`);
   if (l.cpart && l.by !== "client") bits.push(`client part ${esc(l.cpart)}`);
   if (l.cdesc && l.by !== "desc") bits.push(esc(l.cdesc));
   if (l.via) bits.push(`<span style="color:var(--accent-ink)">→ ${esc(l.via.sku)}: client part no. remembered${l.via.this_client ? "" : " (from another client)"}</span>`);
@@ -1945,7 +1999,10 @@ function gridData() {
 function textToGrid() {
   const lines = $("bulk").value.replace(/\r/g, "").split("\n");
   while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
-  const data = lines.map((l) => { const p = l.split("\t"); return blankRow().map((_, c) => (p[c] || "").trim()); });
+  const data = lines.map((l) => {
+    const lc = lineCells(l), p = l.trim() && freeForm(lc) ? smartCols(smartRow(lc)) : l.split("\t");   // an email / PO line: in columns
+    return blankRow().map((_, c) => (p[c] || "").trim());
+  });
   while (data.length < Math.max(GRID_MIN_ROWS, lines.length + 5)) data.push(blankRow());
   renderGrid(data);
 }
@@ -1978,7 +2035,11 @@ $("gridrows").addEventListener("paste", (e) => {
   const r0 = +inp.dataset.r, c0 = +inp.dataset.c, data = gridData();
   while (data.length < r0 + rows.length + 5) data.push(blankRow());
   // The pasted block overwrites its full width on every row (a shorter row clears the rest), never leaving old values.
-  const cells = rows.map((line) => line.split("\t"));
+  // lines copied from an email / PO ("Bushing YN12B02403P1 SK220 | EA | 2"): put into the columns (part no., description, qty)
+  const cells = rows.map((line) => {
+    const lc = lineCells(line);
+    return c0 === 0 && line.trim() && freeForm(lc) ? smartCols(smartRow(lc)) : line.split("\t");
+  });
   const width = Math.min(Math.max(...cells.map((c) => c.length)), gridN() - c0);
   cells.forEach((row, i) => { for (let j = 0; j < width; j++) data[r0 + i][c0 + j] = (row[j] || "").trim(); });
   renderGrid(data); gridToText();
