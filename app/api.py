@@ -754,8 +754,9 @@ def quotation_prices(body: QuotePricesIn) -> dict:
 
 
 class QuoteLineIn(BaseModel):
-    sku: str = Field(max_length=60)
+    sku: str = Field(default="", max_length=60)        # "" = a "no SKU" line (not in our item list yet)
     client_part: str = Field(default="", max_length=120)
+    description: str = Field(default="", max_length=300)   # as on the quotation; empty = the item list's (our SKU)
     qty: str | float = 1
     rate: str | float | None = None
     hsn: str = Field(default="", max_length=20)
@@ -943,6 +944,30 @@ def quotation_client_parts(body: QuoteClientPartsIn) -> dict:
     """Read-only: our SKU for the client's own part numbers (remembered from saved quotations)."""
     from app import quotation
     return _quote_call(lambda conn: {"skus": quotation.client_part_skus(conn, body.party, [x[:80] for x in body.parts])})
+
+
+@app.post("/quotation/link-candidates")
+def quotation_link_candidates(body: QuoteClientPartsIn) -> dict:
+    """Read-only: products now in the item list for the client part numbers of "no SKU" lines."""
+    from app import quotation
+    return _quote_call(lambda conn: {"candidates": quotation.link_candidates(conn, body.party, [x[:80] for x in body.parts])})
+
+
+class QuoteLinkIn(BaseModel):
+    links: list[dict] = Field(default_factory=list, max_length=300)     # [{line_no, sku}]
+
+
+@app.post("/quotations/{qid}/link")
+def quotation_link(qid: int, body: QuoteLinkIn, request: Request) -> dict:
+    """Our product for "no SKU" lines (one click): only SKU / our part no. / make are filled in."""
+    from app import quotation
+    return _quote_call(lambda conn: quotation.link_lines(conn, qid, _quote_user(request), body.links))
+
+
+@app.get("/logo.png")
+def logo_png() -> FileResponse:
+    """The AEE logo (the quotation preview)."""
+    return FileResponse(STATIC_DIR / "logo.png", media_type="image/png", headers={"Cache-Control": "max-age=86400"})
 
 
 @app.get("/quotation/party")

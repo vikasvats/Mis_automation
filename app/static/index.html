@@ -3036,7 +3036,7 @@ function fromInvoice() {
     doc: { type: d.document_type, company: d.company_name, buyer: d.buyer_name, number: d.invoice_number,
            date: d.invoice_date, currency: d.currency },
     rows: inv.lines.map((l, i) => ({ label: `Row ${i + 1}${l.invoice.part_number ? " (" + l.invoice.part_number + ")" : ""}`,
-      product: l.pick != null ? l.results[l.pick] : null, qty: l.invoice.quantity, rate: l.invoice.rate, asked: l.invoice.part_number || "" })),
+      product: l.pick != null ? l.results[l.pick] : null, qty: l.invoice.quantity, rate: l.invoice.rate, asked: l.invoice.part_number || "", cdesc: l.invoice.description || "" })),
   };
 }
 function fromBulk() {
@@ -6232,7 +6232,8 @@ function openQuote() {
   qtHead(); qtRender(); qtState(); qtSetView(qtView);
 }
 async function qtPrices() {
-  const skus = qt.lines.map((l) => l.sku);
+  qtCands();
+  const skus = qt.lines.map((l) => l.sku).filter(Boolean);
   if (!skus.length) { qt.info = {}; qtRender(); return; }
   const my = ++qtSeq;
   try {
@@ -6254,11 +6255,52 @@ async function qtClientParts() {
   const party = $("qt_party").value.trim();
   if (!party || !qt.lines.length) return;
   try {
-    const d = await api(`/quotation/party?name=${encodeURIComponent(party)}&skus=${encodeURIComponent(qt.lines.map((l) => l.sku).join(","))}`);
+    const d = await api(`/quotation/party?name=${encodeURIComponent(party)}&skus=${encodeURIComponent(qt.lines.map((l) => l.sku).filter(Boolean).join(","))}`);
     let n = 0;
     qt.lines.forEach((l) => { const cp = d.client_parts?.[l.sku]; if (cp && (!l.cpart || l.cpart === l.part)) { l.cpart = cp; n++; } });
     if (n) { qtKeep(); qtRender(); }
   } catch { /* nothing remembered */ }
+}
+// "no SKU" lines (2026-12-02): the client asked for it, our item list has no product for it (yet). It stays on the quotation
+// as the client wrote it. When the product is added to the item list later, it is found by the client part no. and shown
+// on the line; the user links it with one click (the user's rule: nothing is changed by itself).
+const qtNorm = (s) => String(s || "").toUpperCase().replace(/[^0-9A-Z]/g, "");
+let qtCandSeq = 0;
+async function qtCands() {
+  const parts = [...new Set(qt.lines.filter((l) => !l.sku && qtNorm(l.cpart).length >= 4).map((l) => l.cpart))];
+  const my = ++qtCandSeq;
+  if (!parts.length || qt.status === "old") { if (qt.cands && Object.keys(qt.cands).length) { qt.cands = {}; qtRender(); } return; }
+  try {
+    const d = await api("/quotation/link-candidates", jsonPost({ party: $("qt_party").value.trim(), parts }));
+    if (my === qtCandSeq) { qt.cands = d.candidates || {}; qtRender(); }
+  } catch { /* looked for again next time */ }
+}
+const qtLinesOf = (q) => q.lines.map((l) => ({ no: l.line_no, sku: l.sku, part: l.part_number, desc: l.description, make: l.make, cpart: l.client_part,
+  qty: String(l.qty), rate: l.rate == null ? "" : String(l.rate), days: /days/.test(l.delivery) ? l.delivery.replace(/\D+/g, "") : "" }));
+// pairs: [{ i: the line's index, p: our product }]. A draft is changed on screen (then Save); a quotation past draft is
+// changed by the platform (only SKU / our part no. / make; written in its history).
+async function qtLink(pairs) {
+  pairs = pairs.filter(({ i, p }) => qt.lines[i] && !qt.lines[i].sku && p && p.sku);
+  if (!pairs.length) return;
+  const n = pairs.length, s = n === 1 ? "" : "s";
+  if (!qtLocked()) {
+    for (const { i, p } of pairs) {
+      const l = qt.lines[i];
+      Object.assign(l, { sku: p.sku.toUpperCase(), part: p.part_number || "", make: p.make ?? p.extra?.MAKE ?? "", desc: l.desc || p.description || "",
+                         cpart: l.cpart || p.part_number || "", wantSugg: l.rate === "" });
+    }
+    qtKeep(); qtPrices(); qtClientParts();
+    qtShow(`🔗 Linked ${n} line${s} to our product. The client part no. and description stay as the client wrote them. ` +
+      (qt.id ? "Press <b>Save changes</b> to keep it." : "Save the quotation to keep it."), "ok");
+    return;
+  }
+  try {
+    const r = await poFetch(`/quotations/${qt.id}/link`, jsonPost({ links: pairs.map(({ i, p }) => ({ line_no: qt.lines[i].no || i + 1, sku: p.sku })) }));
+    if (!r.ok) throw new Error(detailText(r.data.detail) || "HTTP " + r.status);
+    qt.lines = qtLinesOf(r.data.quotation); qtLoaded(r.data.quotation); qtPrices();
+    qtShow(`🔗 Linked ${r.data.linked} line${r.data.linked === 1 ? "" : "s"} of ${esc(qt.no)} to our product (noted in its history). ` +
+      "The client part no., description, qty and rate stay as the client got them.", "ok");
+  } catch (e) { qtShow("Not linked: " + esc(e.message), "err"); }
 }
 // A line added without a rate: this client's last rate is put in, marked "suggested" until someone types or picks a rate.
 function qtSuggest() {
@@ -6287,20 +6329,28 @@ function qtRender() {
                   use("others", sa, sa ? `${sa.customer} · ${sa.order} · ${fmtDate(sa.date)}` : "")].join("") || `<span class="hint">never sold</span>`;
     const m = qtMargin(rate, c?.rate);
     const costTxt = c ? `<div class="sup">cost ${rs(c.rate)} (${esc(c.source)}, ${fmtDate(c.date)})${m != null ? ` · <b style="color:var(--${m < 10 ? "bad" : m < 20 ? "warn" : "ok"})">margin ${m}%</b>` : ""}</div>` : `<div class="sup">no purchase cost found</div>`;
-    const ready = inf.stock != null && inf.stock >= qty && qty > 0;
+    const ready = l.sku && inf.stock != null && inf.stock >= qty && qty > 0;
+    const cands = l.sku || qt.status === "old" ? [] : qt.cands?.[l.cpart] || [];
+    const item = l.sku ? `<b>${esc(l.sku)}</b>${bomTag(l.sku)} · ${esc(l.part)}<div class="sup">${esc(l.desc)} · ${esc(l.make)}${inf.location ? " · " + esc(inf.location) : ""}</div>`
+      : `<span class="chip dym" title="Not in our item list (yet): it stays on the quotation as the client wrote it. The SKU Code is empty on the PDF.">no SKU</span>
+        <input class="po-in" data-qtf="desc" value="${esc(l.desc)}" placeholder="description, as the client wrote it" style="width:100%;min-width:180px;margin-top:3px">` +
+        cands.map((c) => `<div class="sup" style="color:var(--ok)">🔗 now in the item list: <b>${esc(c.sku)}</b> · ${esc(c.part_number)} · ${esc(c.description)}${c.make ? " · " + esc(c.make) : ""}
+          <span class="hint">(same ${esc(c.via)})</span> <button data-qtlink="${i}" data-sku="${esc(c.sku)}" style="padding:1px 8px;font-size:12px">Link</button></div>`).join("") +
+        (qt.status === "old" ? "" : `<input class="po-in" data-qtpick="${i}" placeholder="pick our product…" autocomplete="off" style="width:100%;min-width:160px;margin-top:3px;font-size:12px">`);
     return `<tr data-i="${i}"><td>${i + 1}</td>
-      <td><b>${esc(l.sku)}</b>${bomTag(l.sku)} · ${esc(l.part)}<div class="sup">${esc(l.desc)} · ${esc(l.make)}${inf.location ? " · " + esc(inf.location) : ""}</div></td>
+      <td>${item}</td>
       <td><input class="po-in" data-qtf="cpart" value="${esc(l.cpart)}" style="width:140px"></td>
       <td class="num"><input class="po-in" data-qtf="qty" type="number" min="1" step="1" value="${esc(l.qty)}" style="width:70px;text-align:right"></td>
-      <td><input class="po-in" data-qtf="rate" inputmode="decimal" value="${esc(l.rate)}" placeholder="rate" style="width:100px;text-align:right${rate > 0 && c && rate < c.rate ? ";border-color:var(--bad)" : ""}${l.sugg ? ";outline:2px dashed var(--warn)" : ""}"${l.sugg ? ` title="Suggested: ${esc(l.sugg)}. Type a rate to change it."` : ""}>${l.sugg ? `<div class="sup" style="color:var(--warn)">suggested: ${esc(l.sugg)}</div>` : ""}${costTxt}</td>
-      <td>${hist}</td>
-      <td class="num">${stockCell(inf.stock)}</td>
+      <td><input class="po-in" data-qtf="rate" inputmode="decimal" value="${esc(l.rate)}" placeholder="rate" style="width:100px;text-align:right${rate > 0 && c && rate < c.rate ? ";border-color:var(--bad)" : ""}${l.sugg ? ";outline:2px dashed var(--warn)" : ""}"${l.sugg ? ` title="Suggested: ${esc(l.sugg)}. Type a rate to change it."` : ""}>${l.sugg ? `<div class="sup" style="color:var(--warn)">suggested: ${esc(l.sugg)}</div>` : ""}${l.sku ? costTxt : `<div class="sup">no rate = 0.00 on the PDF</div>`}</td>
+      <td>${l.sku ? hist : `<span class="hint">–</span>`}</td>
+      <td class="num">${l.sku ? stockCell(inf.stock) : "–"}</td>
       <td>${ready ? `<span class="chip ok">Ready</span>` : `<input class="po-in" data-qtf="days" value="${esc(l.days)}" placeholder="days" style="width:64px">`}</td>
       <td class="num">${rate && qty ? rs(rate * qty) : "–"}</td>
       <td><button data-qtrm="${i}" title="Remove this item">✕</button></td></tr>`;
   });
   $("qt_rows").innerHTML = rows.join("") || `<tr><td colspan="10" class="hint">No items yet: search above to add.</td></tr>`;
-  if (lock) $("qt_rows").querySelectorAll("input,button").forEach((x) => { x.disabled = true; });
+  // past draft only linking a product to a "no SKU" line is still possible
+  if (lock) $("qt_rows").querySelectorAll("input,button").forEach((x) => { if (x.dataset.qtlink == null && x.dataset.qtpick == null) x.disabled = true; });
   $("qt_submit").hidden = lock || !qt.lines.length;
   qtTotals();
 }
@@ -6313,14 +6363,22 @@ function qtCalc() {
 function qtTotals() {
   const t = qtCalc();
   $("qt_sub").textContent = rs(t.sub); $("qt_gst").textContent = rs(Math.round(t.gst * 100) / 100); $("qt_total").textContent = rs(Math.round(t.total * 100) / 100);
-  const noRate = qt.lines.filter((l) => !(Number(l.rate) > 0)).length;
+  const noRate = qt.lines.filter((l) => l.sku && !(Number(l.rate) > 0)).length, noSku = qt.lines.filter((l) => !l.sku).length;
   const below = qt.lines.filter((l) => { const c = qt.info[l.sku]?.last_cost; return c && Number(l.rate) > 0 && Number(l.rate) < c.rate; }).length;
+  const one = qt.status === "old" ? 0 : qt.lines.filter((l) => !l.sku && (qt.cands?.[l.cpart] || []).length === 1).length;
   $("qt_warn").innerHTML = [noRate ? `${noRate} item${noRate > 1 ? "s" : ""} without a rate` : "",
+                            noSku ? `${noSku} without a product of ours (no SKU)` : "",
+                            one ? `<b style="color:var(--ok)">🔗 ${one} now in the item list</b> <button id="qt_linkall" style="padding:2px 10px">Link ${one === 1 ? "it" : "all " + one}</button>` : "",
                             below ? `<b style="color:var(--bad)">${below} item${below > 1 ? "s" : ""} below purchase cost</b>` : ""].filter(Boolean).join(" · ");
 }
 $("qt_q").addEventListener("input", () => poSearch($("qt_q"), qtAdd));
 $("qt_q").addEventListener("keydown", (e) => { if (e.key === "Enter" && !poDrop.hidden) { e.preventDefault(); pickFirst(); } if (e.key === "Escape") poDrop.hidden = true; });
+$("qt_warn").addEventListener("click", (e) => {
+  if (!e.target.closest("#qt_linkall")) return;
+  qtLink(qt.lines.map((l, i) => ({ i, c: l.sku ? [] : qt.cands?.[l.cpart] || [] })).filter((x) => x.c.length === 1).map((x) => ({ i: x.i, p: x.c[0] })));
+});
 $("qt_rows").addEventListener("input", (e) => {
+  if (e.target.dataset.qtpick != null) { const i = +e.target.dataset.qtpick; poSearch(e.target, (p) => qtLink([{ i, p }])); return; }
   const f = e.target.dataset.qtf, tr = e.target.closest("tr[data-i]");
   if (!f || !tr) return;
   qt.lines[+tr.dataset.i][f] = f === "rate" ? e.target.value.trim().replace(/[₹,\s]/g, "") : e.target.value;
@@ -6331,6 +6389,8 @@ $("qt_rows").addEventListener("change", (e) => { if (e.target.dataset.qtf) qtRen
 $("qt_rows").addEventListener("click", (e) => {
   const u = e.target.closest("[data-qtuse]");
   if (u) { const l = qt.lines[+u.dataset.qtuse]; l.rate = u.dataset.rate; l.sugg = null; l.wantSugg = false; qtKeep(); qtRender(); return; }
+  const k = e.target.closest("[data-qtlink]");
+  if (k) { const i = +k.dataset.qtlink, c = (qt.cands?.[qt.lines[i]?.cpart] || []).find((x) => x.sku === k.dataset.sku); if (c) qtLink([{ i, p: c }]); return; }
   const r = e.target.closest("[data-qtrm]");
   if (r) { qt.lines.splice(+r.dataset.qtrm, 1); qtKeep(); qtRender(); }
 });
@@ -6373,7 +6433,7 @@ async function qtDoSave(quiet) {
   if (!qt.lines.length) { show("Add at least one item.", "err"); return null; }
   const lines = qt.lines.map((l) => {
     const inf = qt.info[l.sku] || {}, qty = Number(l.qty) || 0;
-    return { sku: l.sku, client_part: l.cpart || "", qty: l.qty, rate: l.rate === "" ? null : l.rate,
+    return { sku: l.sku, client_part: l.cpart || "", description: l.desc || "", qty: l.qty, rate: l.rate === "" ? null : l.rate,
              delivery: inf.stock != null && inf.stock >= qty && qty > 0 ? "Ready" : (l.days ? `${l.days} days` : "") };
   });
   const body = { request_id: qt.rid, id: qt.id, party: $("qt_party").value.trim(), city: $("qt_city").value.trim(),
@@ -6459,6 +6519,7 @@ function qtApprInfo() {
   });
   $("qt_apprinfo").innerHTML = [low.length ? `<b style="color:var(--bad)">below cost: ${low.map(esc).join(", ")}</b> (a note is needed)` : "",
     thin.length ? `margin under 10%: ${thin.map(esc).join(", ")}` : "", nostock.length ? `not enough stock: ${nostock.map(esc).join(", ")}` : "",
+    qt.lines.some((l) => !l.sku) ? `${qt.lines.filter((l) => !l.sku).length} line(s) without a product of ours (no SKU)` : "",
     `total ${rs(qt.meta?.total)}`].filter(Boolean).join(" · ");
 }
 async function qtAct(path, body, okMsg) {
@@ -6558,6 +6619,7 @@ $("qt_furemind").addEventListener("click", async () => {
 $("qt_toorder").addEventListener("click", qtToOrder);
 async function qtToOrder() {
   if (!qt.id) return;
+  if (!qt.lines.some((l) => l.sku)) { alert(`No line of ${qt.no} has a product of ours (all are "no SKU"). Link the products first (Link / pick our product on each line).`); return; }
   if (!po) resetPunch();
   if (po.lockedOrder) { alert("Punch Order still has an order waiting (see the message there). Finish or cancel it first."); return; }
   const filled = $("po_customer").value.trim() || $("po_number").value.trim() || po.lines.some((ln) => ln.product || ln.received || ln.price);
@@ -6578,8 +6640,11 @@ async function qtToOrder() {
     $("po_enquiry").value = qt.no;
     $("po_number").classList.add("check"); $("po_date").classList.add("check");
     notes.push("PO Number and PO Date: type them from the client's purchase order.");
-    const lines = [];
-    for (const l of qt.lines) {
+    const lines = [], left = qt.lines.filter((l) => !l.sku);
+    if (left.length) notes.push(`LEFT OUT ${left.length} line${left.length === 1 ? "" : "s"} without a product of ours (no SKU): ` +
+      left.map((l) => [l.cpart, l.desc].filter(Boolean).join(" ")).join("; ") + `. If the client ordered ${left.length === 1 ? "it" : "them"}, ` +
+      `link the product in ${qt.no} first (then Won: punch the order again), or add ${left.length === 1 ? "it" : "them"} here by hand.`);
+    for (const l of qt.lines.filter((x) => x.sku)) {
       let p = null;
       try { p = (await api("/products/search?limit=5&q=" + encodeURIComponent(l.sku))).results.find((x) => (x.sku || "").toUpperCase() === l.sku.toUpperCase()); } catch { /* below */ }
       if (!p) { notes.push(`${l.sku} (${l.part || l.desc}) was not found in the item list: add it by hand.`); continue; }
@@ -6921,7 +6986,7 @@ async function qtLoadReg() {
         <div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:4px"><button data-qtview="${q.id}" style="padding:2px 8px;font-size:13px">▸ Items</button><button data-qtopen="${q.id}" class="primary" style="padding:2px 8px;font-size:13px">Open</button><button data-qtcopy="${q.id}" style="padding:2px 8px;font-size:13px" title="A new quotation with the same client and items (gets its own number when saved)">Copy as new</button></div>
         ${q.hits.length ? `<div class="sup" style="color:var(--accent-ink)">found: ${q.hits.map((h) => `${esc(h.part_number)} (${esc(h.sku)}) × ${num(h.qty)}${h.rate != null ? " @ " + rs(h.rate) : ""}`).join(" · ")}</div>` : ""}</td>
       <td>${fmtDate(q.quote_date)}</td><td><b>${esc(q.party)}</b>${q.city ? `<div class="sup">${esc(q.city)}</div>` : ""}</td>
-      <td class="num">${q.items}</td><td class="num">${rs(q.total)}</td><td>${qtChip(q)}${q.status === "draft" && q.returned_note ? `<div class="sup" style="color:var(--bad)">returned: ${esc(q.returned_note)}</div>` : ""}${q.status === "won" ? `<div class="sup">${esc(q.won_order_no)}</div>` : ""}${q.status === "lost" ? `<div class="sup">${esc(q.lost_reason)}</div>` : ""}</td>
+      <td class="num">${q.items}</td><td class="num">${rs(q.total)}</td><td>${qtChip(q)}${q.status === "draft" && q.returned_note ? `<div class="sup" style="color:var(--bad)">returned: ${esc(q.returned_note)}</div>` : ""}${q.status === "won" ? `<div class="sup">${esc(q.won_order_no)}</div>` : ""}${q.status === "lost" ? `<div class="sup">${esc(q.lost_reason)}</div>` : ""}${q.linkable ? `<div><span class="chip dym" title="A no-SKU line's client part no. is now in our item list: Open it and press Link">🔗 product found</span></div>` : ""}</td>
       <td>${esc(q.created_by)}<div class="sup">${q.status === "old" ? fmtDate(q.created_at) : clockOf(q.created_at)}</div></td></tr>`).join("")
       || `<tr><td colspan="7" class="hint">${$("qt_rq").value.trim() ? "No quotation matches." : "No quotations yet."}</td></tr>`;
   } catch (e) { $("qt_rrows").innerHTML = `<tr><td colspan="7" class="hint">Could not load: ${esc(e.message)}</td></tr>`; }
@@ -6967,10 +7032,8 @@ async function qtOpenFrom(e) {
   if (qt.lines.length && !qt.id && !confirm("The quotation on screen is not saved. Replace it?")) return;
   try {
     const q = await api(`/quotations/${o.dataset.qtopen || o.dataset.qtcopy}`);
-    const noSku = copy ? q.lines.filter((l) => !l.sku).length : 0;
-    qt = { lines: q.lines.filter((l) => !copy || l.sku).map((l) => ({ sku: l.sku, part: l.part_number, desc: l.description, make: l.make, cpart: l.client_part,
-             qty: String(l.qty), rate: l.rate == null ? "" : String(l.rate), days: /days/.test(l.delivery) ? l.delivery.replace(/\D+/g, "") : "" })),
-           info: {}, id: copy ? null : q.id, no: copy ? "" : q.quote_no, rid: newId(), source: copy ? `copy of ${q.quote_no}` : q.source,
+    qt = { lines: qtLinesOf(q).map((l) => copy ? { ...l, no: undefined } : l),
+           info: {}, cands: {}, id: copy ? null : q.id, no: copy ? "" : q.quote_no, rid: newId(), source: copy ? `copy of ${q.quote_no}` : q.source,
            status: "draft", meta: null };
     $("qt_party").value = q.party; $("qt_city").value = q.city; $("qt_ref").value = copy ? "" : q.ref;
     $("qt_pay").value = q.pay_terms; $("qt_prices").value = q.price_terms; $("qt_freight_t").value = q.freight_terms;
@@ -6979,26 +7042,35 @@ async function qtOpenFrom(e) {
     $("qt_phone").value = ""; $("qt_email").value = "";
     $("qt_msg").hidden = true; qtKeep(); qtSetView("new"); qtPrices();
     if (copy) { qtHead(); qtRender(); qtState(); } else qtLoaded(q);
-    if (noSku) qtShow(`${noSku} line${noSku === 1 ? "" : "s"} of ${esc(q.quote_no)} had no SKU of ours (not in the item list) and ${noSku === 1 ? "was" : "were"} left out.`, "dup");
   } catch (er) { alert("Could not open it: " + er.message); }
 }
-// ---- from Multiple search / Upload document ("Send to: Quotation"): the matched items go into the quotation
+// ---- from Multiple search / Upload document ("Send to: Quotation"): EVERY row goes into the quotation (the user's rule
+// 2026-12-02). A row with no product of ours stays as a "no SKU" line: the client part no., description, qty and rate as
+// given; the product can be linked later, when it is in the item list.
 async function sendToQuote(src) {
-  const ok = src.rows.filter((r) => r.product && r.product.sku), skip = src.rows.filter((r) => !(r.product && r.product.sku));
-  if (!ok.length) { src.msg.className = "msg err"; src.msg.hidden = false; src.msg.innerHTML = "No row has a product with a SKU yet: choose the products first."; return; }
+  const rows = src.rows.filter((r) => (r.product && r.product.sku) || String(r.cpart || r.asked || r.cdesc || "").trim());
+  if (!rows.length) { src.msg.className = "msg err"; src.msg.hidden = false; src.msg.innerHTML = "There are no rows to send."; return; }
   if (page !== "quote") showPage("quote");
   if (!qtOpened) openQuote();
-  if (!qt.id && qt.lines.length && !confirm(`The quotation on screen has ${qt.lines.length} item(s). Add these ${ok.length} to it?\n\n(Cancel = keep it as it is.)`)) return;
-  if (qt.id && !confirm(`${qt.no} is open. Add these ${ok.length} items to it? (Cancel, then + New quotation, to start a new one.)`)) return;
-  let added = 0, again = 0;
-  for (const r of ok) {
-    const sku = r.product.sku.toUpperCase(), x = r.product.extra || {};
-    if (qt.lines.some((l) => l.sku === sku)) { again++; continue; }
+  if (qtLocked()) { qtShow(`${esc(qt.no)} is ${esc((QT_ST[qt.status] || [qt.status])[0])}: items can't be added. Press <b>+ New quotation</b> first, then Send again.`, "err"); return; }
+  if (!qt.id && qt.lines.length && !confirm(`The quotation on screen has ${qt.lines.length} item(s). Add these ${rows.length} to it?\n\n(Cancel = keep it as it is.)`)) return;
+  if (qt.id && !confirm(`${qt.no} is open. Add these ${rows.length} items to it? (Cancel, then + New quotation, to start a new one.)`)) return;
+  let added = 0, again = 0, noSku = 0;
+  for (const r of rows) {
     const fromSheet = r.by != null;    // the Quotation's Multiple search: its own Client Part No and Rate columns
-    const cpart = fromSheet ? (r.cpart || "").trim() : (r.asked || "").trim();
-    const rate = fromSheet && r.rate != null ? String(r.rate) : "";
-    qt.lines.push({ sku, part: r.product.part_number || "", desc: r.product.description || "", make: x.MAKE || "",
-                    cpart: cpart || r.product.part_number || "", qty: String(r.qty > 0 ? r.qty : 1), rate, days: "", wantSugg: rate === "" });
+    const cpart = String((fromSheet ? r.cpart : r.asked) || "").trim();
+    const rate = fromSheet && r.rate != null ? String(r.rate) : "", qty = String(r.qty > 0 ? r.qty : 1);
+    if (r.product && r.product.sku) {
+      const sku = r.product.sku.toUpperCase(), x = r.product.extra || {};
+      if (qt.lines.some((l) => l.sku === sku)) { again++; continue; }
+      qt.lines.push({ sku, part: r.product.part_number || "", desc: r.product.description || "", make: x.MAKE || "",
+                      cpart: cpart || r.product.part_number || "", qty, rate, days: "", wantSugg: rate === "" });
+    } else {
+      const desc = String(r.cdesc || r.product?.description || "").trim();
+      if (qt.lines.some((l) => !l.sku && qtNorm(l.cpart) === qtNorm(cpart) && (l.desc || "") === desc)) { again++; continue; }
+      qt.lines.push({ sku: "", part: "", desc, make: "", cpart, qty, rate, days: "" });
+      noSku++;
+    }
     added++;
   }
   qt.source = String(src.from || "").slice(0, 120);
@@ -7010,7 +7082,8 @@ async function sendToQuote(src) {
   qtKeep(); qtSetView("new"); qtPrices(); qtClientParts();
   const m = $("qt_msg"); m.className = "msg"; m.hidden = false;
   m.innerHTML = `Added <b>${added}</b> item${added === 1 ? "" : "s"} from ${esc(src.from)}.` + (again ? ` ${again} already in the quotation.` : "") +
-    (skip.length ? ` <b>${skip.length} row${skip.length === 1 ? "" : "s"} not added</b> (no product chosen): ${skip.map((r) => esc(r.label)).join(", ")}.` : "") +
+    (noSku ? ` <b>${noSku} without a product of ours</b> (“no SKU”): they stay on the quotation as the client wrote them. Pick our product on the line if there is one; ` +
+             `a blank rate prints 0.00.` : "") +
     " Check the rates (a blank rate is filled from this client's last rate, marked “suggested”), then Save.";
 }
 // Preview: the quotation as the client gets it (the layout of the current AEE quotation), in a new window to print / save as PDF
@@ -7023,32 +7096,37 @@ $("qt_preview").addEventListener("click", () => {
   const m2 = (v) => Number(v).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const rowsH = qt.lines.map((l, i) => {
     const inf = qt.info[l.sku] || {}, qty = Number(l.qty) || 0, rate = Number(l.rate) || 0;
-    const dl = inf.stock != null && inf.stock >= qty && qty > 0 ? "Ready" : (l.days ? `${esc(l.days)} days` : "On order");
-    return `<tr><td>${i + 1}</td><td style="text-align:left">${esc(l.desc)}</td><td>${esc(l.cpart || l.part)}</td><td>${esc(inf.hsn || "84314990")}</td><td>${esc(l.sku)}</td>` +
-      `<td>${num(qty)}</td><td style="text-align:right">${rate ? m2(rate) : ""}</td><td style="text-align:right">${rate ? m2(rate * qty) : ""}</td><td>${esc(l.make)}</td><td>${dl}</td></tr>`;
+    const st = l.sku && inf.stock != null && inf.stock >= qty && qty > 0 ? "Ready" : (l.days ? `${esc(l.days)} days` : "Not Ready");
+    return `<tr><td>${i + 1}</td><td>${esc(l.sku)}</td><td>${esc(l.cpart || l.part)}</td><td>${esc(l.desc)}</td><td>${esc(inf.hsn || "84314990")}</td>` +
+      `<td>${num(qty)}</td><td>${esc(l.make)}</td><td>${st}</td><td class="r">${m2(rate)}</td><td class="r">${m2(rate * qty)}</td></tr>`;
   }).join("");
-  const gstOn = $("qt_gst_on").checked;
+  const gstOn = $("qt_gst_on").checked, ref = $("qt_ref").value.trim();
+  const terms = [["Payment Terms", $("qt_pay").value], ["Delivery Terms", $("qt_prices").value], ["Freight Terms", $("qt_freight_t").value]]
+    .filter((x) => x[1].trim()).map(([k, v]) => `<div><b>${k}:</b> ${esc(v)}</div>`).join("");
   const html = `<!doctype html><html><head><meta charset="utf-8"><title>${qt.no ? esc(qt.no.replace(/\//g, "-")) : "Quotation " + esc(party)}</title><style>
-    body{font:12px Arial,sans-serif;color:#111;margin:24px} h1{font-size:18px;margin:0} .top{display:flex;justify-content:space-between;gap:20px;border-bottom:2px solid #14263d;padding-bottom:8px}
-    table{width:100%;border-collapse:collapse;margin-top:12px} th,td{border:1px solid #999;padding:5px;text-align:center;vertical-align:middle} th{background:#eef1f5}
-    .tot{margin-left:auto;width:300px;margin-top:10px} .tot td{border:0;text-align:right;padding:3px} .sample{color:#b42318;font-weight:bold}
-    @media print{.noprint{display:none}}</style></head><body>
-    <div class="noprint" style="margin-bottom:10px"><button onclick="print()">Print / Save as PDF</button>${qt.no ? "" : ' <span class="sample">Not saved yet: no quotation number</span>'}</div>
-    <div class="top"><div><h1>AGARWAL EARTHMOVING ENTERPRISES</h1><div>111-D, KAMLA NAGAR, DELHI - 110007</div><div>GST Number: 07AALPG2743F1ZW</div>
-      <div>Mobile: +91-9811376055, +91-9811589195</div></div>
-      <div style="text-align:right"><div style="font-size:16px;font-weight:bold;letter-spacing:2px">QUOTATION</div><div>Date: <b>${d($("qt_date").value)}</b></div>
-      <div>Quote Ref No.: <b${qt.no ? "" : ' class="sample"'}>${qt.no ? esc(qt.no) : "(not saved yet)"}</b></div>
-      <div class="sample">DRAFT - NOT APPROVED - DO NOT SEND</div><div>Indent No.: ${esc($("qt_ref").value)}</div><div>Valid until: <b>${d($("qt_valid").value)}</b></div></div></div>
-    <div style="margin-top:10px"><b>CLIENT NAME</b><div style="font-size:14px;font-weight:bold">${esc(party)}</div><div>${esc($("qt_city").value)}</div></div>
-    <table><thead><tr><th>S No.</th><th>Description</th><th>Part No</th><th>HSN</th><th>SKU Code</th><th>QTY</th><th>Unit Price</th><th>Total Price</th><th>Make</th><th>Delivery</th></tr></thead>
+    body{font:12px Arial,sans-serif;color:#111;margin:0;background:#fff} .page{border:1px solid #c4c6cc;margin:14px;padding:18px 22px}
+    .hd{display:flex;align-items:center;gap:18px;border-bottom:2px solid #14263d;padding-bottom:10px} .hd img{width:150px;height:auto} .hd h1{font-size:21px;margin:0 0 4px}
+    .ttl{text-align:center;font-size:16px;font-weight:bold;margin:14px 0 8px} .to{display:flex;justify-content:space-between;gap:20px;align-items:flex-start}
+    .meta td{padding:2px 8px 2px 0} table.items{width:100%;border-collapse:collapse;margin-top:12px;font-size:11px}
+    .items th,.items td{border:1px solid #aaa;padding:4px 5px;text-align:center;vertical-align:middle} .items th{background:#eef1f5} .items .r{text-align:right}
+    .tot{margin-left:auto;width:290px;margin-top:12px;border-collapse:collapse} .tot td{padding:3px 0} .tot td+td{text-align:right} .sample{color:#b42318;font-weight:bold}
+    @media print{.noprint{display:none} .page{margin:0}}</style></head><body>
+    <div class="noprint" style="margin:10px 14px 0"><button onclick="print()">Print / Save as PDF</button>${qt.no ? "" : ' <span class="sample">Not saved yet: no quotation number</span>'}</div>
+    <div class="page"><div class="sample" style="text-align:center;margin-bottom:6px">DRAFT - NOT APPROVED - DO NOT SEND</div>
+    <div class="hd"><img src="${location.origin}/logo.png" alt=""><div><h1>AGARWAL EARTHMOVING ENTERPRISES</h1><div>111-D KAMLA NAGAR, DELHI-110007</div>
+      <div>+91-9811376055, +91-9811589195</div><div>GSTIN: 07AALPG2743F1ZW</div></div></div>
+    <div class="ttl">QUOTATION</div>
+    <div class="to"><div>To<div style="font-size:15px;font-weight:bold;margin:3px 0">${esc(party)}</div><div>${esc($("qt_city").value)}</div></div>
+      <table class="meta"><tr><td>Quotation No.:</td><td><b${qt.no ? "" : ' class="sample"'}>${qt.no ? esc(qt.no) : "(not saved yet)"}</b></td></tr>
+        <tr><td>Date:</td><td><b>${d($("qt_date").value)}</b></td></tr><tr><td>Valid Until:</td><td><b>${d($("qt_valid").value)}</b></td></tr>
+        ${ref && ref !== qt.no ? `<tr><td>Your Ref.:</td><td><b>${esc(ref)}</b></td></tr>` : ""}</table></div>
+    <table class="items"><thead><tr><th>SI</th><th>SKU Code</th><th>Client Part No</th><th>Description</th><th>HSN</th><th>QTY</th><th>Client Make</th><th>Stock</th><th>Unit Price</th><th>Amount</th></tr></thead>
     <tbody>${rowsH}</tbody></table>
-    <table class="tot"><tr><td>Basic Amount:</td><td><b>${m2(t.sub)}</b></td></tr>` +
-    (t.disc ? `<tr><td>Discount (${num($("qt_disc").value)}%):</td><td>-${m2(t.disc)}</td></tr>` : "") +
-    (gstOn ? `<tr><td>GST @ 18%:</td><td>${m2(t.gst)}</td></tr>` : "") + (t.fr ? `<tr><td>Freight:</td><td>${m2(t.fr)}</td></tr>` : "") +
-    `<tr><td style="border-top:2px solid #111"><b>Final Amount:</b></td><td style="border-top:2px solid #111"><b>${m2(Math.round(t.total * 100) / 100)}</b></td></tr></table>
-    <div style="margin-top:14px"><b>TERMS &amp; CONDITION</b><div>1. PAYMENT :- ${esc($("qt_pay").value)}</div><div>2. PRICES :- ${esc($("qt_prices").value)}</div>
-      <div>3. FREIGHT :- ${esc($("qt_freight_t").value)}</div><div>4. GST :- ${gstOn ? "18% (included above)" : "Extra as actual"}</div></div>
-    <div style="margin-top:28px">Regards<br><b>${esc(me.full_name || me.username || "")}</b></div></body></html>`;
+    <table class="tot"><tr><td>Subtotal (pre-tax)</td><td>${m2(t.sub)}</td></tr><tr><td>Discount${t.disc ? ` (${num($("qt_disc").value)}%)` : ""}</td><td>${m2(t.disc)}</td></tr>
+      ${gstOn ? `<tr><td>GST 18%</td><td>${m2(t.gst)}</td></tr>` : `<tr><td>GST</td><td>Extra as actual</td></tr>`}<tr><td>Freight</td><td>${m2(t.fr)}</td></tr>
+      <tr><td style="border-top:2px solid #111;font-size:15px;padding-top:5px"><b>Total</b></td><td style="border-top:2px solid #111;font-size:15px;padding-top:5px"><b>${m2(Math.round(t.total * 100) / 100)}</b></td></tr></table>
+    <div style="margin-top:14px;line-height:1.7">${terms}</div>
+    <div style="margin-top:28px;text-align:right">Regards,<br><b>${esc((me.full_name || me.username || "").toUpperCase())}</b></div></div></body></html>`;
   const w = window.open("", "_blank");
   if (!w) { $("qt_warn").textContent = "The browser blocked the preview window: allow pop-ups for this site."; return; }
   w.document.write(html);

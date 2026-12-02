@@ -44,7 +44,7 @@ ACCOUNTS_PATHS = {"/", "/auth/me", "/auth/logout", "/auth/password", "/auth/logo
 # POSTs that only read (search, stock figures, reading a document): not written to the "who saved what" log
 READ_ONLY_POSTS = {"/products/stock", "/products/search/bulk", "/match", "/documents/extract-text",
                    "/invoices/extract", "/parts/suggest", "/purchase/reload", "/quotation/prices",
-                   "/quotation/client-parts", "/pricelists/preview"}
+                   "/quotation/client-parts", "/quotation/link-candidates", "/pricelists/preview"}
 
 
 def client_ip(request: Request) -> str:

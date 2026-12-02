@@ -153,14 +153,30 @@ def _check(conn, data: dict[str, Any]) -> tuple[dict, list[dict]]:
     info = suggest(conn, party, skus)["items"]
     lines = []
     for i, (x, sku) in enumerate(zip(raw, skus), start=1):
+        cpart = _txt(x.get("client_part"), 120)
+        if not sku:
+            # a "no SKU" line (2026-12-02, the user's wish): the client asked for it, we have no product for it (yet).
+            # It stays on the quotation as the client wrote it; a product can be linked to it later (link_candidates).
+            desc = _txt(x.get("description"), 300)
+            if not cpart and not desc:
+                raise QuoteError(f"Line {i}: no SKU, no client part no. and no description. Type one, or remove the line.")
+            what = cpart or desc[:30]
+            qty = _dec(x.get("qty"), f"Line {i} ({what}): qty", Decimal("0.001"), MAX_QTY)
+            rate = _dec(x.get("rate"), f"Line {i} ({what}): rate", Decimal(0), MAX_RATE, blank_ok=True)
+            lines.append({"line_no": i, "sku": "", "part_number": "", "description": desc, "make": "", "client_part": cpart,
+                          "hsn": _txt(x.get("hsn"), 20) or HSN_DEFAULT, "qty": qty, "rate": rate, "delivery": _txt(x.get("delivery"), 40),
+                          "stock_then": None, "cost_then": None, "last_rate_then": None})
+            continue
         p = prods.get(sku)
         if p is None:
-            raise QuoteError(f"Line {i}: {sku or 'no SKU'} is not in the item list.")
+            raise QuoteError(f"Line {i}: {sku} is not in the item list.")
         qty = _dec(x.get("qty"), f"Line {i} ({sku}): qty", Decimal("0.001"), MAX_QTY)
         rate = _dec(x.get("rate"), f"Line {i} ({sku}): rate", Decimal(0), MAX_RATE, blank_ok=True)
         inf = info.get(sku, {})
-        lines.append({"line_no": i, "sku": sku, "part_number": p["part_number"] or "", "description": p["description"] or "",
-                      "make": p["make"] or "", "client_part": _txt(x.get("client_part"), 120),
+        # the description as on the quotation (a line linked later keeps the client's words); none sent = the item list's
+        lines.append({"line_no": i, "sku": sku, "part_number": p["part_number"] or "",
+                      "description": _txt(x.get("description"), 300) or p["description"] or "",
+                      "make": p["make"] or "", "client_part": cpart,
                       "hsn": _txt(x.get("hsn"), 20) or HSN_DEFAULT, "qty": qty, "rate": rate, "delivery": _txt(x.get("delivery"), 40),
                       "stock_then": inf.get("stock"), "cost_then": (inf.get("last_cost") or {}).get("rate"),
                       "last_rate_then": (inf.get("last_sold_party") or {}).get("rate")})
@@ -187,7 +203,7 @@ def _remember(conn, head: dict, lines: list[dict]) -> None:
                     freight_terms = EXCLUDED.freight_terms, updated_at = now()""",
                  (pk, head["party"], head["city"], head["pay_terms"], head["price_terms"], head["freight_terms"]))
     for ln in lines:
-        if ln["client_part"] and ln["client_part"].upper() != ln["part_number"].upper():
+        if ln["sku"] and ln["client_part"] and ln["client_part"].upper() != ln["part_number"].upper():
             conn.execute("""INSERT INTO quote_client_parts (party_key, sku, client_part) VALUES (%s, %s, %s)
                             ON CONFLICT (party_key, sku) DO UPDATE SET client_part = EXCLUDED.client_part, updated_at = now()""",
                          (pk, ln["sku"], ln["client_part"]))
@@ -347,7 +363,9 @@ def register(conn, q: str = "", status: str = "", days: int | None = None, limit
                 hits.setdefault(ln["quotation_id"], []).append({"sku": ln["sku"], "part_number": ln["client_part"] or ln["part_number"],
                                                                 "qty": _n(ln["qty"]), "rate": _n(ln["rate"])})
     conn.commit()
-    return {"quotations": [{**_q_out(r), "items": r["items"], "hits": hits.get(r["id"], [])[:5]} for r in rows],
+    linkable = linkable_ids(conn, [r["id"] for r in rows if r["status"] != "old"])
+    return {"quotations": [{**_q_out(r), "items": r["items"], "hits": hits.get(r["id"], [])[:5], "linkable": r["id"] in linkable}
+                           for r in rows],
             "next_no": next_number(conn)}
 
 
@@ -395,6 +413,107 @@ def client_part_skus(conn, party: str, parts: list[str]) -> dict[str, dict[str, 
     return out
 
 
+# ---------------------------------------------------------------- "no SKU" lines: a product added later (2026-12-02)
+MIN_LINK_LEN = 4          # a client part no. shorter than this (after cleaning) is never matched: too many false hits
+_NORM_SQL = "regexp_replace(upper({}), '[^0-9A-Z]', '', 'g')"
+
+
+def link_candidates(conn, party: str, parts: list[str]) -> dict[str, list[dict[str, Any]]]:
+    """Read-only. For the client part numbers of "no SKU" lines: the products of our item list that are now there for
+    them. Matched by our Part No (spaces, dashes, dots and capitals don't count), or by the client part no. remembered
+    from an earlier quotation / price list. Nothing is changed here: the user links them with one click (link_lines)."""
+    norm = {p: _NOT_ALNUM.sub("", p.upper()) for p in parts if p and p.strip()}
+    keys = sorted({n for n in norm.values() if len(n) >= MIN_LINK_LEN})
+    if not keys:
+        return {}
+    prods = conn.execute(f"""SELECT DISTINCT ON (upper(sku)) upper(sku) AS sku, part_number, description, extra->>'MAKE' AS make,
+                                    {_NORM_SQL.format('part_number')} AS n
+                             FROM products WHERE is_active AND sku <> '' AND {_NORM_SQL.format('part_number')} = ANY(%s)
+                             ORDER BY upper(sku), id DESC""", (keys,)).fetchall()
+    conn.commit()
+    known = client_part_skus(conn, party, [p for p, n in norm.items() if n in keys])
+    extra = sorted({k["sku"] for k in known.values()} - {r["sku"] for r in prods})
+    more = {r["sku"]: r for r in conn.execute(
+        """SELECT DISTINCT ON (upper(sku)) upper(sku) AS sku, part_number, description, extra->>'MAKE' AS make FROM products
+           WHERE is_active AND upper(sku) = ANY(%s) ORDER BY upper(sku), id DESC""", (extra,)).fetchall()} if extra else {}
+    conn.commit()
+    by_sku = {r["sku"]: r for r in prods} | more
+    out: dict[str, list[dict[str, Any]]] = {}
+    for p, n in norm.items():
+        if n not in keys:
+            continue
+        c = [{"sku": r["sku"], "part_number": r["part_number"] or "", "description": r["description"] or "", "make": r["make"] or "",
+              "via": "part no."} for r in prods if r["n"] == n]
+        k = known.get(p)
+        if k and k["sku"] in by_sku and k["sku"] not in {x["sku"] for x in c}:
+            r = by_sku[k["sku"]]
+            c.append({"sku": r["sku"], "part_number": r["part_number"] or "", "description": r["description"] or "", "make": r["make"] or "",
+                      "via": "this client's earlier quotation" if k["this_client"] else "another client's quotation"})
+        if c:
+            out[p] = c
+    return out
+
+
+def linkable_ids(conn, ids: list[int]) -> set[int]:
+    """The quotations (of these) with a "no SKU" line whose client part no. is now a Part No in our item list."""
+    if not ids:
+        return set()
+    rows = conn.execute(f"""SELECT DISTINCT l.quotation_id FROM quotation_lines l JOIN quotations q ON q.id = l.quotation_id
+                            JOIN products p ON p.is_active AND p.sku <> ''
+                                 AND {_NORM_SQL.format('p.part_number')} = {_NORM_SQL.format('l.client_part')}
+                            WHERE l.quotation_id = ANY(%s) AND l.sku = '' AND q.status <> 'old'
+                              AND length({_NORM_SQL.format('l.client_part')}) >= %s""", (ids, MIN_LINK_LEN)).fetchall()
+    conn.commit()
+    return {r["quotation_id"] for r in rows}
+
+
+def link_lines(conn, qid: int, user: dict[str, Any] | None, links: list[dict[str, Any]]) -> dict[str, Any]:
+    """Our product for "no SKU" lines of a quotation that is no longer a draft (a draft is changed on screen and saved).
+    Only the SKU, our part no. and the make are filled in: the client part no., description, qty and rate stay as the
+    client got them (the user's rule). The client part no. is remembered for this client's next quotation."""
+    uname, admin = _who(user)
+    old = _load(conn, qid)
+    if old["status"] == "old":
+        raise QuoteError(f"{old['quote_no']} is an imported old quotation: it is read-only.", 409)
+    if old["status"] == "draft":
+        raise QuoteError(f"{old['quote_no']} is a draft: pick the product on screen, then Save.", 409)
+    _mine_or_admin(old, uname, admin, "change")
+    if not links:
+        raise QuoteError("Nothing to link.")
+    lines = {r["line_no"]: r for r in conn.execute("SELECT line_no, sku, client_part, description FROM quotation_lines WHERE quotation_id = %s",
+                                                    (qid,)).fetchall()}
+    skus = sorted({str(x.get("sku") or "").strip().upper() for x in links})
+    prods = {r["sku"]: r for r in conn.execute(
+        """SELECT DISTINCT ON (upper(sku)) upper(sku) AS sku, part_number, description, extra->>'MAKE' AS make FROM products
+           WHERE is_active AND upper(sku) = ANY(%s) ORDER BY upper(sku), id DESC""", (skus,)).fetchall()}
+    conn.commit()
+    todo = []
+    for x in links:
+        n, sku = int(x.get("line_no") or 0), str(x.get("sku") or "").strip().upper()
+        ln = lines.get(n)
+        if not ln:
+            raise QuoteError(f"{old['quote_no']} has no line {n}.", 404)
+        if ln["sku"]:
+            raise QuoteError(f"Line {n} already has our product {ln['sku']}.", 409)
+        if sku not in prods:
+            raise QuoteError(f"Line {n}: {sku or 'no SKU'} is not in the item list.")
+        todo.append((n, ln, prods[sku]))
+    pk = party_key(old["party"])
+    with conn.transaction():
+        for n, ln, p in todo:
+            conn.execute("""UPDATE quotation_lines SET sku = %s, part_number = %s, make = %s,
+                            description = CASE WHEN description = '' THEN %s ELSE description END
+                            WHERE quotation_id = %s AND line_no = %s AND sku = ''""",
+                         (p["sku"], p["part_number"] or "", p["make"] or "", p["description"] or "", qid, n))
+            if ln["client_part"] and ln["client_part"].upper() != (p["part_number"] or "").upper():
+                conn.execute("""INSERT INTO quote_client_parts (party_key, sku, client_part) VALUES (%s, %s, %s)
+                                ON CONFLICT (party_key, sku) DO UPDATE SET client_part = EXCLUDED.client_part, updated_at = now()""",
+                             (pk, p["sku"], ln["client_part"]))
+        _event(conn, qid, uname, "products linked", "; ".join(f"line {n} {ln['client_part'] or ln['description'][:30]} → {p['sku']}"
+                                                             for n, ln, p in todo))
+    return {"status": "ok", "quotation": get(conn, qid), "linked": len(todo)}
+
+
 # ================================================================ approval and sending (step 2)
 SEND_VIA = ("whatsapp", "email", "other")
 
@@ -439,17 +558,20 @@ def below_cost(conn, qid: int) -> list[dict[str, Any]]:
 
 
 def submit(conn, qid: int, user: dict[str, Any] | None) -> dict[str, Any]:
-    """Draft -> pending: sent to the admin for approval. Every line needs a rate."""
+    """Draft -> pending: sent to the admin for approval. Every line of OUR items needs a rate; a "no SKU" line may stay
+    without one (printed 0.00: not quoted), but at least one line must have a rate."""
     uname, admin = _who(user)
     old = _load(conn, qid)
     if old["status"] != "draft":
         raise QuoteError(f"{old['quote_no']} is {old['status']}, not a draft.", 409)
     _mine_or_admin(old, uname, admin, "send")
-    missing = [r["line_no"] for r in conn.execute(
-        "SELECT line_no FROM quotation_lines WHERE quotation_id = %s AND (rate IS NULL OR rate <= 0) ORDER BY line_no", (qid,)).fetchall()]
+    rows = conn.execute("SELECT line_no, sku, rate FROM quotation_lines WHERE quotation_id = %s ORDER BY line_no", (qid,)).fetchall()
     conn.commit()
+    missing = [r["line_no"] for r in rows if r["sku"] and not (r["rate"] and r["rate"] > 0)]
     if missing:
         raise QuoteError(f"Type the rate of line{'s' if len(missing) > 1 else ''} {', '.join(map(str, missing))} first.")
+    if not any(r["rate"] and r["rate"] > 0 for r in rows):
+        raise QuoteError("No line has a rate: type at least one rate first.")
     with conn.transaction():
         conn.execute("""UPDATE quotations SET status = 'pending', submitted_at = now(), submitted_by = %s, returned_note = '',
                         updated_at = now() WHERE id = %s""", (uname, qid))
@@ -478,7 +600,8 @@ def approve(conn, qid: int, user: dict[str, Any] | None, note: str = "", to_pric
     if to_price_list:
         from app import price_list
         rows = [{"sku": ln["sku"], "rate": ln["rate"], "client_part": ln["client_part"]} for ln in conn.execute(
-            "SELECT sku, rate, client_part FROM quotation_lines WHERE quotation_id = %s AND rate > 0 ORDER BY line_no", (qid,)).fetchall()]
+            "SELECT sku, rate, client_part FROM quotation_lines WHERE quotation_id = %s AND rate > 0 AND sku <> '' ORDER BY line_no",
+            (qid,)).fetchall()]
         # a rate imported from the client's own list (Excel) and still valid is their contract: a quotation doesn't change it
         contract = {x["sku"] for x in conn.execute(
             """SELECT sku FROM price_list WHERE party_key = %s AND source LIKE 'Excel:%%'
@@ -761,8 +884,9 @@ def stats(conn, days: int | None = 90) -> dict[str, Any]:
     return out
 
 
-COMPANY = {"name": "AGARWAL EARTHMOVING ENTERPRISES", "addr": "111-D, KAMLA NAGAR, DELHI - 110007",
-           "gst": "GST Number: 07AALPG2743F1ZW", "phone": "Mobile: +91-9811376055, +91-9811589195"}
+COMPANY = {"name": "AGARWAL EARTHMOVING ENTERPRISES", "addr": "111-D KAMLA NAGAR, DELHI-110007",
+           "phone": "+91-9811376055, +91-9811589195", "gst": "GSTIN: 07AALPG2743F1ZW"}
+LOGO = __import__("pathlib").Path(__file__).parent / "static" / "logo.png"
 
 
 def _l1(v: Any) -> str:
@@ -783,8 +907,22 @@ def _money(v: Any) -> str:
     return ("-" if neg else "") + s
 
 
+def stock_text(delivery: str | None) -> str:
+    """The Stock column: Ready, the days typed, else Not Ready (the user's sample quotation)."""
+    d = (delivery or "").strip()
+    if d.lower() in ("", "on order"):
+        return "Not Ready"
+    return "Ready" if d.lower() == "ready" else d
+
+
+PDF_HEADS = ("SI", "SKU Code", "Client Part No", "Description", "HSN", "QTY", "Client Make", "Stock", "Unit Price", "Amount")
+
+
 def pdf(conn, qid: int) -> tuple[bytes, str]:
-    """The quotation as a PDF file (bytes, file name). Not approved yet: "DRAFT - NOT APPROVED" across the top."""
+    """The quotation as a PDF file (bytes, file name), in the layout of the user's sample (AEE/ENQ/26-27/8447, 2026-12-02):
+    the logo and the company at the top, To / quotation no. / dates, the items, the totals, the terms.
+    A line without a rate prints 0.00 (not quoted); a "no SKU" line has an empty SKU Code.
+    Not approved yet: "DRAFT - NOT APPROVED" across the top."""
     from fpdf import FPDF
     from fpdf.fonts import FontFace
     q = get(conn, qid)
@@ -792,89 +930,116 @@ def pdf(conn, qid: int) -> tuple[bytes, str]:
     conn.commit()
     sign = "" if q["status"] == "old" else (maker["full_name"] if maker and maker["full_name"] else q["created_by"]) or ""
     d = lambda iso: "-".join(reversed(iso.split("-"))) if iso else ""  # noqa: E731
-    doc = FPDF(format="A4", unit="mm")
-    doc.set_auto_page_break(True, margin=14)
-    doc.set_margins(10, 10, 10)
+
+    class Doc(FPDF):
+        def header(self):                       # the thin frame around every page, as on the sample
+            self.set_draw_color(190, 192, 200)
+            self.set_line_width(0.3)
+            self.rect(6, 6, 198, 285)
+
+    doc = Doc(format="A4", unit="mm")
+    doc.set_auto_page_break(True, margin=12)
+    doc.set_margins(12, 10, 12)
     doc.add_page()
     # only a draft / waiting quotation is marked; an imported old one prints like the original (the user's wish)
     mark = "DRAFT - NOT APPROVED - DO NOT SEND" if q["status"] in ("draft", "pending") else ""
     if mark:
         doc.set_text_color(180, 35, 24)
-        doc.set_font("Helvetica", "B", 12)
-        doc.cell(0, 7, _l1(mark), align="C", new_x="LMARGIN", new_y="NEXT")
+        doc.set_font("Helvetica", "B", 11)
+        doc.cell(0, 6, _l1(mark), align="C", new_x="LMARGIN", new_y="NEXT")
         doc.set_text_color(0, 0, 0)
-    top = doc.get_y()
-    doc.set_font("Helvetica", "B", 15)
-    doc.cell(120, 7, COMPANY["name"], new_x="LMARGIN", new_y="NEXT")
-    doc.set_font("Helvetica", "", 9)
-    for line in (COMPANY["addr"], COMPANY["gst"], COMPANY["phone"]):
-        doc.cell(120, 4.6, line, new_x="LMARGIN", new_y="NEXT")
-    yl = doc.get_y()
-    doc.set_xy(130, top)
-    doc.set_font("Helvetica", "B", 14)
-    doc.cell(70, 7, "QUOTATION", align="R", new_x="LEFT", new_y="NEXT")
-    doc.set_font("Helvetica", "", 9)
-    for k, v in (("Date", d(q["quote_date"])), ("Quote Ref No.", q["quote_no"]), ("Indent No.", q["ref"]), ("Valid until", d(q["valid_until"]))):
-        doc.set_x(130)
-        doc.cell(70, 4.6, _l1(f"{k}: {v}"), align="R", new_x="LEFT", new_y="NEXT")
-    doc.set_y(max(yl, doc.get_y()) + 2)
+    top = doc.get_y() + 1
+    x0 = 12
+    if LOGO.exists():
+        doc.image(str(LOGO), x=12, y=top, w=40)
+        x0 = 57
+    doc.set_xy(x0, top + 1)
+    doc.set_font("Helvetica", "B", 16)
+    doc.cell(0, 8, COMPANY["name"], new_x="LMARGIN", new_y="NEXT")
+    doc.set_font("Helvetica", "", 9.5)
+    for line in (COMPANY["addr"], COMPANY["phone"], COMPANY["gst"]):
+        doc.set_x(x0)
+        doc.cell(0, 4.6, line, new_x="LMARGIN", new_y="NEXT")
+    y = max(top + 21, doc.get_y()) + 3
     doc.set_draw_color(20, 38, 61)
-    doc.set_line_width(0.5)
-    doc.line(10, doc.get_y(), 200, doc.get_y())
-    doc.ln(3)
-    doc.set_font("Helvetica", "B", 9)
-    doc.cell(0, 5, "CLIENT NAME", new_x="LMARGIN", new_y="NEXT")
-    doc.set_font("Helvetica", "B", 11)
-    doc.multi_cell(0, 5.5, _l1(q["party"]), new_x="LMARGIN", new_y="NEXT")
-    if q["city"]:
-        doc.set_font("Helvetica", "", 9)
-        doc.cell(0, 5, _l1(q["city"]), new_x="LMARGIN", new_y="NEXT")
+    doc.set_line_width(0.6)
+    doc.line(12, y, 198, y)
+    doc.set_y(y + 4)
+    doc.set_font("Helvetica", "B", 13)
+    doc.cell(0, 7, "QUOTATION", align="C", new_x="LMARGIN", new_y="NEXT")
     doc.ln(2)
+    y0 = doc.get_y()
+    doc.set_font("Helvetica", "", 9.5)
+    doc.cell(110, 5, "To", new_x="LMARGIN", new_y="NEXT")
+    doc.set_font("Helvetica", "B", 12)
+    doc.multi_cell(110, 6, _l1(q["party"]), new_x="LMARGIN", new_y="NEXT")
+    if q["city"]:
+        doc.set_font("Helvetica", "", 9.5)
+        doc.cell(110, 5, _l1(q["city"]), new_x="LMARGIN", new_y="NEXT")
+    y_left = doc.get_y()
+    doc.set_y(y0)
+    for k, v in (("Quotation No.:", q["quote_no"]), ("Date:", d(q["quote_date"])), ("Valid Until:", d(q["valid_until"])),
+                 ("Your Ref.:", q["ref"] if q["ref"] and q["ref"] != q["quote_no"] else "")):
+        if not v:
+            continue
+        doc.set_x(132)
+        doc.set_font("Helvetica", "", 9.5)
+        doc.cell(26, 5.5, k)
+        doc.set_font("Helvetica", "B", 9.5)
+        doc.cell(40, 5.5, _l1(v), new_x="LMARGIN", new_y="NEXT")
+    doc.set_y(max(y_left, doc.get_y()) + 4)
     doc.set_line_width(0.2)
-    doc.set_draw_color(150, 150, 150)
-    doc.set_font("Helvetica", "", 8)
-    heads = ("S No.", "Description", "Part No", "HSN", "SKU Code", "QTY", "Unit Price", "Total Price", "Make", "Delivery")
-    with doc.table(col_widths=(9, 44, 27, 16, 18, 11, 20, 22, 12, 11), line_height=4.4, first_row_as_headings=True,
-                   text_align=("CENTER", "LEFT", "CENTER", "CENTER", "CENTER", "CENTER", "RIGHT", "RIGHT", "CENTER", "CENTER"),
+    doc.set_draw_color(160, 160, 165)
+    doc.set_font("Helvetica", "", 7.5)
+    with doc.table(col_widths=(7, 19, 31, 34, 15, 9, 18, 16, 17, 20), line_height=4.6, first_row_as_headings=True,
+                   text_align=("CENTER",) * 8 + ("RIGHT", "RIGHT"), padding=1.2,
                    headings_style=FontFace(emphasis="BOLD", fill_color=(238, 241, 245))) as t:
         r = t.row()
-        for h in heads:
-            r.cell(h)
+        for h in PDF_HEADS:
+            r.cell(h, align="C")
         for ln in q["lines"]:
-            rate, qty = ln["rate"], ln["qty"]
+            rate, qty = Decimal(str(ln["rate"] or 0)), Decimal(str(ln["qty"]))
             r = t.row()
-            for v in (ln["line_no"], ln["description"], ln["client_part"] or ln["part_number"], ln["hsn"], ln["sku"], qty,
-                      _money(rate) if rate is not None else "", _money(Decimal(str(rate)) * Decimal(str(qty))) if rate is not None else "",
-                      ln["make"], ln["delivery"] or "On order"):
+            for v in (ln["line_no"], ln["sku"], ln["client_part"] or ln["part_number"], ln["description"], ln["hsn"], ln["qty"],
+                      ln["make"], stock_text(ln["delivery"]), _money(rate), _money(rate * qty)):
                 r.cell(_l1(v))
     sub = Decimal(str(q["subtotal"]))
     disc = sub * Decimal(str(q["disc_pct"])) / 100
     net = sub - disc
     gst = net * GST_DEFAULT / 100 if q["gst_on"] else Decimal(0)
-    rows = [("Basic Amount:", _money(sub))]
-    if disc:
-        rows.append((f"Discount ({q['disc_pct']}%):", "-" + _money(disc)))
-    if q["gst_on"]:
-        rows.append(("GST @ 18%:", _money(gst)))
-    if q["freight"]:
-        rows.append(("Freight:", _money(q["freight"])))
-    rows.append(("Final Amount:", _money(q["total"])))
-    doc.ln(2)
-    for i, (k, v) in enumerate(rows):
-        last = i == len(rows) - 1
-        doc.set_font("Helvetica", "B" if last else "", 10 if last else 9)
-        doc.set_x(120)
-        doc.cell(45, 5.5, k, align="R")
-        doc.cell(35, 5.5, v, align="R", new_x="LMARGIN", new_y="NEXT")
+    rows = [("Subtotal (pre-tax)", _money(sub)),
+            (f"Discount ({_n(q['disc_pct'])}%)" if q["disc_pct"] else "Discount", _money(disc)),
+            ("GST 18%", _money(gst)) if q["gst_on"] else ("GST", "Extra as actual"),
+            ("Freight", _money(q["freight"]))]
     doc.ln(4)
-    doc.set_font("Helvetica", "B", 9)
-    doc.cell(0, 5, "TERMS & CONDITION", new_x="LMARGIN", new_y="NEXT")
-    doc.set_font("Helvetica", "", 9)
-    for i, (k, v) in enumerate((("PAYMENT", q["pay_terms"]), ("PRICES", q["price_terms"]), ("FREIGHT", q["freight_terms"]),
-                                ("GST", "18% (included above)" if q["gst_on"] else "Extra as actual")), start=1):
-        doc.cell(0, 4.8, _l1(f"{i}. {k} :- {v or '-'}"), new_x="LMARGIN", new_y="NEXT")
-    doc.ln(8)
-    doc.cell(0, 5, "Regards", new_x="LMARGIN", new_y="NEXT")
-    doc.set_font("Helvetica", "B", 9)
-    doc.cell(0, 5, _l1(sign), new_x="LMARGIN", new_y="NEXT")
+    if doc.get_y() > 245:
+        doc.add_page()
+    doc.set_font("Helvetica", "", 9.5)
+    for k, v in rows:
+        doc.set_x(128)
+        doc.cell(40, 5.5, _l1(k))
+        doc.cell(30, 5.5, v, align="R", new_x="LMARGIN", new_y="NEXT")
+    doc.set_draw_color(20, 20, 20)
+    doc.set_line_width(0.4)
+    doc.line(128, doc.get_y() + 0.5, 198, doc.get_y() + 0.5)
+    doc.ln(1.5)
+    doc.set_x(128)
+    doc.set_font("Helvetica", "B", 12)
+    doc.cell(40, 7, "Total")
+    doc.cell(30, 7, _money(q["total"]), align="R", new_x="LMARGIN", new_y="NEXT")
+    doc.ln(5)
+    for k, v in (("Payment Terms:", q["pay_terms"]), ("Delivery Terms:", q["price_terms"]), ("Freight Terms:", q["freight_terms"])):
+        if not v:
+            continue
+        doc.set_font("Helvetica", "B", 9.5)
+        doc.cell(29, 5.2, k)
+        doc.set_font("Helvetica", "", 9.5)
+        doc.cell(0, 5.2, _l1(v), new_x="LMARGIN", new_y="NEXT")
+    doc.ln(10)
+    if doc.get_y() > 270:
+        doc.add_page()
+    doc.set_font("Helvetica", "", 9.5)
+    doc.cell(0, 5, "Regards,", align="R", new_x="LMARGIN", new_y="NEXT")
+    doc.set_font("Helvetica", "B", 9.5)
+    doc.cell(0, 5, _l1(sign.upper()), align="R", new_x="LMARGIN", new_y="NEXT")
     return bytes(doc.output()), q["quote_no"].replace("/", "-") + ".pdf"
