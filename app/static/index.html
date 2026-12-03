@@ -4605,7 +4605,8 @@ function renderReorder() {
   const card = (v, cls, label, sub, tab, show) =>
     `<button class="c-${v ? cls : "ok"}" data-rot="${tab}" data-rof="${show || ""}"><b>${num(v)}</b>${esc(label)}<small>${esc(sub)}</small></button>`;
   $("ro_cards").innerHTML = [
-    card(n(null, "short"), "bad", "Short for customer orders", "open orders need more than the stock: buy first", roTab === "on" || roTab === "how" ? "local" : roTab, "short"),
+    card(n(null, "short"), "bad", "Short for customer orders", `buy first: ${num(n("local", "short"))} local · ${num(n("import", "short"))} import`,
+      roTab === "import" || !n("local", "short") ? "import" : "local", "short"),
     card(n("local"), "warn", "Local purchase", "items to buy in India", "local", ""),
     card(n("import"), "warn", "Import", `items to order abroad${vis.filter((r) => r.bridge).length ? ` · ${vis.filter((r) => r.bridge).length} need a local buy first` : ""}`, "import", ""),
     card(S.on_order, S.late ? "bad" : "warn", "On order", S.late ? `${S.late} late (past the expected date)` : "ordered, not yet in", "on", ""),

@@ -108,6 +108,47 @@ def test_ordered_counts_as_on_order_then_closes_when_it_comes(data):
         ro.set_status(data, m["id"], "cancelled", ADMIN)                         # not open any more
 
 
+def test_moq_and_on_order_of_an_item_not_listed(data):
+    data.execute("""UPDATE products SET extra = extra || '{"MOQ": "50"}' WHERE sku = 'AE1'""")
+    data.commit()
+    assert rows(data)["AE1"]["suggested"] == 50                                  # 35 rounded up to the MOQ
+    # an item that is not on the list (never sold, nothing owed) still shows its name on "On order"
+    ro.mark_ordered(data, {"sku": "AE6", "qty": 4, "kind": "import", "supplier": "FAR LTD"}, ADMIN)
+    (o,) = ro.build(data, today=TODAY)["on_order"]
+    assert (o["sku"], o["description"], o["part_number"], o["kind"]) == ("AE6", "Oil Filter", "P-AE6", "import")
+    # all of it came: off "On order" at once (closed at the next In/Out read)
+    move(data, "AE6", "In", date.today(), 4, party="FAR LTD", ref="F-2")
+    data.commit()
+    assert ro.build(data, today=TODAY)["on_order"] == [] and ro.build(data, today=TODAY)["summary"]["on_order"] == 0
+
+
+def test_api(data, monkeypatch):
+    from contextlib import contextmanager
+
+    from fastapi.testclient import TestClient
+
+    from app import api, auth_web
+
+    @contextmanager
+    def conn():
+        yield data
+    monkeypatch.setattr(api, "connect", conn)
+    monkeypatch.setattr(auth_web, "_connect", conn)
+    c = TestClient(api.app)
+    r = c.get("/reorder")
+    assert r.status_code == 200 and {x["sku"] for x in r.json()["rows"]} >= {"AE1", "AE2", "AE3"}
+    assert c.get("/reorder", params={"days": 5}).status_code == 422
+    assert c.post("/reorder/ordered", json={"sku": "AE1", "qty": 0, "kind": "local"}).status_code == 422
+    r = c.post("/reorder/ordered", json={"sku": "AE1", "qty": 35, "kind": "local", "supplier": "LOCAL CO",
+                                         "expected_date": TODAY.isoformat()})
+    assert r.status_code == 200
+    mid = r.json()["id"]
+    assert c.get("/reorder").json()["summary"]["on_order"] == 1
+    assert c.post(f"/reorder/ordered/{mid}/lost").status_code == 422
+    assert c.post(f"/reorder/ordered/{mid}/received").status_code == 200
+    assert c.post(f"/reorder/ordered/{mid}/cancelled").status_code == 409            # already closed
+
+
 def test_checks(data):
     with pytest.raises(ro.ReorderError, match="ITEM LIST"):
         ro.mark_ordered(data, {"sku": "ZZ1", "qty": 1, "kind": "local"}, ADMIN)

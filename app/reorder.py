@@ -76,7 +76,7 @@ def _arrivals(conn, marks: list[dict[str, Any]]) -> dict[int, Decimal]:
     if not marks:
         return {}
     skus = sorted({m["sku"] for m in marks})
-    since = min(m["ordered_at"] for m in marks).date()
+    since = min(_day(m) for m in marks)
     came: dict[str, list[list]] = defaultdict(list)     # sku -> [[date, qty left], ...]
     for r in conn.execute("""SELECT sku, move_date, qty, party, ref FROM stock_moves WHERE direction = 'In' AND qty > 0
                              AND sku = ANY(%s) AND move_date >= %s ORDER BY move_date, sheet_row""", (skus, since)).fetchall():
@@ -86,7 +86,7 @@ def _arrivals(conn, marks: list[dict[str, Any]]) -> dict[int, Decimal]:
     for m in sorted(marks, key=lambda x: (x["ordered_at"], x["id"])):
         need, got = m["qty"], Decimal(0)
         for c in came.get(m["sku"], []):
-            if c[1] <= 0 or c[0] < m["ordered_at"].date():
+            if c[1] <= 0 or c[0] < _day(m):
                 continue
             take = min(c[1], need - got)
             c[1] -= take
@@ -95,6 +95,11 @@ def _arrivals(conn, marks: list[dict[str, Any]]) -> dict[int, Decimal]:
                 break
         out[m["id"]] = got
     return out
+
+
+def _day(m: dict[str, Any]) -> date:
+    """The day a mark was made, in this computer's time zone (the database answers in UTC: 1 am in India is the day before)."""
+    return m["ordered_at"].astimezone().date()
 
 
 def _open_marks(conn) -> list[dict[str, Any]]:
@@ -288,18 +293,23 @@ def build(conn, today: date | None = None, **given: Any) -> dict[str, Any]:
     order = {"short": 0, "regular": 1, "watch": 2}
     rows.sort(key=lambda r: (order[r["group"]], -(r["owed"] or 0) + (r["stock"] or 0), -r["daily"]))
 
-    info = {r["sku"]: r for r in rows}
+    # On order: every open mark still waiting for goods (one whose goods all came is closed at the next In/Out read)
+    waiting = [m for m in marks if got.get(m["id"], Decimal(0)) < m["qty"]]
+    names = {r["sku"]: r for r in conn.execute(
+        """SELECT DISTINCT ON (upper(sku)) upper(sku) AS sku, part_number, description FROM products
+           WHERE upper(sku) = ANY(%s) ORDER BY upper(sku), is_active DESC, id DESC""",
+        (sorted({m["sku"] for m in waiting}),)).fetchall()} if waiting else {}
     on_list = []
-    for m in marks:
-        p = prod.get(m["sku"]) or {}
+    for m in waiting:
+        p = names.get(m["sku"]) or {}
         arrived = got.get(m["id"], Decimal(0))
         late = (today - m["expected_date"]).days if m["expected_date"] and m["expected_date"] < today else 0
-        on_list.append({"id": m["id"], "sku": m["sku"], "part_number": (p.get("part_number") if p else "") or "",
-                        "description": (p.get("description") if p else "") or "", "kind": m["kind"],
+        on_list.append({"id": m["id"], "sku": m["sku"], "part_number": p.get("part_number") or "",
+                        "description": p.get("description") or "", "kind": m["kind"],
                         "supplier": m["supplier"], "qty": _n(m["qty"]), "arrived": _n(arrived),
-                        "left": _n(max(m["qty"] - arrived, Decimal(0))), "expected_date": m["expected_date"].isoformat()
+                        "left": _n(m["qty"] - arrived), "expected_date": m["expected_date"].isoformat()
                         if m["expected_date"] else None, "late_days": late, "note": m["note"], "ordered_by": m["ordered_by"],
-                        "ordered_at": m["ordered_at"].isoformat(), "still_listed": m["sku"] in info})
+                        "ordered_at": m["ordered_at"].astimezone().isoformat()})
     count = lambda k, g=None: sum(1 for r in rows if r["kind"] == k and (g is None or r["group"] == g))  # noqa: E731
     return {"as_of": datetime.now().astimezone().isoformat(), "settings": {**s, "days_used": days, "regular_months": regular_min},
             "rows": rows, "on_order": on_list,
