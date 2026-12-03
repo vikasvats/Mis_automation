@@ -676,6 +676,7 @@ def picklist(conn, order_number: str) -> dict[str, Any]:
             "repl_no": ex.get("REPL. NO.", ""), "description": ln["description"] or (p or {}).get("description") or "",
             "make": ln["make"] or ex.get("MAKE", ""), "location": ex.get("LOCATION", ""),
             "unit_price": _n(ln["unit_price"]), "ordered": _n(ln["ordered_qty"]), "sent": _n(ln["sent"]),
+            "quoted": _n(ln.get("quoted_qty")),
             "to_send": _n(to_send), "stock": _n(stock.get(ln["sku"].upper())), "free": _n(free),
             "pick": _n(pick), "status": status,
             # short = what has to be bought for this order (to send - free now); buying = on the Local Purchase list

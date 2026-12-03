@@ -2939,19 +2939,25 @@ async function showOrderDetails(id) {
   if (!det.isConnected) return;
   if (!r.ok) { det.innerHTML = `<td colspan="10" class="hint">Could not load this order: ${esc(detailText(r.data.detail) || "error")}</td>`; return; }
   const o = r.data;
+  // A punched order: its items as Order_Log has them NOW (changed in the platform or in the sheet), each with what went Out
+  let cur = null;
+  if (o.status === "sent" && o.order_number) {
+    try { cur = await api(`/picklist?order=${encodeURIComponent(o.order_number)}`); } catch { cur = null; }
+    if (!det.isConnected) return;
+  }
   const info = [["Order date", fmtDate(o.order_date)], ["PO date", fmtDate(o.po_date)], ["Enquiry", o.enquiry_number],
     ["Order_Log rows", o.sheet_first_row ? `from row ${o.sheet_first_row}` : "—"],
     ["Sent", o.sent_at ? new Date(o.sent_at).toLocaleString("en-IN") : "not sent"], ["Tries", o.attempts]];
   det.innerHTML = `<td colspan="10"><div class="rec-box">
     <div class="rec-info">${info.map(([k, v]) => `<span><small>${k}</small>${esc(v ?? "—")}</span>`).join("")}</div>
-    <table><thead><tr><th title="Out in In/Out (Manual)1: ✓ all sent · ◐ part sent · • nothing yet">Sent</th><th>#</th><th>SKU Code</th><th>Part No.</th><th>Description</th><th>Make</th>
+    ${cur && cur.lines && cur.lines.length ? orderNowHtml(o, cur) : `<table><thead><tr><th title="Out in In/Out (Manual)1: ✓ all sent · ◐ part sent · • nothing yet">Sent</th><th>#</th><th>SKU Code</th><th>Part No.</th><th>Description</th><th>Make</th>
       <th class="num">Quoted</th><th class="num">Received</th><th class="num">Unit Price</th><th class="num">Amount</th></tr></thead>
     <tbody>${o.lines.map((l) => `<tr><td data-osent="${o.sheet_first_row ? o.sheet_first_row + l.line_no - 1 : ""}" data-sku="${esc(l.sku)}"><span class="hint">…</span></td>
       <td>${l.line_no}</td><td><b>${esc(l.sku)}</b>${bomTag(l.sku)}</td><td>${esc(l.part_number)}</td>
       <td class="desc">${esc(l.description)}</td><td>${esc(l.make)}</td><td class="num">${money(l.quoted_qty)}</td>
       <td class="num">${money(l.received_qty)}</td><td class="num">${money(l.unit_price)}</td>
       <td class="num">${money(Number(l.received_qty) * Number(l.unit_price))}</td></tr>`).join("")}
-      <tr><td colspan="9" class="num"><b>Total</b></td><td class="num"><b>${money(o.total)}</b></td></tr></tbody></table>
+      <tr><td colspan="9" class="num"><b>Total</b></td><td class="num"><b>${money(o.total)}</b></td></tr></tbody></table>`}
     ${o.error ? `<div class="warn">Last error: ${esc(o.error)}</div>` : ""}${o.warning ? `<div class="warn">⚠ ${esc(o.warning)}</div>` : ""}
     ${o.status === "sent" && o.order_number ? `<div class="bar" style="margin:10px 0 0">
       <button class="primary" data-oedit="${esc(o.order_number)}" title="Change the client, PO, items, cancel or add items: written straight to Order_Log">✎ Edit in Order_Log</button>
@@ -2962,7 +2968,40 @@ async function showOrderDetails(id) {
       <button data-reenter="${o.id}" title="Order_Log is read first, then Punch Order is filled with this order to correct and punch again">✎ Edit &amp; punch again</button>
       <span class="hint">${isRemoved(o) ? "Fills Punch Order with this order to correct it." : "Order_Log is read first. The platform never deletes sheet rows."}</span></div>` : ""}
   </div></td>`;
-  orderSentMarks(det, o);
+  if (!cur) orderSentMarks(det, o);
+}
+// The Sent mark of an Order_Log item: ✓ all out (with dates) · ◐ part · • nothing yet · closed. A line closed with a note
+// starting "Sent as" (sent under another SKU, e.g. 10 loose belts for 5 sets) counts as out.
+function orderNowMark(l) {
+  if (l.status === "closed") return /^sent as/i.test(l.closed_note || "")
+    ? `<span class="ost done" title="${esc(l.closed_note)}">✓</span><div class="sup">${esc(l.closed_note)}</div>`
+    : `<span class="chip" title="${esc(l.closed_note || "closed")}">closed</span><div class="sup">${esc(l.closed_note || "")}</div>`;
+  const ordered = Number(l.ordered) || 0, sent = Number(l.sent) || 0;
+  return (sent >= ordered && ordered > 0 ? `<span class="ost done" title="All sent">✓</span>`
+    : sent > 0 ? `<span class="ost part" title="Part sent: ${num(sent)} of ${num(ordered)}">◐</span> <span class="sup">${num(sent)} of ${num(ordered)}</span>`
+    : `<span class="ost none" title="Nothing sent yet">•</span>`) + sentDates(l);
+}
+function orderNowHtml(o, cur) {
+  // the punched line on the same Order_Log row (rows are written in order, from sheet_first_row)
+  const punched = new Map(o.sheet_first_row ? o.lines.map((p) => [o.sheet_first_row + p.line_no - 1, p]) : []);
+  let changed = 0, total = 0;
+  const rows = cur.lines.map((l, i) => {
+    const p = punched.get(l.sheet_row);
+    const was = !p ? (o.sheet_first_row ? "added after punching" : "")
+      : String(p.sku).toUpperCase() !== String(l.sku).toUpperCase() || Number(p.received_qty) !== Number(l.ordered) ||
+        Number(p.unit_price) !== Number(l.unit_price) ? `was ${esc(p.sku)} × ${num(p.received_qty)} @ ${money(p.unit_price)}` : "";
+    if (was) changed++;
+    if (!l.cancelled) total += Number(l.ordered) * Number(l.unit_price || 0);
+    return `<tr${l.cancelled ? ` class="closed"` : ""}><td>${orderNowMark(l)}</td><td>${i + 1}</td>
+      <td><b>${esc(l.sku)}</b>${bomTag(l.sku)}${was ? `<div class="sup">${was}</div>` : ""}</td><td>${esc(l.part_number)}</td>
+      <td class="desc">${esc(l.description)}</td><td>${esc(l.make)}</td><td class="num">${l.quoted == null ? "" : money(l.quoted)}</td>
+      <td class="num">${money(l.ordered)}</td><td class="num">${money(l.unit_price)}</td>
+      <td class="num">${money(Number(l.ordered) * Number(l.unit_price || 0))}</td></tr>`;
+  }).join("");
+  return `<table><thead><tr><th title="Out in In/Out (Manual)1: ✓ all sent · ◐ part sent · • nothing yet">Sent</th><th>#</th><th>SKU Code</th><th>Part No.</th><th>Description</th><th>Make</th>
+      <th class="num">Quoted</th><th class="num">Received</th><th class="num">Unit Price</th><th class="num">Amount</th></tr></thead>
+    <tbody>${rows}<tr><td colspan="9" class="num"><b>Total</b></td><td class="num"><b>${money(total)}</b></td></tr></tbody></table>
+    <div class="hint" style="margin-top:6px">Items as they are in Order_Log now${changed ? ` · ${changed} changed since punched (the old item is shown under the SKU)` : ""}.</div>`;
 }
 const isRemoved = (o) => o.status === "cancelled" && /^Deleted from Order_Log/.test(o.warning || "");
 // Punched by mistake and deleted from Order_Log by the user: checked against Order_Log, then marked deleted here.
