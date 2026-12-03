@@ -546,6 +546,18 @@ def history(conn, q: str = "", ref: str = "", tab: str = "", limit: int = 300) -
              "can_undo": r["status"] == "written" and r["undone_by"] is None and r["col"] != ""} for r in rows]
 
 
+def _k_follows_undo(conn, row: int, cs: list[dict[str, Any]]) -> tuple[str, str] | None:
+    """Undoing a qty change: column K (quoted qty) goes back too when it now equals the qty being undone and the Save
+    did not change K itself (e.g. a Save from before K was copied, after which K was typed to match). (old, new)."""
+    q = next((c for c in cs if c["field"] == "qty"), None)
+    if q is None or any(c["field"] == "quoted_qty" for c in cs) or q["new_value"] in ("", None):
+        return None
+    cur = conn.execute("SELECT quoted_qty FROM order_log_lines WHERE sheet_row = %s", (row,)).fetchone()
+    if not cur or cur["quoted_qty"] is None or not _same(cur["quoted_qty"], Decimal(q["new_value"])):
+        return None
+    return _fmt(cur["quoted_qty"]), q["old_value"]
+
+
 def undo(conn, request_id: str, user: dict[str, Any] | None, get_order_sheet, get_inout_sheet,
          today: date | None = None) -> dict[str, Any]:
     """Put back the old values of one Save (every cell it wrote, not yet undone). Checked like any edit: a cell that
@@ -572,6 +584,7 @@ def undo(conn, request_id: str, user: dict[str, Any] | None, get_order_sheet, ge
     for c in cells:
         by_row[c["sheet_row"]].append(c)
     payload, ids, back = [], [], []
+    k_ids, k_back = [], []      # column K brought back with the qty (not a cell of the undone Save)
     with conn.transaction():
         for row, cs in sorted(by_row.items()):
             if tab == ORDER_TAB:
@@ -586,7 +599,14 @@ def undo(conn, request_id: str, user: dict[str, Any] | None, get_order_sheet, ge
                 ids.append(_log(conn, rid, u, tab, row, c["col"], c["field"], c["ref"], c["sku"], c["new_value"],
                                 c["old_value"], undo_of=c["id"]))
                 back.append(c)
+            k = _k_follows_undo(conn, row, cs) if tab == ORDER_TAB else None
+            if k:
+                expect["K"], sets["K"] = k[0], _sheet_value("quoted_qty", k[1])
+                k_ids.append(_log(conn, rid, u, tab, row, "K", "quoted_qty", cs[0]["ref"], sku_now, k[0], k[1]))
+                k_back.append((row, k[1]))
             payload.append({"row": row, "expect": expect, "set": sets})
+    ids_back = ids
+    ids = ids + k_ids
     if tab == ORDER_TAB:
         sheet = get_order_sheet()
         _send(conn, ids, lambda: sheet.edit(str(rid), payload), OrderSheetNoAnswer, OrderSheetError)
@@ -595,7 +615,10 @@ def undo(conn, request_id: str, user: dict[str, Any] | None, get_order_sheet, ge
         _send(conn, ids, lambda: sheet.edit(str(rid), tab, payload), LocalPurchaseSheetNoAnswer, LocalPurchaseSheetError)
     _mark(conn, ids, "written")
     with conn.transaction():
-        for c, new_id in zip(back, ids):
+        for row, v in k_back:
+            conn.execute("UPDATE order_log_lines SET quoted_qty = %s WHERE sheet_row = %s",
+                         (Decimal(v) if v not in ("", None) else None, row))
+        for c, new_id in zip(back, ids_back):
             conn.execute("UPDATE sheet_edits SET undone_by = %s WHERE id = %s", (new_id, c["id"]))
             if tab == ORDER_TAB:
                 f = c["field"]

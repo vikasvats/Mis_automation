@@ -79,6 +79,18 @@ def test_quoted_qty_follows_the_qty(data):
     # a price-only change never touches K
     se.edit_order(data, sheet, "AEE/ORD/2", {"request_id": rid(), "lines": [{"row": 4, "unit_price": 11}]}, ADMIN, TODAY)
     assert sheet.calls[-1][2][0]["set"] == {"M": 11.0}
+    # a Save from before K was copied (K unknown, so not written), K then typed by hand to match: undo brings K back too
+    data.execute("UPDATE order_log_lines SET quoted_qty = NULL, ordered_qty = 2 WHERE sheet_row = 4")
+    data.commit()
+    r3 = rid()
+    se.edit_order(data, sheet, "AEE/ORD/2", {"request_id": r3, "lines": [{"row": 4, "qty": 7}]}, ADMIN, TODAY)
+    assert sheet.calls[-1][2][0]["set"] == {"L": 7.0}
+    data.execute("UPDATE order_log_lines SET quoted_qty = 7 WHERE sheet_row = 4")
+    data.commit()
+    assert se.undo(data, r3, ADMIN, lambda: sheet, None, TODAY)["cells"] == 2
+    assert sheet.calls[-1][2] == [{"row": 4, "expect": {"B": "AEE/ORD/2", "H": "AE3", "L": "7", "K": "7"},
+                                   "set": {"L": 2.0, "K": 2.0}}]
+    assert (line(data, 4)["quoted_qty"], line(data, 4)["ordered_qty"]) == (2, 2)
     # an added item: K = L in the copy too
     se.edit_order(data, sheet, "AEE/ORD/2", {"request_id": rid(), "add": [{"sku": "AE1", "qty": 4, "unit_price": 9}]},
                   ADMIN, TODAY)
