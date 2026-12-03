@@ -1220,7 +1220,8 @@
     </div>
 
     <div class="dsec" id="ds_low" hidden>
-    <p class="hint dhint">Judged by how fast each item sold; closing stock from the IMS tab.</p>
+    <p class="hint dhint">Judged by how fast each item sold; closing stock from the IMS tab. BOM products (made from child items)
+      and filters are hidden by default: the button next to the search shows them.</p>
     <div class="ctl">
       Sales of the last <input type="number" id="dl_days" class="po-in" min="7" max="365" value="90"> days ·
       alert when stock lasts less than <input type="number" id="dl_cover" class="po-in" min="1" max="365" value="30"> days ·
@@ -1231,6 +1232,8 @@
         <option value="out">Out of stock, still selling</option><option value="low">Running low</option>
       </select>
       <input id="dl_find" class="po-in" style="width:200px" placeholder="Find SKU, part, supplier" autocomplete="off">
+      <button id="dl_hide" type="button" aria-pressed="true" style="padding:4px 12px"
+              title="BOM products (made from child items, see the BOM page) and filters are hidden by default">BOM &amp; filters hidden</button>
     </div>
     <div class="card"><table>
       <thead><tr><th>SKU</th><th>Part No.</th><th>Description</th><th>Stock</th><th>Sold</th><th>Per month</th><th>Days left</th><th>Open orders</th><th>Last supplier</th><th>Other suppliers</th></tr></thead>
@@ -3774,6 +3777,7 @@ async function loadBomSkus() {
     bomSkus = new Set((await api("/bom/skus")).skus);
     if (typeof po !== "undefined" && po) renderLines();   // tags for what is on screen already
     if (typeof pick !== "undefined" && pick) renderPick();
+    if (typeof dash !== "undefined" && dash) renderDash();   // "stock running low" hides BOM products by default
   } catch (e) { /* no tags: everything else works */ }
 }
 function openBom() {
@@ -4318,12 +4322,14 @@ function renderDash() {
   const S = dash.summary, cover = dash.settings.cover_days;
   const card = (n, cls, label, sub, go, filter) =>
     `<button class="c-${n ? cls : "ok"}" data-go="${go}" data-filter="${filter || ""}"><b>${num(n)}</b>${esc(label)}<small>${esc(sub)}</small></button>`;
+  // the three "stock running low" cards count what the list shows (BOM products and filters hidden by default)
+  const lr = lowRows(), lc = (k) => lr.filter((r) => r.reasons.includes(k)).length;
   $("dash_cards").innerHTML = [
     card(S.pending_orders, "warn", "Orders waiting", `${num(S.pending_lines)} items still to deliver`, "pending", "open"),
     card(S.deliver_now, "ok", "Items ready to send", "stock covers the pending quantity", "pending", "all"),
-    card(S.short_for_orders, "bad", "Short for open orders", "orders need more than the stock", "low", "orders"),
-    card(S.out, "bad", "Out of stock, still selling", "closing stock 0, sold recently", "low", "out"),
-    card(S.low, "warn", "Running low", `less than ${cover} days of stock left`, "low", "low"),
+    card(lc("orders"), "bad", "Short for open orders", "orders need more than the stock", "low", "orders"),
+    card(lc("out"), "bad", "Out of stock, still selling", "closing stock 0, sold recently", "low", "out"),
+    card(lc("low"), "warn", "Running low", `less than ${cover} days of stock left`, "low", "low"),
     card(S.invoice_groups, "warn", "Invoice needed", `${num(S.invoice_rows)} In rows without an invoice`, "inv"),
     card(S.problems, "warn", "Data to check", "rows in the sheet", "prob"),
     card(S.pick_short || 0, "bad", "Picklist over stock", "sent with more than the stock: buy", "pick"),
@@ -4335,7 +4341,7 @@ function renderDash() {
     <td>${a.short_now ? `<span class="chip bad">short ${a.stock_now == null ? "" : num(-a.stock_now)}</span>` : `<span class="chip ok">ok now</span>`}</td></tr>`).join("")
     || `<tr><td colspan="8" class="hint">No picklist went out with more than the stock.</td></tr>`;
   $("dt_pending").textContent = num(S.pending_orders);
-  $("dt_low").textContent = num(dash.running_low.length);
+  $("dt_low").textContent = num(lr.length);
   $("dt_inv").textContent = num(S.invoice_groups);
   $("dt_prob").textContent = num(S.problems);
   renderPending(); renderLow(); renderInv(); renderProb();
@@ -4440,14 +4446,26 @@ const reasonChip = { orders: `<span class="chip bad">short for orders</span>`, o
   low: `<span class="chip dym">running low</span>` };
 const supLine = (s) => `${esc(s.party)}${s.import ? ` <span class="tag make">IMPORT</span>` : ""}<div class="sup">${fmtDate(s.last_date)}` +
   `${s.last_qty != null ? ` · ${num(s.last_qty)} pcs` : ""}${s.last_rate ? ` @ ${rs(s.last_rate)}` : ""} · bought ${s.times}×</div>`;
+// BOM products (the "BOM" tag: made from child items) and filters are hidden by default; the button shows them
+let dlHide = true;
+const isFilterItem = (r) => /\bfilters?\b/i.test(`${r.description || ""} ${r.part_number || ""}`);
+const lowHidden = (r) => bomSkus.has(String(r.sku).toUpperCase()) || isFilterItem(r);
+const lowRows = () => (dash ? dash.running_low.filter((r) => !dlHide || !lowHidden(r)) : []);
+function renderLowHide() {
+  const n = dash ? dash.running_low.filter(lowHidden).length : 0, b = $("dl_hide");
+  b.setAttribute("aria-pressed", String(dlHide));
+  b.textContent = dlHide ? `BOM & filters hidden (${num(n)}) · show` : `Showing BOM & filters (${num(n)}) · hide`;
+}
+$("dl_hide").addEventListener("click", () => { dlHide = !dlHide; dlLimit = 150; if (dash) renderDash(); });
 function renderLow() {
   if (!dash) return;
+  renderLowHide();
   const show = $("dl_show").value, f = $("dl_find").value.trim().toUpperCase();
-  const rows = dash.running_low.filter((r) => (!show || r.reasons.includes(show)) &&
+  const rows = lowRows().filter((r) => (!show || r.reasons.includes(show)) &&
     (!f || [r.sku, r.part_number, r.description, ...r.suppliers.map((s) => s.party)].join(" ").toUpperCase().includes(f)));
   $("dash_low").innerHTML = rows.slice(0, dlLimit).map((r) => {
     const [last, ...rest] = r.suppliers;
-    return `<tr><td><b>${esc(r.sku)}</b><div>${r.reasons.map((x) => reasonChip[x]).join(" ")}</div></td><td>${esc(r.part_number)}</td>
+    return `<tr><td><b>${esc(r.sku)}</b>${bomTag(r.sku)}<div>${r.reasons.map((x) => reasonChip[x]).join(" ")}</div></td><td>${esc(r.part_number)}</td>
       <td class="wrapc">${esc(r.description)}${r.make ? ` <span class="hint">${esc(r.make)}</span>` : ""}</td>
       <td>${stockCell(r.stock)}</td><td class="num">${num(r.sold)}<div class="sup">${r.times}× to ${r.customers} customer${r.customers === 1 ? "" : "s"}</div></td>
       <td class="num">${r.per_month ? num(r.per_month, 1) : ""}</td><td class="num">${r.days_left == null ? "" : `<b>${num(r.days_left)}</b>`}</td>
