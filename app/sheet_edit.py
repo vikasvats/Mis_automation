@@ -26,13 +26,15 @@ from app.dashboard import NEED_INV, _n, _order_lines, is_cancelled, party_key
 ORDER_TAB, INOUT_TAB = "Order_Log", "In/Out (Manual)1"
 # field -> Order_Log column (letter) and the column of the platform's copy (order_log_lines)
 ORDER_COLS = {"customer": "D", "po_number": "E", "description": "G", "sku": "H", "part_number": "I", "make": "J",
-              "qty": "L", "unit_price": "M", "status": "O"}
+              "quoted_qty": "K", "qty": "L", "unit_price": "M", "status": "O"}
 ORDER_DB = {"customer": "customer", "po_number": "po_number", "description": "description", "sku": "sku",
-            "part_number": "part_number", "make": "make", "qty": "ordered_qty", "unit_price": "unit_price", "status": "status"}
-NUMBER_FIELDS = {"qty", "unit_price", "purchase_price"}
+            "part_number": "part_number", "make": "make", "quoted_qty": "quoted_qty", "qty": "ordered_qty",
+            "unit_price": "unit_price", "status": "status"}
+NUMBER_FIELDS = {"qty", "quoted_qty", "unit_price", "purchase_price"}
 TEXT_MAX = {"customer": 200, "po_number": 80, "description": 300, "part_number": 80, "make": 80, "sku": 40}
 LABELS = {"customer": "Client", "po_number": "PO number", "description": "Description", "sku": "SKU",
-          "part_number": "Part no.", "make": "Make", "qty": "Qty", "unit_price": "Unit price", "status": "Status",
+          "part_number": "Part no.", "make": "Make", "qty": "Qty", "quoted_qty": "Quoted qty", "unit_price": "Unit price",
+          "status": "Status",
           "added": "Item added", "supplier_invoice": "Invoice no.", "purchase_price": "Purchase price"}
 MAX_PRICE = Decimal(100_000_000)
 MAX_QTY = Decimal(1_000_000)
@@ -271,6 +273,10 @@ def _plan_order(conn, rows: list[dict[str, Any]], body: dict[str, Any], u: dict[
                 if done > 0:
                     raise EditError(f"{label}: {_n(done)} were already sent with this SKU; it can't be changed now.")
             mine[f] = (old, new)
+        # Column K "quoted qty" follows the new qty when it was the same as the old one (as punched: K = L). A different
+        # K is a real quoted-vs-ordered difference and stays as it is. Unknown K (copy not read yet): not touched.
+        if "qty" in mine and r.get("quoted_qty") is not None and _same(r["quoted_qty"], mine["qty"][0]):
+            mine["quoted_qty"] = (r["quoted_qty"], mine["qty"][1])
         if "sku" in mine:   # the new SKU's part no. / description / make from the ITEM LIST, unless typed
             p = prod[mine["sku"][1]]
             for f, v in (("part_number", p["part_number"]), ("description", p["description"]),
@@ -400,11 +406,12 @@ def edit_order(conn, sheet, order_number: str, body: dict[str, Any], user: dict[
                 conn.execute("UPDATE sheet_edits SET status = 'written', sheet_row = %s WHERE id = %s", (top + i, eid))
                 conn.execute(
                     """INSERT INTO order_log_lines (sheet_row, order_number, order_date, customer, po_number, sku, part_number,
-                                                    description, make, ordered_qty, unit_price, enquiry_number, status)
-                       VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, '') ON CONFLICT (sheet_row) DO NOTHING""",
+                                                    description, make, ordered_qty, unit_price, enquiry_number, status,
+                                                    quoted_qty)
+                       VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, '', %s) ON CONFLICT (sheet_row) DO NOTHING""",
                     (top + i, first["order_number"], first["order_date"], first["customer"], first["po_number"],
                      a["sku"].upper(), a["part_no"], a["description"], a["make"], Decimal(str(a["received_qty"])),
-                     Decimal(str(a["unit_price"])), first["enquiry_number"]))
+                     Decimal(str(a["unit_price"])), first["enquiry_number"], Decimal(str(a["quoted_qty"]))))
         out["added"] = len(adds)
     return out
 

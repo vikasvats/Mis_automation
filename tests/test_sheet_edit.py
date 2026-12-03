@@ -40,8 +40,49 @@ class FakeSheet:
         return self._next({"status": "ok", "first_row": 5, "rows": len(items)})
 
 
+@pytest.fixture(autouse=True)
+def _k_unknown(request):
+    """The tests below were written before column K (quoted qty) was copied: K is blanked for them, so they keep checking
+    only what they are about. test_quoted_qty_follows_the_qty checks K itself."""
+    if "data" in request.fixturenames and request.node.name != "test_quoted_qty_follows_the_qty":
+        db = request.getfixturevalue("data")
+        db.execute("UPDATE order_log_lines SET quoted_qty = NULL")
+        db.commit()
+
+
 def rid():
     return str(uuid.uuid4())
+
+
+def test_quoted_qty_follows_the_qty(data):
+    assert line(data, 4)["quoted_qty"] == 1                     # read from the "quoted qty" column (K = L as punched)
+    sheet = FakeSheet()
+    r = rid()
+    out = se.edit_order(data, sheet, "AEE/ORD/2", {"request_id": r, "lines": [{"row": 4, "qty": 5}]}, ADMIN, TODAY)
+    assert out["cells"] == 2
+    assert sheet.calls[-1][2] == [{"row": 4, "expect": {"B": "AEE/ORD/2", "H": "AE3", "K": "1", "L": "1"},
+                                   "set": {"K": 5.0, "L": 5.0}}]
+    assert (line(data, 4)["quoted_qty"], line(data, 4)["ordered_qty"]) == (5, 5)
+    assert {(x["field"], x["old"], x["new"]) for x in se.history(data, ref="AEE/ORD/2")} == {
+        ("quoted_qty", "1", "5"), ("qty", "1", "5")}
+    # undo puts both back
+    se.undo(data, r, ADMIN, lambda: sheet, None, TODAY)
+    assert sheet.calls[-1][2] == [{"row": 4, "expect": {"B": "AEE/ORD/2", "H": "AE3", "K": "5", "L": "5"},
+                                   "set": {"K": 1.0, "L": 1.0}}]
+    assert (line(data, 4)["quoted_qty"], line(data, 4)["ordered_qty"]) == (1, 1)
+    # K different from L (quoted 8, client ordered 1): a real difference, K stays
+    data.execute("UPDATE order_log_lines SET quoted_qty = 8 WHERE sheet_row = 4")
+    data.commit()
+    se.edit_order(data, sheet, "AEE/ORD/2", {"request_id": rid(), "lines": [{"row": 4, "qty": 2}]}, ADMIN, TODAY)
+    assert sheet.calls[-1][2][0]["set"] == {"L": 2.0} and "K" not in sheet.calls[-1][2][0]["expect"]
+    assert line(data, 4)["quoted_qty"] == 8
+    # a price-only change never touches K
+    se.edit_order(data, sheet, "AEE/ORD/2", {"request_id": rid(), "lines": [{"row": 4, "unit_price": 11}]}, ADMIN, TODAY)
+    assert sheet.calls[-1][2][0]["set"] == {"M": 11.0}
+    # an added item: K = L in the copy too
+    se.edit_order(data, sheet, "AEE/ORD/2", {"request_id": rid(), "add": [{"sku": "AE1", "qty": 4, "unit_price": 9}]},
+                  ADMIN, TODAY)
+    assert line(data, 5)["quoted_qty"] == 4
 
 
 def line(db, row):

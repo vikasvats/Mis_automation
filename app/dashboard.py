@@ -225,7 +225,7 @@ def parse_moves(rows: list[list[str]], source: str) -> list[dict[str, Any]]:
 OL_COLS = {"order": ("ORDER NUMBER",), "date": ("ORDER DATE",), "customer": ("CUSTOMER NAME / COMPANY", "CUSTOMER NAME"),
            "po": ("PO NUMBER",), "desc": ("ITEM DESCRIPTION",), "sku": ("SKU CODE",), "part": ("PART NO.",),
            "make": ("MAKE / BRAND",), "qty": ("ORDER RECEIVED QTY",), "price": ("UNIT PRICE",),
-           "enq": ("ENQUIRY NUMBER",), "status": ("STATUS",)}
+           "enq": ("ENQUIRY NUMBER",), "status": ("STATUS",), "quoted": ("QUOTED QTY",)}
 # Order_Log column O "Status": an item cancelled from the platform ("CANCELLED by ramesh on 26/11/2026"). The row stays
 # (nothing is deleted); the item is then closed everywhere: no picklist, no to-buy, it takes no Out rows and no stock.
 CANCELLED = re.compile(r"^\s*CANCEL", re.I)
@@ -236,7 +236,7 @@ def is_cancelled(line: dict[str, Any]) -> bool:
 
 
 def parse_order_log(header: list[Any], rows: list[list[Any]], first_row: int = 2) -> list[dict[str, Any]]:
-    c = _columns([str(h) for h in header], "Order_Log", OL_COLS, optional={"desc", "make", "price", "part", "enq", "status"})
+    c = _columns([str(h) for h in header], "Order_Log", OL_COLS, optional={"desc", "make", "price", "part", "enq", "status", "quoted"})
 
     def get(r, key):
         i = c.get(key)
@@ -252,7 +252,7 @@ def parse_order_log(header: list[Any], rows: list[list[Any]], first_row: int = 2
                     "part_number": _text_id(get(r, "part")), "description": _clean(get(r, "desc")),
                     "make": _clean(get(r, "make")), "ordered_qty": parse_num(get(r, "qty")),
                     "unit_price": parse_num(get(r, "price")), "enquiry_number": _clean(get(r, "enq")),
-                    "status": _clean(get(r, "status"))})
+                    "status": _clean(get(r, "status")), "quoted_qty": parse_num(get(r, "quoted"))})
     return out
 
 
@@ -269,7 +269,7 @@ def _guard(conn, name: str, new: int) -> None:
 MOVE_FIELDS = ("source", "sheet_row", "sku", "direction", "move_date", "date_text", "qty", "qty_text", "part_number",
                "description", "make", "ref", "party", "invoice_no", "unit_price", "location")
 OL_FIELDS = ("sheet_row", "order_number", "order_date", "customer", "po_number", "sku", "part_number", "description",
-             "make", "ordered_qty", "unit_price", "enquiry_number", "status")
+             "make", "ordered_qty", "unit_price", "enquiry_number", "status", "quoted_qty")
 
 
 def _replace(conn, table: str, fields: tuple[str, ...], rows: list[dict[str, Any]], before=None) -> None:
