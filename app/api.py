@@ -103,6 +103,49 @@ def dashboard_suppliers(sku: str) -> dict:
         return {"sku": sku.upper(), "suppliers": suppliers(conn, [sku]).get(sku.strip().upper(), [])}
 
 
+class ReorderMarkIn(BaseModel):
+    sku: str = Field(min_length=1, max_length=40)
+    qty: Decimal = Field(gt=0, le=1_000_000)
+    kind: str = Field(pattern="^(local|import)$")
+    supplier: str = Field(default="", max_length=200)
+    expected_date: date | None = None
+    note: str = Field(default="", max_length=300)
+
+
+def _reorder_call(fn):
+    from app.reorder import ReorderError
+    try:
+        with connect() as conn:
+            return fn(conn)
+    except ReorderError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc))
+    except DatabaseNotConfigured as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+
+
+@app.get("/reorder")
+async def reorder_api(days: int | None = None, cover_local: int | None = None, cover_import: int | None = None,
+                      prep: int | None = None) -> dict:
+    """Reorder page: what to buy for stock (local and imported apart), from sales, stock, open orders and on order."""
+    from app.reorder import build
+    return await run_in_threadpool(_reorder_call, lambda conn: build(
+        conn, days=days, cover_local=cover_local, cover_import=cover_import, prep=prep))
+
+
+@app.post("/reorder/ordered")
+def reorder_mark(body: ReorderMarkIn, request: Request) -> dict:
+    """"Ordered": this qty was ordered from a supplier; counted as on order until its In rows come (platform only)."""
+    from app.reorder import mark_ordered
+    return _reorder_call(lambda conn: mark_ordered(conn, body.model_dump(), _user_of(request)))
+
+
+@app.post("/reorder/ordered/{mark_id}/{status}")
+def reorder_mark_close(mark_id: int, status: str, request: Request) -> dict:
+    """Close an "Ordered" mark by hand: received (came, entered another way) or cancelled (not ordered after all)."""
+    from app.reorder import set_status
+    return _reorder_call(lambda conn: set_status(conn, mark_id, status, _user_of(request)))
+
+
 class DecisionIn(BaseModel):
     order_number: str = Field(min_length=1, max_length=60)
     skus: list[str] = Field(min_length=1, max_length=200)

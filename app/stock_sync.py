@@ -221,6 +221,12 @@ def run_due(force: bool = False) -> dict[str, Any]:
                 except Exception as exc:
                     conn.rollback()
                     log.warning("local purchase check failed: %s", exc)
+                try:  # Reorder page: "Ordered" marks whose full quantity came In are closed (platform only)
+                    from app.reorder import close_arrived
+                    done["moves"]["reorder_received"] = close_arrived(conn)
+                except Exception as exc:
+                    conn.rollback()
+                    log.warning("reorder check failed: %s", exc)
         if get_settings().order_script_url and due("orderlog", ORDERLOG_SYNC_MINUTES):
             try:
                 done["orderlog"] = dashboard.sync_order_log(conn)

@@ -358,6 +358,18 @@
   .dcards button b { display:block; font-size:26px; line-height:1.1; font-variant-numeric:tabular-nums; }
   .dcards button small { display:block; color:var(--muted); font-size:12px; margin-top:2px; }
   .dcards button.c-bad { border-color:var(--bad-line); background:var(--bad-bg); } .dcards button.c-bad b { color:var(--bad); }
+  /* Reorder page */
+  .ro-big { font-size:18px; font-variant-numeric:tabular-nums; }
+  .ro-bridge { margin-top:6px; font-size:12px; color:var(--bad); min-width:180px; max-width:240px; white-space:normal; text-align:left; }
+  .ro-buy { white-space:nowrap; } .ro-buy button { margin-top:6px; }
+  .ro-grp { border:1px solid var(--line); border-radius:10px; background:var(--card); margin:10px 0; }
+  .ro-grp > summary { cursor:pointer; padding:10px 14px; display:flex; flex-wrap:wrap; gap:6px 14px; align-items:center; list-style:none; }
+  .ro-grp > summary::-webkit-details-marker { display:none; }
+  .ro-grp > summary b { font-size:15px; }
+  .ro-grp[open] > summary { border-bottom:1px solid var(--line); }
+  .ro-grp .ro-in { overflow-x:auto; }
+  .ro-how { padding:14px 18px; } .ro-how h3 { margin:6px 0 8px; font-size:15px; } .ro-how ol { margin:0 0 10px; padding-left:20px; line-height:1.6; }
+  .ro-form { display:grid; gap:10px; margin-top:12px; } .ro-form label { display:grid; gap:4px; font-weight:600; font-size:13px; }
   .dcards button.c-warn { border-color:var(--warn-line); background:var(--warn-bg); } .dcards button.c-warn b { color:var(--warn); }
   .dcards button.c-ok { border-color:var(--ok-line); background:var(--ok-bg); } .dcards button.c-ok b { color:var(--ok); }
   #tab-dash h2 { display:flex; align-items:center; gap:10px; flex-wrap:wrap; scroll-margin-top:10px; }
@@ -515,6 +527,7 @@
     <button data-page="dash" title="Dashboard"><span class="ico">&#9638;</span><span class="lbl">Dashboard</span></button>
     <button data-page="board" title="Orders Dashboard"><span class="ico">&#9707;</span><span class="lbl">Orders Dashboard</span></button>
     <button data-page="work" title="Orders &amp; IMS" class="on"><span class="ico">&#9776;</span><span class="lbl">Orders &amp; IMS</span></button>
+    <button data-page="reorder" title="Reorder: what to buy for stock, local and imported apart" id="nav_reorder"><span class="ico">&#8635;</span><span class="lbl">Reorder</span></button>
     <button data-page="bom" title="BOM: the child items of each kit / assembly" id="nav_bom"><span class="ico">&#10070;</span><span class="lbl">BOM</span></button>
     <button data-page="quote" title="Quotation: make, save and find quotations (rate history, stock, margin)" id="nav_quote"><span class="ico">&#8377;</span><span class="lbl">Quotation <span class="chip dym" id="nav_quote_cnt" hidden title="Waiting for approval"></span></span></button>
     <button data-page="sheets" title="Sheets: the Google Sheets as the platform last read them (view-only), and what changed in them" id="nav_sheets"><span class="ico">&#9638;</span><span class="lbl">Sheets <span class="chip bad" id="nav_sheets_cnt" hidden title="Rows changed or deleted in the sheets by hand in the last 24 hours"></span></span></button>
@@ -562,6 +575,22 @@
   <div id="price_msg" class="msg" hidden></div>
   <div class="bar" style="margin:14px 0 0;justify-content:flex-end"><button type="button" id="price_cancel">Cancel</button><button class="primary" id="price_save">Save to In/Out</button></div>
   <div class="hint" style="margin-top:8px">Only the items saved at ₹0 are listed. Leave a box empty to keep that item at ₹0 for now. Written to column N (Unit Price) of those rows in In/Out (Manual)1, with your name in the Edit history (Undo is there).</div>
+</form></dialog>
+<!-- REORDER "Ordered": what was ordered from a supplier (platform only); counted as on order until its In rows come -->
+<dialog id="rodlg" style="max-width:520px"><form id="roform">
+  <b style="font-size:16px">Ordered</b>
+  <div class="hint" id="ro_d_what" style="margin-top:6px"></div>
+  <div class="ro-form">
+    <label>Quantity ordered <input id="ro_d_qty" class="po-in num" inputmode="decimal" autocomplete="off" required></label>
+    <label>Supplier <input id="ro_d_sup" class="po-in" list="ro_d_sups" autocomplete="off" maxlength="200"></label>
+    <datalist id="ro_d_sups"></datalist>
+    <label>Expected in the warehouse <input id="ro_d_date" class="po-in" type="date"></label>
+    <label>Note <input id="ro_d_note" class="po-in" autocomplete="off" maxlength="300" placeholder="e.g. PO no., by air / sea"></label>
+  </div>
+  <div id="ro_d_msg" class="msg" hidden></div>
+  <div class="bar" style="margin:14px 0 0;justify-content:flex-end"><button type="button" id="ro_d_cancel">Cancel</button><button class="primary" id="ro_d_save">Save</button></div>
+  <div class="hint" style="margin-top:8px">Saved on the platform only (no sheet is changed). The quantity counts as on order, so the item is not suggested again,
+    and the mark closes by itself when its In rows have come in In/Out (Manual)1 or IMPORT IN.</div>
 </form></dialog>
 <!-- AEE AGENT: what it learned from the products people chose; prefix / suffix rules wait for an admin's approval -->
 <dialog id="aeedlg" style="max-width:920px;width:calc(100vw - 32px)">
@@ -1171,6 +1200,59 @@
   </section>
 
   <!-- DASHBOARD (read-only from the sheets; only "don't deliver" is saved here) -->
+  <!-- REORDER: what to buy for stock, local and imported apart. Read-only towards the sheets: only "Ordered" marks are saved here -->
+  <section id="tab-reorder" hidden>
+    <div class="bar" style="margin-top:14px">
+      <span class="hint" id="ro_asof">Loading…</span>
+      <button id="ro_reload" style="padding:4px 12px">Reload</button>
+    </div>
+    <div class="msg err" id="ro_msg" hidden></div>
+    <div class="dcards" id="ro_cards"></div>
+    <nav class="dtabs" id="ro_tabs">
+      <button data-rot="local" class="on">Local purchase <span class="cnt" id="rot_local"></span></button>
+      <button data-rot="import">Import <span class="cnt" id="rot_import"></span></button>
+      <button data-rot="on">On order <span class="cnt" id="rot_on"></span></button>
+      <button data-rot="how">How it works</button>
+    </nav>
+    <p class="hint dhint" id="ro_hint"></p>
+    <div class="ctl" id="ro_ctl">
+      <select id="ro_show" class="po-in" style="width:auto">
+        <option value="">Everything on the list</option><option value="short">Short for customer orders</option>
+        <option value="regular">Regular sellers, stock low</option><option value="watch">Watch: sold less often</option>
+      </select>
+      <input id="ro_find" class="po-in" style="width:230px" placeholder="Find SKU, part, make, supplier" autocomplete="off">
+      <button id="ro_hide" type="button" aria-pressed="true" style="padding:4px 12px"
+              title="BOM products (made from child items, see the BOM page) and filters are hidden by default">BOM &amp; filters hidden</button>
+    </div>
+    <div id="ro_body"></div>
+    <div id="ro_how" class="card ro-how" hidden>
+      <h3>How the quantity is worked out</h3>
+      <ol>
+        <li><b>Daily use</b> = what went Out in In/Out (Manual)1 in the sales period ÷ its days. Stock corrections, internal moves and returns don't count.</li>
+        <li><b>Reorder level</b> = daily use × lead time × safety factor. <b>Local:</b> the lead time of the product sheet (15 days when blank).
+          <b>Import:</b> the days the supplier needs to get it ready + that supplier's usual shipping time (supplier invoice → received, from the import history).</li>
+        <li><b>Available</b> = stock − still owed to open customer orders + already ordered (not yet in).</li>
+        <li><b>Buy</b> = reorder level + some days of use − available, rounded up (to the MOQ of the product sheet, when it has one).</li>
+        <li>An item is <b>Import</b> when its latest purchase was an import, else <b>Local</b>. When an import can't arrive before the stock
+          runs out, the Import tab also says how many to <b>buy locally now</b> (only for items bought locally before).</li>
+        <li>Listed: <span class="chip bad">short for orders</span> open orders need more than the stock ·
+          <span class="chip dym">stock low</span> sold in about half the months or more, available at or under the reorder level ·
+          <span class="chip">watch</span> sold less often, under the level: check before buying.</li>
+        <li><b>Ordered</b> saves what you ordered (here only, the sheets are not changed). It counts as available, so the item is not
+          suggested again, and closes by itself when its In rows have come.</li>
+      </ol>
+      <h3>Settings</h3>
+      <div class="ctl" style="flex-wrap:wrap">
+        Sales of the last <input type="number" id="ro_days" class="po-in" min="30" max="365" style="width:80px"> days ·
+        local: buy up to the level + <input type="number" id="ro_cover_local" class="po-in" min="1" max="365" style="width:70px"> days ·
+        import: the supplier needs <input type="number" id="ro_prep" class="po-in" min="0" max="365" style="width:70px"> days to get it ready,
+        buy up to the level + <input type="number" id="ro_cover_import" class="po-in" min="1" max="365" style="width:70px"> days
+        <button id="ro_apply" style="padding:4px 12px">Apply</button>
+      </div>
+      <p class="hint">These settings are for this screen only (they go back to 180 / 30 / 30 / 60 when the page is opened again).</p>
+    </div>
+  </section>
+
   <section id="tab-dash" hidden>
     <div class="bar" style="margin-top:14px">
       <span class="hint" id="dash_asof">Loading…</span>
@@ -1522,7 +1604,7 @@ function setPageChrome(p) {
   page = p;
   document.querySelectorAll(".snav button").forEach((x) => x.classList.toggle("on", x.dataset.page === p));
   const title = { dash: "Dashboard", board: "Orders Dashboard", users: "Users", accounts: "Accounts: enter in Tally",
-                  edits: "Edit history", bom: "BOM", quote: "Quotation", sheets: "Sheets" }[p] || "Orders & IMS";
+                  edits: "Edit history", bom: "BOM", quote: "Quotation", sheets: "Sheets", reorder: "Reorder" }[p] || "Orders & IMS";
   $("pagetitle").textContent = title;
   document.title = title + " · AEE";
   $("worktabs").hidden = p !== "work";
@@ -1535,16 +1617,18 @@ function setPageChrome(p) {
   $("tab-bom").hidden = p !== "bom";
   $("tab-quote").hidden = p !== "quote";
   $("tab-sheets").hidden = p !== "sheets";
+  $("tab-reorder").hidden = p !== "reorder";
   if (p !== "quote" && typeof qtGiveBack === "function") qtGiveBack();
 }
 function showPage(p) {
   if (me.role === "accounts") p = "accounts";                  // the accountant sees the Accounts page only
   if (p === "users" && $("nav_users").hidden) p = "work";      // only admins have the Users page
   if (p === "accounts" && $("nav_accounts").hidden) p = "work";
-  if (p === "dash" || p === "board" || p === "users" || p === "accounts" || p === "edits" || p === "bom" || p === "quote" || p === "sheets") {
+  if (p === "dash" || p === "board" || p === "users" || p === "accounts" || p === "edits" || p === "bom" || p === "quote" || p === "sheets" || p === "reorder") {
     setPageChrome(p);
     for (const t of WORK_TABS) $("tab-" + t).hidden = true;
-    if (p === "dash") openDash(); else if (p === "board") openBoard(); else if (p === "users") openUsers();
+    if (p === "reorder") openReorder();
+    else if (p === "dash") openDash(); else if (p === "board") openBoard(); else if (p === "users") openUsers();
     else if (p === "edits") loadEdits(); else if (p === "bom") openBom(); else if (p === "quote") openQuote();
     else if (p === "sheets") shvOpen(); else openAccounts();
   } else {
@@ -4478,6 +4562,205 @@ function renderLow() {
 $("dl_more").addEventListener("click", (e) => { if (e.target.id === "dl_all") { dlLimit = 1e9; renderLow(); } });
 for (const id of ["dl_show", "dl_find"]) $(id).addEventListener("input", renderLow);
 
+// ---------- REORDER: what to buy for stock, local and imported apart (only "Ordered" marks are saved, here) ----------
+let ro = null, roTab = "local", roHide = true, roLimit = 150, roLoading = false, roDlg = null;
+const RO_WHY = { short: `<span class="chip bad">short for orders</span>`, regular: `<span class="chip dym">stock low</span>`,
+  watch: `<span class="chip">watch</span>` };
+const RO_HINT = {
+  local: "Items bought in India. Buy the quantity in the Buy column, then press Ordered so it is not suggested again.",
+  import: "Imported items, one list per supplier. The lead time includes the supplier's usual shipping time. A red note means the stock runs out before an import can arrive: buy that many locally now.",
+  on: "What was marked Ordered and has not fully come in yet. It closes by itself when the In rows come; late = past its expected date.",
+  how: "" };
+function roQuery() {
+  return ["days", "cover_local", "cover_import", "prep"].map((k) => {
+    const v = $("ro_" + k).value.trim(); return v ? `${k}=${encodeURIComponent(v)}` : ""; }).filter(Boolean).join("&");
+}
+function openReorder() { loadReorder(); }
+async function loadReorder() {
+  if (roLoading) return;
+  roLoading = true; $("ro_reload").disabled = true;
+  if (!ro) $("ro_body").innerHTML = `<div class="card"><div class="hint" style="padding:14px">Working out the list…</div></div>`;
+  try {
+    ro = await api("/reorder?" + roQuery());
+    const st = ro.settings;
+    for (const k of ["days", "cover_local", "cover_import", "prep"]) if (!$("ro_" + k).value) $("ro_" + k).value = st[k];
+    $("ro_msg").hidden = true;
+    renderReorder();
+  } catch (e) {
+    $("ro_msg").textContent = "Could not work out the reorder list: " + e.message; $("ro_msg").hidden = false;
+  } finally { roLoading = false; $("ro_reload").disabled = false; }
+}
+const roVisible = (r) => !roHide || (!r.bom && !r.filter);
+function roRows(kind) {
+  const show = $("ro_show").value, f = $("ro_find").value.trim().toUpperCase();
+  return ro.rows.filter((r) => r.kind === kind && roVisible(r) && (!show || r.group === show) &&
+    (!f || [r.sku, r.part_number, r.description, r.make, r.import?.supplier, ...r.local_suppliers.map((s) => s.party)].join(" ").toUpperCase().includes(f)));
+}
+function renderReorder() {
+  if (!ro) return;
+  const S = ro.summary, vis = ro.rows.filter(roVisible);
+  const n = (k, g) => vis.filter((r) => (!k || r.kind === k) && (!g || r.group === g)).length;
+  const hidden = ro.rows.length - vis.length;
+  $("ro_asof").textContent = `Worked out at ${clockOf(ro.as_of)} from what went Out in the last ${ro.settings.days_used} days, the live stock and open orders.`;
+  const card = (v, cls, label, sub, tab, show) =>
+    `<button class="c-${v ? cls : "ok"}" data-rot="${tab}" data-rof="${show || ""}"><b>${num(v)}</b>${esc(label)}<small>${esc(sub)}</small></button>`;
+  $("ro_cards").innerHTML = [
+    card(n(null, "short"), "bad", "Short for customer orders", "open orders need more than the stock: buy first", roTab === "on" || roTab === "how" ? "local" : roTab, "short"),
+    card(n("local"), "warn", "Local purchase", "items to buy in India", "local", ""),
+    card(n("import"), "warn", "Import", `items to order abroad${vis.filter((r) => r.bridge).length ? ` · ${vis.filter((r) => r.bridge).length} need a local buy first` : ""}`, "import", ""),
+    card(S.on_order, S.late ? "bad" : "warn", "On order", S.late ? `${S.late} late (past the expected date)` : "ordered, not yet in", "on", ""),
+  ].join("");
+  $("rot_local").textContent = num(n("local")); $("rot_import").textContent = num(n("import")); $("rot_on").textContent = num(S.on_order);
+  document.querySelectorAll("#ro_tabs button").forEach((b) => b.classList.toggle("on", b.dataset.rot === roTab));
+  $("ro_hint").textContent = RO_HINT[roTab];
+  $("ro_ctl").hidden = roTab === "on" || roTab === "how";
+  $("ro_how").hidden = roTab !== "how";
+  $("ro_body").hidden = roTab === "how";
+  $("ro_hide").setAttribute("aria-pressed", String(roHide));
+  $("ro_hide").textContent = roHide ? `BOM & filters hidden (${num(hidden)}) · show` : `Showing BOM & filters · hide`;
+  if (roTab === "local") $("ro_body").innerHTML = roLocalHtml(roRows("local"));
+  else if (roTab === "import") $("ro_body").innerHTML = roImportHtml(roRows("import"));
+  else if (roTab === "on") $("ro_body").innerHTML = roOnHtml();
+}
+function roItem(r) {
+  const months = Math.max(Math.round(ro.settings.days_used / 30), 1);
+  const why = r.group === "short" ? `Open orders need ${num(r.owed)}, stock ${num(r.stock)}${r.on_order ? `, ${num(r.on_order)} on order` : ""}`
+    : `Sold in ${r.months} of the last ${months} months · ${num(r.available)} left, level ${num(r.level, 1)}`;
+  return `<b>${esc(r.sku)}</b>${bomTag(r.sku)}<div>${esc(r.part_number)}</div>
+    <div class="sup">${esc(r.description)}${r.make ? " · " + esc(r.make) : ""}${r.location ? " · loc " + esc(r.location) : ""}</div>
+    <div style="margin-top:4px">${RO_WHY[r.group]}</div><div class="sup">${why}</div>`;
+}
+const roSells = (r) => r.daily ? `${num(r.daily * 30, 1)}<div class="sup">a month</div>` : `<span class="hint">no sales</span>`;
+const roLevel = (r) => `${num(r.level, 1)}<div class="sup">${r.lead} days lead${Number(r.safety) !== 1 ? ` × ${num(r.safety)}` : ""}</div>`;
+const roSup = (list) => list.length ? list.map((s) => `${esc(s.party)}${s.rate != null ? ` <b>${rs(s.rate)}</b>` : ""}<div class="sup">${fmtDate(s.date)} · bought ${s.times}×</div>`).join("")
+  : `<span class="hint">no supplier on record</span>`;
+const roBtn = (r, kind, qty, sup, label) =>
+  `<button data-roord="${esc(r.sku)}" data-kind="${kind}" data-qty="${esc(String(qty))}" data-sup="${esc(sup || "")}" style="padding:4px 10px">${label || "Ordered"}</button>`;
+const roUpTo = (r) => r.up_to >= 1 || r.moq ? `<div class="sup">${r.up_to >= 1 ? `up to ${num(r.up_to, 0)}` : ""}${r.up_to >= 1 && r.moq ? " · " : ""}${r.moq ? `MOQ ${num(r.moq)}` : ""}</div>` : "";
+function roMore(total) {
+  return total > roLimit ? `<div class="more"><button id="ro_all">Show all ${num(total)}</button></div>` : "";
+}
+function roLocalHtml(rows) {
+  if (!rows.length) return `<div class="card"><div class="hint" style="padding:14px">Nothing to buy locally with these filters.</div></div>`;
+  return `<div class="card"><table><thead><tr><th>Item</th><th class="num">Stock</th><th class="num">Owed to orders</th><th class="num">On order</th>
+    <th class="num">Sells</th><th class="num">Reorder level</th><th class="num">Buy</th><th>Buy from (last price)</th></tr></thead><tbody>` +
+    rows.slice(0, roLimit).map((r) => `<tr><td>${roItem(r)}</td><td class="num">${stockCell(r.stock)}</td>
+      <td class="num">${r.owed ? num(r.owed) : ""}</td><td class="num">${r.on_order ? num(r.on_order) : ""}</td>
+      <td class="num">${roSells(r)}</td><td class="num">${roLevel(r)}</td>
+      <td class="num ro-buy"><b class="ro-big">${num(r.suggested)}</b>${roUpTo(r)}<div>${roBtn(r, "local", r.suggested, r.local_suppliers[0]?.party)}</div></td>
+      <td class="wrapc">${roSup(r.local_suppliers)}</td></tr>`).join("") +
+    `</tbody></table></div>${roMore(rows.length)}`;
+}
+function roImportHtml(rows) {
+  if (!rows.length) return `<div class="card"><div class="hint" style="padding:14px">Nothing to import with these filters.</div></div>`;
+  const by = new Map();
+  for (const r of rows) { const k = r.import?.supplier || "(supplier not known)"; if (!by.has(k)) by.set(k, []); by.get(k).push(r); }
+  const groups = [...by.entries()].map(([sup, rs_]) => ({ sup, rs: rs_, short: rs_.filter((r) => r.group === "short").length,
+    cur: rs_[0].import?.currency || "", fx: rs_.reduce((a, r) => a + (Number(r.import?.price) || 0) * r.import_qty, 0),
+    inr: rs_.reduce((a, r) => a + (Number(r.import?.landed) || 0) * r.import_qty, 0), ship: rs_[0].import?.ship_days,
+    shipN: rs_[0].import?.ship_invoices || 0 })).sort((a, b) => b.short - a.short || b.inr - a.inr);
+  return groups.map((g, i) => `<details class="ro-grp"${i < 3 ? " open" : ""}><summary>
+      <b>${esc(g.sup)}</b><span class="hint">${g.rs.length} item${g.rs.length === 1 ? "" : "s"}</span>
+      ${g.short ? `<span class="chip bad">${g.short} short for orders</span>` : ""}
+      <span class="hint">${g.ship != null ? `ships in ~${g.ship} days (${g.shipN} invoice${g.shipN === 1 ? "" : "s"})` : "shipping time not known yet"}</span>
+      ${g.fx ? `<span class="hint">≈ ${esc(g.cur)} ${num(g.fx, 0)}${g.inr ? ` · landed ≈ ${rs(Math.round(g.inr))}` : ""}</span>` : ""}
+      <span style="flex:1"></span><button type="button" data-rocopy="${esc(g.sup)}" style="padding:4px 10px" title="SKU, part no., description and qty of this supplier's items, to paste in a message">📋 Copy list</button>
+    </summary><div class="ro-in"><table><thead><tr><th>Item</th><th class="num">Stock</th><th class="num">Owed to orders</th><th class="num">On order</th>
+      <th class="num">Sells</th><th class="num">Reorder level</th><th class="num">Import</th><th>Last price</th></tr></thead><tbody>` +
+    g.rs.map((r) => {
+      const loc = r.local_suppliers[0];
+      const bridge = r.bridge ? `<div class="ro-bridge">${r.runout_days ? `Runs out in ${r.runout_days} days` : "Out of stock for new orders"}; an import takes ~${r.lead} days:
+          <b>buy ${num(r.bridge)} locally now</b>${loc ? ` (${esc(loc.party)}${loc.rate != null ? " " + rs(loc.rate) : ""})` : ""}</div>
+          <div style="margin-top:4px">${roBtn(r, "local", r.bridge, loc?.party, "Ordered locally")}</div>` : "";
+      const im = r.import || {};
+      return `<tr><td>${roItem(r)}</td><td class="num">${stockCell(r.stock)}</td><td class="num">${r.owed ? num(r.owed) : ""}</td>
+        <td class="num">${r.on_order ? num(r.on_order) : ""}</td><td class="num">${roSells(r)}</td><td class="num">${roLevel(r)}</td>
+        <td class="num ro-buy"><b class="ro-big">${num(r.import_qty)}</b>${roUpTo(r)}${r.import_qty ? `<div>${roBtn(r, "import", r.import_qty, im.supplier)}</div>` : ""}${bridge}</td>
+        <td class="wrapc">${im.price != null ? `${esc(im.currency)} ${num(im.price)}` : ""}${im.landed ? `<div class="sup">landed ${rs(im.landed)}</div>` : ""}
+          <div class="sup">last import ${fmtDate(im.date)}</div>${loc ? `<div class="sup">local: ${esc(loc.party)}${loc.rate != null ? " " + rs(loc.rate) : ""}</div>` : ""}</td></tr>`;
+    }).join("") + `</tbody></table></div></details>`).join("");
+}
+function roOnHtml() {
+  const list = ro.on_order;
+  if (!list.length) return `<div class="card"><div class="hint" style="padding:14px">Nothing marked Ordered. Press <b>Ordered</b> on the Local purchase or Import list after you order.</div></div>`;
+  return `<div class="card"><table><thead><tr><th>Item</th><th>Type</th><th>Supplier</th><th class="num">Ordered</th><th class="num">Came in</th>
+    <th class="num">Still to come</th><th>Expected</th><th>Note</th><th></th></tr></thead><tbody>` +
+    list.map((o) => `<tr><td><b>${esc(o.sku)}</b><div>${esc(o.part_number)}</div><div class="sup">${esc(o.description)}</div></td>
+      <td>${o.kind === "import" ? `<span class="tag make">IMPORT</span>` : "Local"}</td><td class="wrapc">${esc(o.supplier) || `<span class="hint">—</span>`}</td>
+      <td class="num">${num(o.qty)}<div class="sup">${fmtDate(o.ordered_at)} · ${esc(o.ordered_by)}</div></td>
+      <td class="num">${o.arrived ? num(o.arrived) : ""}</td><td class="num"><b>${num(o.left)}</b></td>
+      <td>${o.expected_date ? fmtDate(o.expected_date) : `<span class="hint">—</span>`}${o.late_days ? ` <span class="chip bad">late ${o.late_days} days</span>` : ""}</td>
+      <td class="wrapc">${esc(o.note)}</td>
+      <td><button data-roclose="${o.id}" data-st="received" style="padding:4px 10px" title="It came (entered another way): close this mark">Came in</button>
+        <button data-roclose="${o.id}" data-st="cancelled" style="padding:4px 10px" title="Not ordered after all: remove this mark">Cancel</button></td></tr>`).join("") +
+    `</tbody></table></div>`;
+}
+function roOpenDialog(b) {
+  const r = ro.rows.find((x) => x.sku === b.dataset.roord);
+  if (!r) return;
+  const kind = b.dataset.kind;
+  roDlg = { sku: r.sku, kind };
+  $("ro_d_what").innerHTML = `<b>${esc(r.sku)}</b> · ${esc(r.part_number)} · ${esc(r.description)} — <b>${kind === "import" ? "Import" : "Local purchase"}</b>`;
+  $("ro_d_qty").value = b.dataset.qty || "";
+  $("ro_d_sup").value = b.dataset.sup || "";
+  const sups = kind === "import" ? [r.import?.supplier].filter(Boolean) : r.local_suppliers.map((s) => s.party);
+  $("ro_d_sups").innerHTML = sups.map((s) => `<option value="${esc(s)}">`).join("");
+  const lead = kind === r.kind ? r.lead : 15;
+  const d = new Date(); d.setDate(d.getDate() + lead);
+  $("ro_d_date").value = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  $("ro_d_note").value = "";
+  $("ro_d_msg").hidden = true;
+  $("ro_d_save").disabled = false;
+  $("rodlg").showModal();
+  $("ro_d_qty").focus(); $("ro_d_qty").select();
+}
+$("roform").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  if (!roDlg) return;
+  const qty = Number(String($("ro_d_qty").value).replace(/,/g, ""));
+  const msg = (t) => { $("ro_d_msg").className = "msg err"; $("ro_d_msg").textContent = t; $("ro_d_msg").hidden = false; };
+  if (!(qty > 0)) { msg("Type the quantity ordered (more than 0)."); return; }
+  $("ro_d_save").disabled = true;
+  try {
+    await api("/reorder/ordered", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({
+      sku: roDlg.sku, kind: roDlg.kind, qty, supplier: $("ro_d_sup").value.trim(), expected_date: $("ro_d_date").value || null,
+      note: $("ro_d_note").value.trim() }) });
+    $("rodlg").close(); roDlg = null;
+    await loadReorder();
+  } catch (err) { msg("Not saved: " + err.message); $("ro_d_save").disabled = false; }
+});
+$("ro_d_cancel").addEventListener("click", () => { $("rodlg").close(); roDlg = null; });
+$("ro_tabs").addEventListener("click", (e) => { const b = e.target.closest("button[data-rot]"); if (b) { roTab = b.dataset.rot; roLimit = 150; renderReorder(); } });
+$("ro_cards").addEventListener("click", (e) => {
+  const b = e.target.closest("button[data-rot]"); if (!b) return;
+  roTab = b.dataset.rot; $("ro_show").value = b.dataset.rof || ""; roLimit = 150; renderReorder();
+});
+$("ro_body").addEventListener("click", async (e) => {
+  if (e.target.id === "ro_all") { roLimit = 1e9; renderReorder(); return; }
+  const o = e.target.closest("button[data-roord]"); if (o) { e.preventDefault(); roOpenDialog(o); return; }
+  const c = e.target.closest("button[data-rocopy]");
+  if (c) {
+    e.preventDefault(); e.stopPropagation();
+    const rows = roRows("import").filter((r) => (r.import?.supplier || "(supplier not known)") === c.dataset.rocopy && r.import_qty);
+    const text = [c.dataset.rocopy, "SKU\tPart No.\tDescription\tQty", ...rows.map((r) => `${r.sku}\t${r.part_number}\t${r.description}\t${r.import_qty}`)].join("\n");
+    const ok = await copyText(text);
+    c.textContent = ok ? "✓ Copied" : "Copy failed"; setTimeout(() => { c.textContent = "📋 Copy list"; }, 1500);
+    return;
+  }
+  const x = e.target.closest("button[data-roclose]");
+  if (x) {
+    const st = x.dataset.st;
+    if (!confirm(st === "received" ? "Close this mark: the goods came in?" : "Remove this mark: not ordered after all?")) return;
+    try { await api(`/reorder/ordered/${x.dataset.roclose}/${st}`, { method: "POST" }); await loadReorder(); }
+    catch (err) { alert("Not saved: " + err.message); }
+  }
+});
+for (const id of ["ro_show", "ro_find"]) $(id).addEventListener("input", () => { roLimit = 150; renderReorder(); });
+$("ro_hide").addEventListener("click", () => { roHide = !roHide; renderReorder(); });
+$("ro_reload").addEventListener("click", loadReorder);
+$("ro_apply").addEventListener("click", loadReorder);
+for (const id of ["ro_days", "ro_cover_local", "ro_cover_import", "ro_prep"]) $(id).addEventListener("keydown", (e) => { if (e.key === "Enter") loadReorder(); });
+
 // invoice needed
 function renderInv() {
   if (!dash) return;
@@ -5161,7 +5444,7 @@ $("sh_reload").addEventListener("click", () => { shMsg(""); loadShort(); });
   $("bom_upl").hidden = me.role !== "admin";   // the BOM page may have opened before the role was known
   $("nav_accounts").hidden = !["admin", "accounts"].includes(me.role);
   if (me.role === "accounts") {   // the accountant's login: the Accounts page only
-    for (const p of ["dash", "board", "work", "edits", "bom", "quote"]) document.querySelector(`.snav [data-page="${p}"]`).hidden = true;
+    for (const p of ["dash", "board", "work", "edits", "bom", "quote", "reorder"]) document.querySelector(`.snav [data-page="${p}"]`).hidden = true;
     $("refresh").hidden = true;
     showPage("accounts");
   }
