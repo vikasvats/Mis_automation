@@ -128,3 +128,24 @@ def test_api(db2, monkeypatch):
     assert c.post(f"/bom/changes/{cid}/cancel").status_code == 200
     assert c.post(f"/bom/changes/{cid}/cancel").status_code == 409
     assert c.get("/bom/changes").json()["changes"][0]["status"] == "cancelled"
+
+
+def test_old_rows_of_a_bom_with_no_sku_must_go_too(db2):
+    c = bc.save(db2, {"parent_sku": "AE12480", "sheet_key": "name:G31841137", "lines": [{"sku": "AE703", "qty": 1}]}, "x")
+    new = [["G31841137.KIT", "AE12480", "1903523", "AE703", "Nos", 1, None, None]]
+    assert upload(db2, ROWS + new)["changes_in_sheet"] == 0          # the old G31841137 rows are still there
+    assert upload(db2, ROWS[:2] + new)["changes_in_sheet"] == 1      # deleted: done
+    assert bc.describe(db2, c["id"])["status"] == "in_sheet"
+
+
+def test_typed_in_the_sheet_meanwhile_is_to_delete_and_back_to_the_sheet_says_cancel(db2):
+    c = bc.save(db2, {"parent_sku": "AE900", "lines": [{"sku": "AE703", "qty": 2}]}, "x")
+    # someone typed another AE900 BOM straight into the sheet (rows 7-8): pasting ours means deleting those first
+    typed = [["PC-210.Track Group.NEW", "AE900", "07155-00820", "AE2511", "Nos", 1, None, None]] * 2
+    upload(db2, ROWS + typed)
+    d = bc.describe(db2, c["id"])
+    assert d["status"] == "waiting" and d["steps"]["delete_rows"] == ["7–8"]
+    # the sheet's BOM of AE11322, changed here, then set back to what the sheet has: cancel it instead
+    bc.save(db2, {"parent_sku": "AE11322", "lines": [{"sku": "AE2511", "qty": 5}]}, "x")
+    with pytest.raises(bc.ChangeError, match="Cancel this change"):
+        bc.save(db2, {"parent_sku": "AE11322", "lines": [{"sku": "AE2511", "qty": 2}, {"sku": "AE3590", "qty": 1}]}, "x")

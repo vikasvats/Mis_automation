@@ -4361,7 +4361,7 @@ $("bom_changes").addEventListener("click", async (e) => {
 
 // the form: parent (locked when changing a BOM), child items with qty per 1 and unit
 function bdFinder(inp, res, pick) {
-  let t = null, list = [], seq = 0;
+  let t = null, list = [], seq = 0, forQ = "";
   const show = () => {
     res.innerHTML = list.map((p, i) => `<div data-i="${i}"${i === 0 ? ' class="on"' : ""}><b>${esc(p.sku)}</b>${bomTag(p.sku)} · ${esc(p.part_number)}
       <span class="hint">${esc(p.description || "")}${p.make ? " · " + esc(p.make) : ""}${p.stock != null ? " · stock " + num(p.stock) : ""}</span></div>`).join("")
@@ -4374,11 +4374,12 @@ function bdFinder(inp, res, pick) {
     if (q.length < 2) { res.hidden = true; return; }
     t = setTimeout(async () => {
       const my = ++seq;
-      try { const d = await api(`/bom/products?q=${encodeURIComponent(q)}&limit=12`); if (my === seq) { list = d.products; show(); } } catch { /* typing on */ }
+      try { const d = await api(`/bom/products?q=${encodeURIComponent(q)}&limit=12`); if (my === seq) { list = d.products; forQ = q; show(); } } catch { /* typing on */ }
     }, 200);
   });
   inp.addEventListener("keydown", (e) => {
-    if (e.key === "Enter") { e.preventDefault(); if (!res.hidden && list[0]) { pick(list[0]); inp.value = ""; res.hidden = true; } }
+    // Enter takes the first result only when the results are for what is typed now (not the search before)
+    if (e.key === "Enter") { e.preventDefault(); if (!res.hidden && list[0] && forQ === inp.value.trim()) { pick(list[0]); inp.value = ""; res.hidden = true; } }
     if (e.key === "Escape") { res.hidden = true; }
   });
   res.addEventListener("mousedown", (e) => {
@@ -4396,13 +4397,13 @@ function bdWaiting(sku) { return bomChg?.changes.find((c) => c.status === "waiti
 // "✎ Change this BOM" on a BOM product of the sheet: its child items, or the change of it still waiting for the sheet
 async function bomChangeOpen(p) {
   if (!p) return;
-  if (!bomChg) { try { bomChg = await api("/bom/changes"); } catch { /* the sheet's child items then */ } }
+  try { bomChg = await api("/bom/changes"); } catch { /* the sheet's child items then */ }
   const w = p.sku ? bdWaiting(p.sku) : null;
   bomEdOpen({ parent: p.sku ? { sku: p.sku, part_number: p.part_number || p.name, description: p.description, make: p.make } : null,
     locked: !!p.sku, sheet: p, note: w ? w.note : "", lines: w ? w.children.map((x) => ({ ...x })) : bdLinesOf(p) });
 }
 async function bomEdOpen(o = {}) {
-  if (!bomChg) { try { bomChg = await api("/bom/changes"); } catch { /* opened without the waiting list */ } }
+  if (!o.parent) { try { bomChg = await api("/bom/changes"); } catch { /* opened without the waiting list */ } }
   bomEd = { parent: o.parent || null, sheetKey: o.sheetKey || "", locked: !!o.locked, lines: o.lines || [], sheet: o.sheet || null };
   $("bd_note").value = o.note || "";
   $("bd_copy").innerHTML = `<option value="">—</option>` + (bomData?.parents || []).filter((p) => p.sku && p.children.some((c) => c.sku))
@@ -4437,7 +4438,11 @@ function bdRender() {
     <td><input class="po-in" data-bdunit="${i}" value="${esc(l.unit || "")}" list="bd_units" placeholder="Nos" maxlength="20" style="width:80px"></td>
     <td><button type="button" data-bddel="${i}" title="Remove this child item">✕</button></td></tr>`).join("")
     || `<tr><td colspan="6" class="hint">No child items yet: add them below.</td></tr>`;
-  $("bd_pclear")?.addEventListener("click", () => { bomEd.parent = null; bomEd.sheet = null; bdRender(); $("bd_pq").focus(); });
+  $("bd_pclear")?.addEventListener("click", () => {
+    bomEd.parent = null;
+    if (bomEd.sheet?.sku) bomEd.sheet = null;   // a sheet BOM with no SKU being fixed stays the one replaced
+    bdRender(); $("bd_pq").focus();
+  });
 }
 function bdMsg(html, cls = "err") { const m = $("bd_msg"); m.className = "msg " + cls; m.innerHTML = html; m.hidden = !html; }
 bdFinder($("bd_pq"), $("bd_pres"), (p) => {

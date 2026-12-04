@@ -18,6 +18,7 @@ from __future__ import annotations
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
+import psycopg
 from psycopg.types.json import Jsonb
 
 MAX_CHILDREN = 80
@@ -156,11 +157,22 @@ def save(conn, body: dict[str, Any], username: str) -> dict[str, Any]:
     else:
         sheet_key = ""
     old = sheet.get(sheet_key) if sheet_key else None
+    w = waiting.get(psku)
     if old and sheet_key == psku and old["ok"] and _qty_map(old["lines"]) == _qty_map(lines):
-        raise ChangeError("These are the same child items and quantities as in the sheet: nothing to change.")
+        raise ChangeError("These are the same child items and quantities as in the sheet: nothing to change."
+                          + (" To drop the change saved before, use “Cancel this change” in New / changed BOMs." if w else ""))
     kind = "change" if sheet_key else "new"
 
-    w = waiting.get(psku)
+    try:
+        cid, action = _write(conn, w, psku, sheet_key, kind, lines, note, username)
+    except psycopg.errors.UniqueViolation:
+        conn.rollback()      # someone saved a BOM of this product a moment ago
+        raise ChangeError(f"Someone has just saved a BOM of {psku}: reload the page and change that one.") from None
+    conn.commit()
+    return describe(conn, cid)
+
+
+def _write(conn, w, psku, sheet_key, kind, lines, note, username) -> tuple[int, str]:
     with conn.transaction():
         if w:
             conn.execute("""UPDATE bom_changes SET lines = %s, note = %s, sheet_key = %s, kind = %s, updated_by = %s,
@@ -173,8 +185,7 @@ def save(conn, body: dict[str, Any], username: str) -> dict[str, Any]:
             action = "created"
         conn.execute("INSERT INTO bom_change_log (change_id, username, action, lines) VALUES (%s, %s, %s, %s)",
                      (cid, username, action, Jsonb(lines)))
-    conn.commit()
-    return describe(conn, cid)
+    return cid, action
 
 
 def cancel(conn, change_id: int, username: str) -> dict[str, Any]:
@@ -196,7 +207,9 @@ def check_after_import(conn, import_id: int, username: str) -> int:
     with conn.transaction():
         for w in conn.execute("SELECT * FROM bom_changes WHERE status = 'waiting' ORDER BY id").fetchall():
             b = sheet.get(w["parent_sku"])
-            if b and b["ok"] and _qty_map(b["lines"]) == _qty_map(w["lines"]):
+            # a sheet BOM that had no SKU: its old rows must be gone too (else the sheet has it twice)
+            left = w["sheet_key"].startswith("name:") and w["sheet_key"] in sheet
+            if b and b["ok"] and not left and _qty_map(b["lines"]) == _qty_map(w["lines"]):
                 conn.execute("""UPDATE bom_changes SET status = 'in_sheet', closed_by = %s, closed_at = now(), closed_import = %s
                                 WHERE id = %s""", (username, import_id, w["id"]))
                 conn.execute("INSERT INTO bom_change_log (change_id, username, action) VALUES (%s, %s, 'in the sheet')",
@@ -263,7 +276,8 @@ def describe(conn, change_id: int, sheet: dict | None = None, imp: dict | None =
         "steps": {
             "fg": {"sku": w["parent_sku"], "name": pname, "there": None if fg is None else w["parent_sku"] in fg},
             "rm": [{"sku": c["sku"], "name": c["part_number"], "unit": c["unit"], "there": c["in_rm"]} for c in children],
-            "delete_rows": _ranges(old["rows"]) if old else [],
+            "delete_rows": _ranges((old["rows"] if old else []) + (sheet[w["parent_sku"]]["rows"]
+                                   if w["parent_sku"] in sheet and sheet.get(w["parent_sku"]) is not old else [])),
             "raw_tsv": "\n".join("\t".join(r) for r in raw_rows),
             "rm_tsv": "\n".join("\t".join(r) for r in rm_rows),
             "raw_rows": raw_rows,
