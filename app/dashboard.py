@@ -903,8 +903,16 @@ def running_low(conn, days: int = 90, cover_days: int = 30, min_times: int = 2,
                     "per_month": round(float(per_day) * 30, 1), "days_left": None if left is None else int(left),
                     "pending": _n(need), "short": _n(max(need - st, Decimal(0))), "reasons": reasons})
     sup = suppliers(conn, [r["sku"] for r in out])
+    try:   # marked "Ordered" on the Reorder page, not yet in
+        from app.reorder import on_order_by_sku
+        ordered = on_order_by_sku(conn, today)
+    except Exception as exc:  # noqa: BLE001  (the Dashboard must still show without it)
+        conn.rollback()
+        log.warning("on order not shown: %s", exc)
+        ordered = {}
     for r in out:
         r["suppliers"] = sup.get(r["sku"], [])
+        r["on_order"] = ordered.get(r["sku"])
     rank = {"orders": 0, "out": 1, "low": 2}
     out.sort(key=lambda r: (min(rank[x] for x in r["reasons"]), r["days_left"] if r["days_left"] is not None else -1,
                             -r["times"]))

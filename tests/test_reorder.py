@@ -149,6 +149,18 @@ def test_api(data, monkeypatch):
     assert c.post(f"/reorder/ordered/{mid}/cancelled").status_code == 409            # already closed
 
 
+def test_dashboard_shows_on_order(data):
+    from app import dashboard
+    low = lambda: {r["sku"]: r for r in dashboard.running_low(data, days=180, today=TODAY)}  # noqa: E731
+    assert low()["AE1"]["on_order"] is None
+    ro.mark_ordered(data, {"sku": "AE1", "qty": 20, "kind": "local", "supplier": "LOCAL CO",
+                           "expected_date": (TODAY - timedelta(days=2)).isoformat()}, ADMIN)
+    ro.mark_ordered(data, {"sku": "AE1", "qty": 5, "kind": "local", "expected_date": (TODAY + timedelta(days=5)).isoformat()}, ADMIN)
+    oo = low()["AE1"]["on_order"]
+    assert (oo["qty"], oo["expected"], oo["late_days"], oo["suppliers"]) == (
+        25, (TODAY - timedelta(days=2)).isoformat(), 2, ["LOCAL CO"])
+
+
 def test_checks(data):
     with pytest.raises(ro.ReorderError, match="ITEM LIST"):
         ro.mark_ordered(data, {"sku": "ZZ1", "qty": 1, "kind": "local"}, ADMIN)

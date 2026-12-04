@@ -1312,6 +1312,7 @@
       <select id="dl_show" class="po-in" style="width:auto">
         <option value="">All alerts</option><option value="orders">Not enough for open orders</option>
         <option value="out">Out of stock, still selling</option><option value="low">Running low</option>
+        <option value="notordered">Not ordered yet</option><option value="ordered">On order (Reorder page)</option>
       </select>
       <input id="dl_find" class="po-in" style="width:200px" placeholder="Find SKU, part, supplier" autocomplete="off">
       <button id="dl_hide" type="button" aria-pressed="true" style="padding:4px 12px"
@@ -4545,11 +4546,14 @@ function renderLow() {
   if (!dash) return;
   renderLowHide();
   const show = $("dl_show").value, f = $("dl_find").value.trim().toUpperCase();
-  const rows = lowRows().filter((r) => (!show || r.reasons.includes(show)) &&
+  const rows = lowRows().filter((r) => (!show || (show === "ordered" ? !!r.on_order : show === "notordered" ? !r.on_order : r.reasons.includes(show))) &&
     (!f || [r.sku, r.part_number, r.description, ...r.suppliers.map((s) => s.party)].join(" ").toUpperCase().includes(f)));
   $("dash_low").innerHTML = rows.slice(0, dlLimit).map((r) => {
     const [last, ...rest] = r.suppliers;
-    return `<tr><td><b>${esc(r.sku)}</b>${bomTag(r.sku)}<div>${r.reasons.map((x) => reasonChip[x]).join(" ")}</div></td><td>${esc(r.part_number)}</td>
+    const oo = r.on_order;
+    const ordered = oo ? `<div style="margin-top:4px"><span class="chip ${oo.late_days ? "bad" : "ok"}" title="Marked Ordered on the Reorder page${oo.suppliers.length ? ": " + esc(oo.suppliers.join(", ")) : ""}">on order ${num(oo.qty)}</span>
+      <span class="sup">${oo.expected ? `due ${fmtDate(oo.expected)}` : ""}${oo.late_days ? ` · late ${oo.late_days} days` : ""}</span></div>` : "";
+    return `<tr><td><b>${esc(r.sku)}</b>${bomTag(r.sku)}<div>${r.reasons.map((x) => reasonChip[x]).join(" ")}</div>${ordered}</td><td>${esc(r.part_number)}</td>
       <td class="wrapc">${esc(r.description)}${r.make ? ` <span class="hint">${esc(r.make)}</span>` : ""}</td>
       <td>${stockCell(r.stock)}</td><td class="num">${num(r.sold)}<div class="sup">${r.times}× to ${r.customers} customer${r.customers === 1 ? "" : "s"}</div></td>
       <td class="num">${r.per_month ? num(r.per_month, 1) : ""}</td><td class="num">${r.days_left == null ? "" : `<b>${num(r.days_left)}</b>`}</td>

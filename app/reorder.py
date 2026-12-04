@@ -106,6 +106,29 @@ def _open_marks(conn) -> list[dict[str, Any]]:
     return conn.execute("SELECT * FROM reorder_orders WHERE status = 'open' ORDER BY ordered_at, id").fetchall()
 
 
+def on_order_by_sku(conn, today: date | None = None) -> dict[str, dict[str, Any]]:
+    """Per SKU, what was marked Ordered and has not come in yet (for the Dashboard): qty still to come, the earliest
+    expected date, how many days late (0 = not late), the supplier(s)."""
+    today = today or date.today()
+    marks = _open_marks(conn)
+    got = _arrivals(conn, marks)
+    out: dict[str, dict[str, Any]] = {}
+    for m in marks:
+        left = m["qty"] - got.get(m["id"], Decimal(0))
+        if left <= 0:
+            continue
+        x = out.setdefault(m["sku"], {"qty": Decimal(0), "expected": None, "late_days": 0, "suppliers": []})
+        x["qty"] += left
+        if m["expected_date"] and (x["expected"] is None or m["expected_date"] < x["expected"]):
+            x["expected"] = m["expected_date"]
+        if m["expected_date"] and m["expected_date"] < today:
+            x["late_days"] = max(x["late_days"], (today - m["expected_date"]).days)
+        if m["supplier"] and m["supplier"] not in x["suppliers"]:
+            x["suppliers"].append(m["supplier"])
+    return {k: {**v, "qty": _n(v["qty"]), "expected": v["expected"].isoformat() if v["expected"] else None}
+            for k, v in out.items()}
+
+
 def close_arrived(conn) -> int:
     """Marks whose full quantity came In are closed ("received"). Run after each In/Out read."""
     marks = _open_marks(conn)
