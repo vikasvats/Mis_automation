@@ -118,7 +118,14 @@ def similar_party(a: str, b: str) -> bool:
     short, long_ = sorted((a, b), key=len)
     if len(short) >= 6 and long_.startswith(short):
         return True
-    return len(short) >= 8 and SequenceMatcher(None, a, b).ratio() >= 0.9
+    # a typo keeps the first consonants ("NEETU" / "NITU", "CHAUDHARY" / "CHOUDHARY"); other initials are another
+    # company with the same ending ("BGR" / "VPR MINING INFRASTRUCTURE", "BCC" / "KCC BUILDCON", "JPW" / "J INFRATECH")
+    return len(short) >= 8 and _initials(a) == _initials(b) and SequenceMatcher(None, a, b).ratio() >= 0.9
+
+
+def _initials(key: str) -> str:
+    """The first three consonants of a party key, a letter typed twice counted once."""
+    return re.sub(r"(.)\1+", r"\1", re.sub(r"[AEIOU0-9]", "", key))[:3]
 
 
 def parse_date(v: Any) -> date | None:

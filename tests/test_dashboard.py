@@ -120,6 +120,14 @@ def test_matching_tolerates_how_people_type(db):
     assert d.similar_party(d.party_key("JEET DIESEL"), d.party_key("JEET DEISEL"))
     assert d.similar_party(d.party_key("ORIENTAL STRUCTURAL ENGINEERS PVT LTD"), d.party_key("ORIENTAL"))
     assert not d.similar_party(d.party_key("KNR CONSTRUCTIONS LTD"), d.party_key("KCC BUILDCON PVT LTD"))
+    # typos of one name stay together; the same ending with other initials is another company
+    for a, b in [("Neetu Engineering Works", "NITU ENGINEERING WORKS"), ("CHAUDHARY & BROTHERS", "CHOUDHARY AND BROTHERS"),
+                 ("SHHRI SHRI JAIN DIESEL", "SHRI SHRI JAIN DIESEL"), ("HEAVY EARTHMOVING SPARE CORPORATION",
+                                                                    "HEAVY ERATHMOVING SPARES CORPORATION")]:
+        assert d.similar_party(d.party_key(a), d.party_key(b)), (a, b)
+    for a, b in [("BGR MINING & INFRASTRUCTURE LTD", "VPR MINING INFRASTRUCTURE PVT LTD"), ("BCC BUILDCON LIMITED", "KCC BUILDCON PVT LTD"),
+                 ("JPW INFRATECH PVT LTD", "J INFRATECH LTD"), ("MKC INFRASTRUCTURE LTD", "SMC INFRASTRUCTURE PVT LTD")]:
+        assert not d.similar_party(d.party_key(a), d.party_key(b)), (a, b)
     assert d.ref_key("BY MAIL") == "" and d.ref_key("AEE/ENQ/NA") == "" and d.ref_key("1970-01-01T05:30:00") == ""
     manual = [MH,
               m("AE7327", "Out", "13/11/2026", "20", "HARSHA CONSTRUCTIONS PVT LTD", "KAKA26-27/POAR 226", "AEE/1904/26-27"),
