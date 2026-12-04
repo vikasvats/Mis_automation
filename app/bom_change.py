@@ -1,16 +1,17 @@
 """New BOMs and changes to a BOM, made on the platform (the user's answers, 2026-12-04).
 
 * Staff save them; no admin approval.
-* The AEE BOM / Full Kitting sheet stays the source: the platform cannot write it (view only), so it shows exactly what
-  to add there, ready to copy:
+* The AEE BOM / Full Kitting sheet stays the source. With its script (BomApi.gs, BOM_SCRIPT_URL) the platform writes a
+  saved BOM there itself (write_to_sheet); without it, it shows what to add by hand:
     1. FG tab: the parent SKU in column B (column A, the name, fills itself from the ITEM LIST);
     2. Raw Material tab: each child SKU in column B and its unit in column D (column A fills itself);
-    3. Raw tab: for a change, the old rows of this BOM deleted first; then one row per child item in columns A-F
-       (Used In FG, FG Code, Item Name, Item Code, Unit, Quantity). The codes are written as values: the sheet's own
-       name lookup is what gives #N/A or the wrong make when two SKUs share a part no.
-  The names are the ITEM LIST part numbers, as the FG and Raw Material tabs show them.
-* Make kit uses only the sheet's BOM. A change becomes "in the sheet" when an uploaded sheet has the same child items
-  and quantities for that parent (checked at each upload); until then the sheet's old BOM (if any) is still used.
+    3. Raw tab: for a change, columns A, C, F of this BOM's old rows cleared (rows never deleted); then one row per
+       child item: A Used In FG, C Item Name, F Quantity. Columns B, D, E, G, H are NEVER typed: each is one formula
+       in row 1 for the whole column, finding the codes by name (A in the FG tab, C in the Raw Material tab).
+  The names are the ITEM LIST part numbers, as the FG and Raw Material tabs show them. Two SKUs with the same part no.
+  in a tab = the lookup may give the wrong one: told on the card, refused by the script.
+* Make kit uses only the sheet's BOM. A change becomes "in the sheet" when the sheet (read or uploaded) has the same
+  child items and quantities for that parent; until then the sheet's old BOM (if any) is still used.
 """
 
 from __future__ import annotations
@@ -261,6 +262,7 @@ def describe(conn, change_id: int, sheet: dict | None = None, imp: dict | None =
         for ln in unclear:
             diff.append({"sku": "", "name": ln["name"], "was": _out(ln["qty"]), "now": None, "what": "not clear in the sheet"})
     raw_rows = [[pname, w["parent_sku"], c["part_number"] or c["sku"], c["sku"], c["unit"], _fmt_qty(c["qty"])] for c in children]
+    clashes = _clashes(conn, w["parent_sku"], pname, children, fg, rm)
     rm_rows = [[c["sku"], "", c["unit"]] for c in children if c["in_rm"] is not True]
     log = conn.execute("SELECT at, username, action FROM bom_change_log WHERE change_id = %s ORDER BY id", (change_id,)).fetchall()
     return {
@@ -283,10 +285,44 @@ def describe(conn, change_id: int, sheet: dict | None = None, imp: dict | None =
             "raw_tsv": "\n".join("\t".join(r) for r in raw_rows),
             "rm_tsv": "\n".join("\t".join(r) for r in rm_rows),
             "raw_rows": raw_rows,
+            # paste by hand: only columns A, C and F of the Raw tab (B, D, E, G, H are column formulas)
+            "raw_a": "\n".join(r[0] for r in raw_rows), "raw_c": "\n".join(r[2] for r in raw_rows),
+            "raw_f": "\n".join(r[5] for r in raw_rows), "clashes": clashes,
             "read_tabs": fg is not None,
         },
         "history": [{"at": h["at"].isoformat(), "username": h["username"], "action": h["action"]} for h in log],
     }
+
+
+def _nkey(name: Any) -> str:
+    return " ".join(str(name or "").split()).upper()
+
+
+def _clashes(conn, psku: str, pname: str, children: list[dict[str, Any]], fg: set | None, rm: set | None) -> list[str]:
+    """The sheet finds the codes by name (Raw A in the FG tab, Raw C in the Raw Material tab): another SKU with the
+    same part no. in that tab means the sheet may show the wrong SKU. Told before writing (the script refuses it too)."""
+    names = [(psku, pname, fg, "FG")] + [(c["sku"], c["part_number"], rm, "Raw Material") for c in children]
+    keys = sorted({_nkey(n) for _, n, _, _ in names if n})
+    same: dict[str, list[str]] = {}
+    for r in conn.execute("SELECT DISTINCT upper(sku) AS sku, part_number FROM products WHERE is_active AND upper(trim(part_number)) = ANY(%s)",
+                          (keys,)).fetchall():
+        same.setdefault(_nkey(r["part_number"]), []).append(r["sku"])
+    out, kids = [], {}
+    for sku, name, tab, label in names:
+        k = _nkey(name)
+        if not k:
+            out.append(f"{sku} has no part no. in the ITEM LIST: the sheet can't find it by name")
+            continue
+        if label == "Raw Material":
+            if k in kids and kids[k] != sku:
+                out.append(f"{sku} and {kids[k]} have the same part no. “{name}”: the sheet can't tell them apart")
+            kids[k] = sku
+        others = sorted(o for o in set(same.get(k, [])) if o != sku and (tab is None or o in tab))
+        if others:
+            out.append(f"{', '.join(others)} {'has' if len(others) == 1 else 'have'} the same part no. “{name}” as {sku}"
+                       f"{' (if in the ' + label + ' tab)' if tab is None else ' in the ' + label + ' tab'}: the sheet finds "
+                       f"codes by name and may show the wrong SKU. Make the part no. different in the ITEM LIST first (e.g. add the make)")
+    return out
 
 
 def listing(conn, days: int = 30) -> dict[str, Any]:
@@ -327,9 +363,9 @@ def _plan(conn, w: dict[str, Any], d: dict[str, Any]) -> dict[str, Any]:
                           ORDER BY sheet_row""", (keys, keys)).fetchall()
     clear = [{"row": r["sheet_row"], "expect": {"A": r["parent_name"], "C": r["child_name"],
                                                 "F": _fmt_qty(r["qty"]) if r["qty"] is not None else ""}} for r in old]
-    return {"parent_sku": w["parent_sku"], "clear": clear, "start_row": imp["last_row"] + 1,
-            "rows": d["steps"]["raw_rows"], "fg_sku": w["parent_sku"],
-            "rm": [[c["sku"], c["unit"]] for c in d["children"]]}
+    return {"parent_sku": w["parent_sku"], "parent_name": d["parent_name"], "clear": clear, "start_row": imp["last_row"] + 1,
+            "children": [{"sku": c["sku"], "name": c["part_number"], "qty": _fmt_qty(c["qty"]), "unit": c["unit"]}
+                         for c in d["children"]]}
 
 
 def write_to_sheet(conn, sheet, change_id: int, username: str) -> dict[str, Any]:
@@ -343,7 +379,10 @@ def write_to_sheet(conn, sheet, change_id: int, username: str) -> dict[str, Any]
     conn.commit()
     if not w:
         raise ChangeError("No such BOM change.")
-    if w["status"] != "waiting":
+    # a write whose answer was lost is still logged when a sheet read marked the BOM done meanwhile
+    logged = w["apply_request"] is not None and conn.execute(
+        "SELECT 1 FROM sheet_edits WHERE request_id = %s LIMIT 1", (w["apply_request"],)).fetchone() is not None
+    if w["status"] != "waiting" and (w["apply_request"] is None or logged):
         return describe(conn, change_id)
     if w["apply_request"] is None:
         # a new write: the sheet as it is now (rows to clear, where to append); it may already have this BOM
@@ -372,6 +411,16 @@ def write_to_sheet(conn, sheet, change_id: int, username: str) -> dict[str, Any]
         conn.execute("UPDATE bom_changes SET apply_request = NULL, apply_error = %s WHERE id = %s", (str(exc)[:500], change_id))
         conn.commit()
         raise ChangeError(f"Not written: {exc}") from None
+    if w["status"] != "waiting" and ans.get("status") != "ok":
+        # the lost write never reached the sheet (the BOM got there another way): nothing to log
+        conn.execute("UPDATE bom_changes SET apply_request = NULL WHERE id = %s", (change_id,))
+        conn.commit()
+        return describe(conn, change_id)
+    if ans.get("status") == "problem":
+        why = "; ".join(str(m) for m in ans.get("problems") or [])
+        conn.execute("UPDATE bom_changes SET apply_request = NULL, apply_error = %s WHERE id = %s", (why[:500], change_id))
+        conn.commit()
+        raise ChangeError("Nothing was written: " + (why[:600] or "the BOM sheet refused it") + ".")
     if ans.get("status") == "changed":
         why = "; ".join(str(m) for m in ans.get("mismatches") or [])
         conn.execute("UPDATE bom_changes SET apply_request = NULL, apply_error = %s WHERE id = %s", (why[:500], change_id))

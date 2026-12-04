@@ -2,9 +2,10 @@
 
 The platform never writes to Google directly. The script:
   * read  - the Raw tab (as shown), the SKUs of the FG and Raw Material tabs (no Excel upload needed);
-  * apply - one BOM saved on the platform: the old rows of a changed BOM cleared (typed cells only, never a row
-            deleted), its rows appended to Raw A-F, the parent / child SKUs added to FG / Raw Material when missing.
-            Everything is checked first; if the sheet changed, nothing is written;
+  * apply - one BOM saved on the platform: the old rows of a changed BOM cleared (Raw A, C, F only, never a row
+            deleted), its rows appended (Raw A, C, F: B, D, E, G, H are column formulas, never written), the parent /
+            child SKUs added to FG / Raw Material when missing. Everything is checked first (the sheet unchanged, the
+            names leading the sheet's lookups to the right SKUs); if anything is wrong, nothing is written;
   * edit  - undo from the Edit history (each cell checked first).
 """
 

@@ -4299,12 +4299,18 @@ function bcCard(c) {
        (SKU, empty price, unit): ${rmNeed.map((x) => `<b>${esc(x.sku)}</b>`).join(", ")}. Column A fills itself.
        <button type="button" data-bccopy="rm" data-id="${c.id}">Copy ${rmNeed.length} row${rmNeed.length > 1 ? "s" : ""}</button>
        ${st.read_tabs ? "" : `<div class="hint">The last upload is older than this page, so the platform can't tell which are there already: skip those.</div>`}`;
-  const rawStep = `${st.delete_rows.length ? `First <b>delete rows ${esc(st.delete_rows.join(", "))}</b> of the <b>Raw</b> tab (this BOM's old rows${c.sheet.name ? `: <i>${esc(c.sheet.name)}</i>` : ""}).
-       Check the rows show this BOM before deleting. Then click` : "In the <b>Raw</b> tab, click"} column <b>A</b> of the first empty row and paste these
-       ${st.raw_rows.length} row${st.raw_rows.length > 1 ? "s" : ""} (columns A–F; the codes go in as values, so no #N/A):
-       <button type="button" class="primary" data-bccopy="raw" data-id="${c.id}">Copy ${st.raw_rows.length} Raw row${st.raw_rows.length > 1 ? "s" : ""}</button>
-       <div class="bc-paste"><table><tr><th>A Used In FG</th><th>B FG Code</th><th>C Item Name</th><th>D Item Code</th><th>E Unit</th><th>F Quantity</th></tr>
-       ${st.raw_rows.map((r) => `<tr>${r.map((v) => `<td>${esc(v)}</td>`).join("")}</tr>`).join("")}</table></div>`;
+  // Raw tab by hand: only A, C, F are typed. B, D, E, G, H are each ONE formula in row 1 for the whole column
+  // (a value typed there breaks it for every row), and they find the codes from the names in A / C.
+  const n = st.raw_rows.length, cpy = (k, label) => `<button type="button" data-bccopy="${k}" data-id="${c.id}">Copy ${label}</button>`;
+  const rawStep = `${st.delete_rows.length ? `First <b>clear columns A, C and F of rows ${esc(st.delete_rows.join(", "))}</b> of the <b>Raw</b> tab
+       (this BOM's old rows${c.sheet.name ? `: <i>${esc(c.sheet.name)}</i>` : ""}; check they show this BOM). Don't delete the rows. Then, in` : "In"}
+       the <b>Raw</b> tab, in the first empty row, paste the ${n} name${n > 1 ? "s" : ""} into column <b>A</b> ${cpy("a", "column A")},
+       the child names into column <b>C</b> ${cpy("c", "column C")} and the quantities into column <b>F</b> ${cpy("f", "column F")}.
+       <b>Never type in columns B, D, E, G, H</b>: each is one formula for the whole column and fills itself from A and C.
+       <div class="bc-paste"><table><tr><th>A Used In FG</th><th>C Item Name</th><th>F Quantity</th><th class="hint">then B shows</th><th class="hint">D shows</th></tr>
+       ${st.raw_rows.map((r) => `<tr><td>${esc(r[0])}</td><td>${esc(r[2])}</td><td>${esc(r[5])}</td><td class="hint">${esc(r[1])}</td><td class="hint">${esc(r[3])}</td></tr>`).join("")}</table></div>`;
+  const clash = st.clashes.length ? `<div class="msg err" style="margin:8px 0 0">⚠ <b>The sheet may show the wrong SKU</b> (it finds codes by name):
+       ${st.clashes.map((x) => esc(x)).join("<br>")}</div>` : "";
   return `<div class="bc-card ${c.status}" id="bc_${c.id}">
     <div class="bar" style="margin:0;align-items:baseline;flex-wrap:wrap">
       <span class="chip ${c.kind === "new" ? "ok" : "grey"}">${c.kind === "new" ? "NEW BOM" : "CHANGED BOM"}</span>
@@ -4317,13 +4323,14 @@ function bcCard(c) {
     ${bcDiff(c)}
     ${c.applied_at ? `<div class="hint" style="margin-top:6px">✍ Written to the sheet by <b>${esc(c.applied_by || "–")}</b> ${fmtDate(c.applied_at)}: Raw rows ${esc(c.apply_rows)}${c.status === "in_sheet" ? " (undo it in Edit history → BOM sheet)" : ""}.</div>` : ""}
     ${waiting && c.apply_error ? `<div class="msg err" style="margin:8px 0 0">Last try to write it: ${esc(c.apply_error)}</div>` : ""}
+    ${waiting ? clash : ""}
     ${waiting ? (() => {
       const steps = `<ol class="bc-steps"><li>${fgStep}</li><li>${rmStep}</li><li>${rawStep}</li>
         <li>Then the sheet is read again (⟳ Read the sheet now, every 30 minutes, or ⬆ Upload BOM sheet). When it has these child items, this shows <b>✓ In the sheet</b> and Make kit uses it.</li></ol>`;
       const auto = bomChg?.sheet_connected;
       return (auto ? `<div class="bar" style="margin-top:10px"><button type="button" class="primary" data-bcwrite="${c.id}">✍ Write to the sheet now</button>
           <span class="hint">${c.kind === "new" ? "Adds its rows to the Raw tab (and the SKUs to FG / Raw Material when missing)."
-            : `Clears the old rows${st.delete_rows.length ? " " + esc(st.delete_rows.join(", ")) : ""} of the Raw tab and adds the new ones.`} Every cell goes in Edit history (Undo there).</span></div>
+            : `Clears the old rows${st.delete_rows.length ? " " + esc(st.delete_rows.join(", ")) : ""} of the Raw tab and adds the new ones.`} Only columns A, C, F are written (B, D, E fill themselves). Every cell goes in Edit history (Undo there).</span></div>
           <details style="margin-top:6px"><summary class="hint" style="cursor:pointer">or paste it by hand</summary>${steps}</details>`
         : `<b style="display:block;margin-top:10px">Paste it into the AEE BOM / Full Kitting sheet:</b>${steps}`) +
         `<div class="bar" style="margin-top:8px"><button type="button" data-bcedit="${c.id}">✎ Change</button><button type="button" data-bccancel="${c.id}">Cancel this ${c.kind === "new" ? "BOM" : "change"}</button></div>`;
@@ -4358,7 +4365,8 @@ $("bom_changes").addEventListener("click", async (e) => {
   const cp = e.target.closest("[data-bccopy]");
   if (cp) {
     const c = bomChg.changes.find((x) => x.id === +cp.dataset.id);
-    const text = cp.dataset.bccopy === "raw" ? c.steps.raw_tsv : cp.dataset.bccopy === "rm" ? c.steps.rm_tsv : c.steps.fg.sku;
+    const k = cp.dataset.bccopy;
+    const text = k === "a" ? c.steps.raw_a : k === "c" ? c.steps.raw_c : k === "f" ? c.steps.raw_f : k === "rm" ? c.steps.rm_tsv : c.steps.fg.sku;
     const was = cp.textContent;
     cp.textContent = (await copyText(text)) ? "✓ Copied: paste it in the sheet" : "Could not copy";
     setTimeout(() => { cp.textContent = was; }, 2500);

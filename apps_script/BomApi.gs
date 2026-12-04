@@ -9,16 +9,19 @@
  *   GET  ?action=read  -> READS the Raw tab (row 1 headers + every filled row, as shown), the SKUs of the FG tab
  *                         (column B) and of the Raw Material tab (column B). Read-only.
  *   POST action=apply  -> writes ONE BOM saved on the platform (the user's decision of 2026-12-04, option a):
- *                         1. a changed BOM: its old rows in the Raw tab are CLEARED (the typed cells of columns A-F;
- *                            formula cells are never touched, rows are never deleted, so nothing below moves);
- *                         2. its rows are APPENDED to the Raw tab, columns A-F, after the last filled row
- *                            (Used In FG, FG Code, Item Name, Item Code, Unit, Quantity: the codes as values);
+ *                         1. a changed BOM: its old rows in the Raw tab are CLEARED (columns A, C, F only; rows are
+ *                            never deleted, so nothing below moves);
+ *                         2. its rows are APPENDED to the Raw tab after the last filled row: A Used In FG, C Item
+ *                            Name, F Quantity. Columns B, D, E, G, H are never written: each is ONE formula in row 1
+ *                            that fills the whole column from A / C (a typed value would break it for every row);
  *                         3. the parent SKU is APPENDED to column B of the FG tab, the child SKUs (+ unit) to
  *                            columns B / D of the Raw Material tab, when not there yet (column A of both tabs is
  *                            a formula: never written).
  *                         Checked first: the old rows must still show what the platform read (Used In FG, Item
  *                         Name, Quantity), the rows to write must be empty, and the parent must not be in the Raw tab
- *                         anywhere else. If anything differs, NOTHING is written ({"status":"changed"}).
+ *                         anywhere else ({"status":"changed"}); the names must lead the sheet's lookups to the right
+ *                         SKUs (no other SKU with the same name first) and the column formulas must reach the rows
+ *                         ({"status":"problem"}). If anything is wrong, NOTHING is written.
  *                         The answer lists every cell written with its old content, for the platform's Edit history.
  *   POST action=edit   -> UNDO from the platform's Edit history: puts old contents back into cells of these three
  *                         tabs, each cell checked first (it must still show what the platform wrote).
@@ -34,12 +37,11 @@ const BAPI_RAW = 'Raw';
 const BAPI_FG = 'FG';
 const BAPI_RM = 'Raw Material';
 const BAPI_RAW_COLS = 8;            // A..H read (Used In FG .. Total Cost)
-const BAPI_WRITE_COLS = 6;          // A..F written
 const BAPI_LOCK_WAIT_MS = 30000;
 const BAPI_MAX_ROWS = 100;          // rows of one BOM
 const BAPI_KEEP_REQUESTS = 300;
 // cells "edit" (undo) may change: tab -> columns
-const BAPI_EDIT_COLS = { 'Raw': ['A', 'B', 'C', 'D', 'E', 'F'], 'FG': ['B'], 'Raw Material': ['B', 'D'] };
+const BAPI_EDIT_COLS = { 'Raw': ['A', 'C', 'F'], 'FG': ['B'], 'Raw Material': ['B', 'D'] };
 
 function doGet(e) {
   return BAPI_respond_(function () {
@@ -78,14 +80,19 @@ function BAPI_read_() {
 }
 
 /* ---------- apply: one BOM from the platform ---------- */
-// body: {request_id, parent_sku, clear: [{row, expect: {A, C, F}}], start_row, rows: [[A..F]], fg_sku, rm: [[sku, unit]]}
+// In the Raw tab only A (Used In FG), C (Item Name) and F (Quantity) are typed. B, D, E, G, H are ONE formula each in
+// row 1 that fills the whole column (by looking up A in the FG tab and C in the Raw Material tab): a value typed there
+// would break the formula for the whole column, so they are never written. The names written in A / C are taken
+// from the FG / Raw Material tabs themselves (column A there is the ITEM LIST part no.), so the lookups match.
+// body: {request_id, parent_sku, parent_name, clear: [{row, expect: {A, C, F}}], start_row,
+//        children: [{sku, name, qty, unit}]}
 function BAPI_apply_(body) {
   const requestId = BAPI_requestId_(body);
   const parent = String(body.parent_sku || '').trim().toUpperCase();
   if (!parent) throw new Error('The parent SKU is missing.');
-  const rows = body.rows;
-  if (!Array.isArray(rows) || !rows.length) throw new Error('No BOM rows to write.');
-  if (rows.length > BAPI_MAX_ROWS) throw new Error('Too many rows for one BOM.');
+  const kids = body.children;
+  if (!Array.isArray(kids) || !kids.length) throw new Error('No child items to write.');
+  if (kids.length > BAPI_MAX_ROWS) throw new Error('Too many child items for one BOM.');
   const clear = Array.isArray(body.clear) ? body.clear : [];
   const lock = LockService.getScriptLock();
   if (!lock.tryLock(BAPI_LOCK_WAIT_MS)) throw new Error('The BOM sheet is busy. Please retry in a moment.');
@@ -95,14 +102,14 @@ function BAPI_apply_(body) {
     if (seen) return JSON.parse(seen).result;          // already done: same answer, nothing written again
     const ss = SpreadsheetApp.getActive();
     const raw = BAPI_tab_(ss, BAPI_RAW), fg = BAPI_tab_(ss, BAPI_FG), rm = BAPI_tab_(ss, BAPI_RM);
-    const mismatches = [];
-    // 1) check: the old rows still show what the platform read
+    const mismatches = [], problems = [];
+    // 1) the old rows still show what the platform read
     const clearRows = {};
     clear.forEach(function (c) {
       const row = parseInt(c.row, 10);
       if (!(row >= 2)) throw new Error('Bad Raw row ' + c.row + '.');
       clearRows[row] = true;
-      const shown = raw.getRange(row, 1, 1, BAPI_WRITE_COLS).getDisplayValues()[0];
+      const shown = raw.getRange(row, 1, 1, 6).getDisplayValues()[0];
       const ex = c.expect || {};
       [['A', 0], ['C', 2], ['F', 5]].forEach(function (k) {
         if (k[0] in ex && !BAPI_same_(shown[k[1]], ex[k[0]])) {
@@ -110,73 +117,80 @@ function BAPI_apply_(body) {
         }
       });
     });
-    // 2) check: the parent is nowhere else in the Raw tab (it would be there twice)
+    // 2) the parent is nowhere else in the Raw tab (it would be there twice)
     const last = BAPI_lastFilled_(raw);
     if (last >= 2) {
-      const ab = raw.getRange(2, 1, last - 1, 2).getDisplayValues();
-      ab.forEach(function (v, i) {
+      raw.getRange(2, 1, last - 1, 2).getDisplayValues().forEach(function (v, i) {
         const row = i + 2;
-        if (!clearRows[row] && String(v[1]).trim().toUpperCase() === parent && String(v[0]).trim()) {
+        if (!clearRows[row] && String(v[0]).trim() && String(v[1]).trim().toUpperCase() === parent) {
           mismatches.push('Raw row ' + row + ' already has ' + parent + ' (not in the platform\'s copy of the sheet)');
         }
       });
     }
-    // 3) check: the rows to write are empty (the platform read the sheet just before)
+    // 3) the rows to write are empty (the platform read the sheet just before)
     const start = parseInt(body.start_row, 10);
     if (!(start >= 2)) throw new Error('Bad start row.');
     if (start <= last) mismatches.push('Raw row ' + start + ' is not empty any more (someone added rows meanwhile)');
     if (mismatches.length) return { status: 'changed', mismatches: mismatches.slice(0, 20) };
 
-    // 4) write; each cell's old content is kept (a formula as its formula) to undo it
+    // 4) the names: as the FG / Raw Material tabs show them; another SKU with the same name first = the wrong code
+    const fgTab = BAPI_nameTab_(fg), rmTab = BAPI_nameTab_(rm);
+    const pName = BAPI_nameFor_(fgTab, parent, body.parent_name, 'FG', problems);
+    const used = {};
+    const rows = kids.map(function (k) {
+      const sku = String(k.sku || '').trim().toUpperCase();
+      if (!sku) throw new Error('A child item has no SKU.');
+      const name = BAPI_nameFor_(rmTab, sku, k.name, 'Raw Material', problems);
+      const key = BAPI_key_(name);
+      if (used[key] && used[key] !== sku) problems.push(sku + ' and ' + used[key] + ' have the same name "' + name + '": the sheet can\'t tell them apart');
+      used[key] = sku;
+      return { sku: sku, name: name, qty: BAPI_number_(k.qty), unit: String(k.unit || '').trim(), inRm: rmTab.bySku[sku] !== undefined };
+    });
+    // 5) the column formulas reach far enough
+    const rawEnd = BAPI_formulaEnd_(raw.getRange('B1').getFormula());
+    if (rawEnd && start + rows.length - 1 > rawEnd) problems.push('The Raw tab\'s formulas (columns B, D, E) end at row ' + rawEnd + ': extend them in the sheet first');
+    const rmNew = rows.filter(function (r) { return !r.inRm; }).length;
+    const rmEnd = BAPI_formulaEnd_(rm.getRange('A2').getFormula());
+    if (rmEnd && rmNew && BAPI_lastInColumn_(rm, 2) + rmNew > rmEnd) problems.push('The Raw Material tab\'s formula (column A) ends at row ' + rmEnd + ': extend it first');
+    const fgEnd = BAPI_formulaEnd_(fg.getRange('A2').getFormula());
+    if (fgEnd && fgTab.bySku[parent] === undefined && BAPI_lastInColumn_(fg, 2) + 1 > fgEnd) problems.push('The FG tab\'s formula (column A) ends at row ' + fgEnd + ': extend it first');
+    if (problems.length) return { status: 'problem', problems: problems.slice(0, 20) };
+
+    // 6) write; each cell's old content is kept to undo it
     const cells = [], done = [];
-    // shown = the value as the sheet will show it (no leading ' of a text kept as typed), for the undo check
-    const put = function (tab, sheet, row, col, value, shown) {
+    const put = function (tab, sheet, row, col, value) {
       const rng = sheet.getRange(row, col);
-      const old = rng.getFormula() || rng.getValue();
-      done.push({ sheet: sheet, row: row, col: col, old: old });
+      if (rng.getFormula()) throw new Error(tab + ' row ' + row + ' column ' + BAPI_letter_(col) + ' is a formula: not written.');
+      const old = rng.getValue();
+      done.push({ rng: rng, old: old });
       rng.setValue(value);
-      cells.push({ tab: tab, row: row, col: BAPI_letter_(col), old: BAPI_text_out_(old),
-                   new: BAPI_text_out_(shown === undefined ? value : shown) });
+      cells.push({ tab: tab, row: row, col: BAPI_letter_(col), old: BAPI_text_out_(old), new: BAPI_text_out_(value).replace(/^'/, '') });
     };
     try {
       Object.keys(clearRows).forEach(function (r) {
         const row = parseInt(r, 10);
-        const rng = raw.getRange(row, 1, 1, BAPI_WRITE_COLS);
-        const f = rng.getFormulas()[0], v = rng.getValues()[0];
-        for (let i = 0; i < BAPI_WRITE_COLS; i++) {
-          if (!f[i] && v[i] !== '' && v[i] !== null) put(BAPI_RAW, raw, row, i + 1, '');   // formulas stay
-        }
+        [1, 3, 6].forEach(function (col) {          // A, C, F only: B D E G H are the column formulas
+          const rng = raw.getRange(row, col);
+          if (!rng.getFormula() && String(rng.getValue()) !== '') put(BAPI_RAW, raw, row, col, '');
+        });
       });
       if (start + rows.length - 1 > raw.getMaxRows()) raw.insertRowsAfter(raw.getMaxRows(), start + rows.length - 1 - raw.getMaxRows());
       rows.forEach(function (r, i) {
-        if (!Array.isArray(r) || r.length !== BAPI_WRITE_COLS) throw new Error('A BOM row needs 6 values (A-F).');
-        for (let c = 0; c < BAPI_WRITE_COLS; c++) {
-          const value = c === 5 ? BAPI_number_(r[c]) : BAPI_text_(r[c]);
-          put(BAPI_RAW, raw, start + i, c + 1, value, c === 5 ? value : String(r[c] === null || r[c] === undefined ? '' : r[c]).trim());
-        }
+        put(BAPI_RAW, raw, start + i, 1, pName);
+        put(BAPI_RAW, raw, start + i, 3, r.name);
+        put(BAPI_RAW, raw, start + i, 6, r.qty);
       });
-      const fgSku = String(body.fg_sku || '').trim().toUpperCase();
-      if (fgSku) {
-        const have = BAPI_column_(fg, 2);
-        if (have.indexOf(fgSku) === -1) put(BAPI_FG, fg, BAPI_lastInColumn_(fg, 2) + 1, 2, fgSku);
-      }
-      const rmRows = Array.isArray(body.rm) ? body.rm : [];
-      if (rmRows.length) {
-        const have = BAPI_column_(rm, 2);
-        let next = BAPI_lastInColumn_(rm, 2) + 1;
-        rmRows.forEach(function (x) {
-          const sku = String(x[0] || '').trim().toUpperCase();
-          if (!sku || have.indexOf(sku) >= 0) return;
-          have.push(sku);
-          if (next > rm.getMaxRows()) rm.insertRowsAfter(rm.getMaxRows(), 1);
-          put(BAPI_RM, rm, next, 2, sku);
-          if (String(x[1] || '').trim()) put(BAPI_RM, rm, next, 4, BAPI_text_(String(x[1]).trim()), String(x[1]).trim());
-          next++;
-        });
-      }
+      if (fgTab.bySku[parent] === undefined) put(BAPI_FG, fg, BAPI_lastInColumn_(fg, 2) + 1, 2, parent);
+      let next = BAPI_lastInColumn_(rm, 2) + 1;
+      rows.forEach(function (r) {
+        if (r.inRm) return;
+        put(BAPI_RM, rm, next, 2, r.sku);
+        if (r.unit) put(BAPI_RM, rm, next, 4, BAPI_text_(r.unit));
+        next++;
+      });
       SpreadsheetApp.flush();
     } catch (err) {
-      for (let i = done.length - 1; i >= 0; i--) BAPI_restore_(done[i].sheet.getRange(done[i].row, done[i].col), done[i].old);
+      for (let i = done.length - 1; i >= 0; i--) done[i].rng.setValue(done[i].old);
       SpreadsheetApp.flush();
       throw new Error('The sheet refused the change: ' + ((err && err.message) || err) + ' Nothing was kept.');
     }
@@ -186,6 +200,49 @@ function BAPI_apply_(body) {
   } finally {
     lock.releaseLock();
   }
+}
+
+// FG / Raw Material: column A (the name, a formula from the ITEM LIST) and B (SKU), in row order
+function BAPI_nameTab_(sheet) {
+  const n = sheet.getLastRow();
+  const out = { rows: [], bySku: {} };
+  if (n < 2) return out;
+  const vals = sheet.getRange(2, 1, n - 1, 2).getValues(), shown = sheet.getRange(2, 1, n - 1, 2).getDisplayValues();
+  for (let i = 0; i < vals.length; i++) {
+    const sku = String(shown[i][1]).trim().toUpperCase();
+    if (!sku) continue;
+    out.rows.push({ sku: sku, value: vals[i][0], name: String(shown[i][0]).trim() });
+    if (out.bySku[sku] === undefined) out.bySku[sku] = out.rows.length - 1;
+  }
+  return out;
+}
+// The name to write for this SKU: the one its row shows (same value and type, so the lookup matches), else the
+// platform's (the ITEM LIST part no.: the row is added now and its formula gives that name). Problems: no name, or
+// another SKU with the same name comes first (the lookup would give that SKU).
+function BAPI_nameFor_(tab, sku, platformName, label, problems) {
+  const i = tab.bySku[sku];
+  let value = i === undefined ? BAPI_text_(String(platformName || '').trim()) : tab.rows[i].value;
+  const name = i === undefined ? String(platformName || '').trim() : tab.rows[i].name;
+  if (!name || /not found/i.test(name) || name.charAt(0) === '#') {
+    problems.push(sku + ' has no name in the ' + label + ' tab ("' + name + '"): check it is in the ITEM LIST');
+    return value;
+  }
+  const key = BAPI_key_(name);
+  for (let j = 0; j < tab.rows.length; j++) {
+    if (BAPI_key_(tab.rows[j].name) !== key) continue;
+    if (tab.rows[j].sku !== sku) {
+      problems.push('In the ' + label + ' tab, ' + tab.rows[j].sku + ' (row ' + (j + 2) + ') has the same name "' + name + '" as ' + sku +
+                    ' and comes first: the sheet would show ' + tab.rows[j].sku + '. Make the part no. different in the ITEM LIST first');
+    }
+    break;
+  }
+  return value;
+}
+function BAPI_key_(name) { return String(name === null || name === undefined ? '' : name).replace(/\s+/g, ' ').trim().toUpperCase(); }
+// The last row a column formula covers: "...$A$2:$A994..." / "B2:B997" -> 994 / 997 (0 = not known)
+function BAPI_formulaEnd_(formula) {
+  const m = /:\$?[A-Z]+\$?(\d+)/.exec(String(formula || ''));
+  return m ? parseInt(m[1], 10) : 0;
 }
 
 /* ---------- edit (undo from the platform's Edit history) ---------- */

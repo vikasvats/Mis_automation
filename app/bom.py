@@ -242,6 +242,7 @@ def save(conn, lines: list[dict[str, Any]], username: str, file_name: str,
     parents = {(ln["parent_sku"] or "name:" + ln["parent_name"].upper()) for ln in lines}
     problems = sum(1 for ln in lines if ln["problem"])
     with conn.transaction():
+        conn.execute("SELECT pg_advisory_xact_lock(7001)")   # one list replace at a time (timed read, upload, write)
         imp = conn.execute("""INSERT INTO bom_imports (username, file_name, parents, lines, problems, fg_skus, rm_skus,
                                                        content_hash, last_row)
                               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id, at""",
