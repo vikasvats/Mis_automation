@@ -282,6 +282,9 @@
   .ob-need { font-weight:700; border-radius:5px; padding:0 6px; }
   .ob-need.out { color:var(--bad); background:var(--bad-bg); } .ob-need.low { color:var(--warn); background:var(--warn-bg); }
   .ob-need.ready { color:var(--ok); background:var(--ok-bg); }
+  .ob-dot.sent { background:var(--muted); } .ob-dot.closed { background:transparent; border:1px solid var(--muted); }
+  .ob-need.sent { color:var(--muted); background:var(--soft); font-weight:600; } .ob-need.closed { color:var(--muted); font-weight:600; }
+  .ob-items tr.ob-done td { color:var(--muted); }
   .ob-more { color:var(--accent-ink); font-size:12px; cursor:pointer; margin-top:4px; display:inline-block; }
   .ob-acts { display:flex; gap:6px; flex-wrap:wrap; margin-top:auto; }
   .ob-acts button { font-size:13px; padding:5px 10px; }
@@ -5791,6 +5794,7 @@ $("ac_reload").addEventListener("click", () => { acMsg(""); loadAccounts(); });
 // opens on All + All (with completed) + Any (the user's choice, 2026-12-01); the newest 60 cards first, "Show more" for the rest
 let board = null, obRange = "all", obShow = "all", obProb = "any", obBusy = false;
 const obOpen = new Set();
+const obAll = new Map();   // order -> every item of the order (the Picklist's list: sent ones too), loaded on "Show all"
 const OB_RANGES = [["today", "Today", 0], ["7", "Last 7 days", 7], ["10", "Last 10 days", 10], ["30", "Last 30 days", 30], ["all", "All", null]];
 const obBack = (n) => { const d = new Date(todayISO() + "T00:00:00"); d.setDate(d.getDate() - n);
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
@@ -5804,6 +5808,13 @@ async function loadBoard() {
       o.worst = o.state === "done" ? "done" : o.n.out ? "out" : o.n.low ? "low" : "ready";
     });
     board = d; renderBoard();
+    // cards opened with "Show all": their full item list again (sent ones may have changed)
+    const opened = [...obAll.keys()].filter((k) => obOpen.has(k));
+    obAll.clear();
+    if (opened.length) {
+      await Promise.all(opened.map(async (k) => { try { obAll.set(k, (await api(`/picklist?order=${encodeURIComponent(k)}`)).lines); } catch { /* still-to-send only */ } }));
+      renderBoard();
+    }
   } catch (e) { if (!board) $("ob_grid").innerHTML = `<div class="hint">Could not load the orders: ${esc(e.message)}</div>`; }
 }
 setInterval(() => { if (page === "board" && !document.hidden) loadBoard(); }, 2 * 60 * 1000);
@@ -5829,16 +5840,31 @@ function obCard(o) {
   const rank = { out: 0, low: 1, ready: 2 };
   const all = [...o.lines].sort((a, b) => rank[a.kind] - rank[b.kind]);
   const open = obOpen.has(o.order_number), probs = all.filter((l) => l.kind !== "ready");
+  // "Show all": every item of the order, still to send first, then sent / won't deliver / cancelled
+  const every = open && obAll.has(o.order_number) ? obAll.get(o.order_number) : null;
   const list = open ? all : probs.slice(0, 4);
   const pct = o.items ? Math.round((o.sent_items + (o.closed_items || 0) + (o.cancelled_items || 0)) / o.items * 100) : 0;   // won't-deliver / cancelled items are done too
   const canBuy = o.lines.filter((l) => l.kind !== "ready" && l.known && (l.buying || 0) < l.short);
-  const rows = list.map((l) => {
+  const row = (l) => {
     return `<tr><td><span class="ob-dot ${l.kind}"></span><b>${esc(l.sku)}</b>${bomTag(l.sku)}${l.location ? `<span class="ob-sub"> · ${esc(l.location)}</span>` : ""}
         <div class="ob-sub">${esc(l.part_number)} · ${esc(l.description)}</div>${l.known ? "" : `<div class="ob-sub" style="color:var(--bad)">not in ITEM LIST: fix the SKU in Order_Log</div>`}</td>
       <td>${num(l.ordered)}</td><td>${num(l.sent)}</td>
       <td>${l.free == null ? "—" : num(l.free)}</td>
-      <td>${l.kind === "ready" ? `<span class="ob-need ready">0 · ready</span>` : `<span class="ob-need ${l.kind}">${num(l.short)}</span>`}
-        ${l.buying ? `<div class="ob-sub" style="color:var(--ok)">${num(l.buying)} on buy list</div>` : ""}</td></tr>`; }).join("");
+      <td>${l.kind === "ready" ? `<span class="ob-need ready" title="Nothing to buy: the stock covers it, ready to send">✓ ready</span>` : `<span class="ob-need ${l.kind}">${num(l.short)}</span>`}
+        ${l.buying ? `<div class="ob-sub" style="color:var(--ok)">${num(l.buying)} on buy list</div>` : ""}</td></tr>`; };
+  const doneRow = (p) => {
+    const k = p.cancelled ? ["closed", "cancelled"] : p.status === "closed" ? ["closed", "won't deliver"] : ["sent", "✓ sent"];
+    return `<tr class="ob-done"><td><span class="ob-dot ${k[0]}"></span><b>${esc(p.sku)}</b>${bomTag(p.sku)}${p.location ? `<span class="ob-sub"> · ${esc(p.location)}</span>` : ""}
+        <div class="ob-sub">${esc(p.part_number)} · ${esc(p.description)}</div>${p.closed_note && k[0] === "closed" ? `<div class="ob-sub">${esc(p.closed_note)}</div>` : ""}</td>
+      <td>${num(p.ordered)}</td><td>${num(p.sent)}</td><td>—</td>
+      <td><span class="ob-need ${k[0]}"${p.last_sent ? ` title="Last sent ${fmtDate(p.last_sent)}"` : ""}>${k[1]}</span></td></tr>`; };
+  let rows;
+  if (every) {
+    const byRow = new Map(all.map((l) => [l.sheet_row, l]));
+    const todo = all.map(row), done = every.filter((p) => !byRow.has(p.sheet_row)).map(doneRow);
+    rows = todo.join("") + done.join("");
+  } else rows = list.map(row).join("");
+  const shownN = every ? every.length : list.length;
   return `<div class="ob-card ${o.worst}">
     <div class="ob-top"><b>${esc(o.order_number)}</b>${badge}
       <span class="ob-age ${o.state !== "done" && age > 7 ? "old" : ""}">${age == null ? "" : age <= 0 ? "today" : age + " day" + (age === 1 ? "" : "s") + " ago"}</span></div>
@@ -5848,10 +5874,10 @@ function obCard(o) {
     ${o.state === "done" ? `<div class="ob-meta">All items sent ✓</div>` : `<div class="ob-chips">` +
       (o.n.ready ? `<span class="chip ok">✓ ${o.n.ready} ready to send</span>` : "") + (o.n.low ? `<span class="chip dym">${o.n.low} low stock</span>` : "") +
       (o.n.out ? `<span class="chip bad">${o.n.out} out of stock</span>` : "") + (o.sent_items ? `<span class="chip grey">${o.sent_items} sent</span>` : "") + `</div>`}
-    ${list.length ? `<div class="ob-items"><table><tr><th>Item</th><th title="Quantity the party ordered">Ordered</th><th title="Already sent (Out rows)">Sent</th>
-        <th title="Our stock free for this order (older orders get stock first)">In stock</th><th title="Still to buy for this order">To buy</th></tr>${rows}</table>
-      ${all.length > list.length || open ? `<span class="ob-more" data-obmore="${esc(o.order_number)}">${open ? "Show less" : `Show all ${all.length} items still to send`}</span>` : ""}</div>`
-      : o.state !== "done" && all.length ? `<span class="ob-more" data-obmore="${esc(o.order_number)}">Show the ${all.length} item${all.length === 1 ? "" : "s"} ready to send</span>` : ""}
+    ${shownN ? `<div class="ob-items"><table><tr><th>Item</th><th title="Quantity the party ordered">Ordered</th><th title="Already sent (Out rows)">Sent</th>
+        <th title="Our stock free for this order (older orders get stock first)">In stock</th><th title="Still to buy for this order (✓ ready = the stock covers it)">To buy</th></tr>${rows}</table>
+      <span class="ob-more" data-obmore="${esc(o.order_number)}">${open ? "Show less" : `Show all ${o.items} items`}</span></div>`
+      : o.items ? `<span class="ob-more" data-obmore="${esc(o.order_number)}">Show all ${o.items} item${o.items === 1 ? "" : "s"}${o.state === "done" ? " (all sent)" : ""}</span>` : ""}
     <div class="ob-acts">${o.state !== "done" ? `<button class="primary" data-obpick="${esc(o.order_number)}">Open in Picklist</button>` +
       (canBuy.length ? `<button data-obbuy="${esc(o.order_number)}" ${obBusy ? "disabled" : ""}>Add short items to buy list</button>` : "")
       : `<button data-obpick="${esc(o.order_number)}">View items</button>`}<button data-oedit="${esc(o.order_number)}" title="Change this order in Order_Log">✎ Edit</button></div>
@@ -5893,7 +5919,13 @@ $("tab-board").addEventListener("click", async (e) => {
   if (d.obprob) { obProb = d.obprob; return renderBoard(); }
   if (d.obs) { obShow = d.obs; obProb = "any"; return renderBoard(); }
   if (d.obp) { obShow = "open"; obProb = d.obp; return renderBoard(); }
-  if (d.obmore) { obOpen.has(d.obmore) ? obOpen.delete(d.obmore) : obOpen.add(d.obmore); return renderBoard(); }
+  if (d.obmore) {
+    if (obOpen.has(d.obmore)) { obOpen.delete(d.obmore); return renderBoard(); }
+    obOpen.add(d.obmore);
+    renderBoard();          // the items still to send at once; the sent ones follow when loaded
+    try { obAll.set(d.obmore, (await api(`/picklist?order=${encodeURIComponent(d.obmore)}`)).lines); } catch { /* still-to-send only */ }
+    return renderBoard();
+  }
   if (d.obpick) {
     document.querySelector("#worktabs button[data-tab=pick]").click();
     $("pk_q").value = d.obpick; loadPick(d.obpick); window.scrollTo(0, 0);

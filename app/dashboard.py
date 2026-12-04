@@ -803,7 +803,8 @@ def orders_board(conn) -> dict[str, Any]:
             pending = Decimal(str(ln["pending"]))
             free = Decimal(str(ln["free"])) if ln["free"] is not None else None
             short = max(pending - max(free or Decimal(0), Decimal(0)), Decimal(0))
-            lines.append({"sku": ln["sku"], "part_number": ln["part_number"], "description": ln["description"],
+            lines.append({"sheet_row": ln["sheet_row"], "sku": ln["sku"], "part_number": ln["part_number"],
+                          "description": ln["description"],
                           "known": ln["sku"].upper() in loc,     # in the ITEM LIST ("X" placeholders are not: never bought)
                           "location": loc.get(ln["sku"].upper(), ""), "ordered": ln["ordered"], "sent": ln["sent"],
                           "to_send": ln["pending"], "stock": ln["stock"], "free": ln["free"], "short": _n(short),
