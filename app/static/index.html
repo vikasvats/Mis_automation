@@ -4954,7 +4954,11 @@ async function loadPick(order) {
   try {
     pick = await api(`/picklist?order=${encodeURIComponent(order)}`);
     $("pk_q").value = pick.order_number;
-    if (!same) { initSend(); loadPickOptions(); }
+    if (!same) {
+      // another order: the last order's transport / city must not stay; the new customer's come with the options
+      for (const id of PK_TRIP) { $(id).value = ""; delete $(id).dataset.typed; }
+      initSend(); loadPickOptions();
+    }
   } catch (e) { pick = null; showPickMsg(e.message, "err"); }
   finally { btn.disabled = false; btn.textContent = "Fetch order"; }
   renderPick(); renderPickList(); saveSoon();
@@ -5109,17 +5113,25 @@ function setPickClient(o) {
   $("pkd_client").parentElement.hidden = !o.connected;
 }
 $("pkd_client").addEventListener("input", () => { $("pkd_client").classList.remove("check"); pickClient.approved = true; });
+const PK_TRIP = ["pkd_transport", "pkd_city", "pkd_manual"];
+// typed by the user: the suggestion arriving later must not overwrite it
+PK_TRIP.forEach((id) => $(id).addEventListener("input", () => { $(id).dataset.typed = "1"; }));
 async function loadPickOptions(refresh) {
   if (!pick) return;
+  const forOrder = pick.order_number;
   try {
     const o = await api(`/picklist/options?customer=${encodeURIComponent(pick.customer)}${refresh ? "&refresh=true" : ""}`);
+    // another order was opened meanwhile: this answer is for the other customer, its own answer fills the form
+    if (!pick || pick.order_number !== forOrder) return;
     const was = $("pkd_req").value;
     $("pkd_req").innerHTML = o.customer_reqs.map((r) => `<option>${esc(r)}</option>`).join("");
     if (o.customer_reqs.includes(was)) $("pkd_req").value = was;
     const opts = (list) => list.map((v) => `<option value="${esc(v)}">`).join("");
     $("pkd_transports").innerHTML = opts(o.transports); $("pkd_cities").innerHTML = opts(o.cities); $("pkd_manuals").innerHTML = opts(o.manual_transports);
     const last = o.last;
-    for (const [id, v] of [["pkd_transport", last?.transport], ["pkd_city", last?.city], ["pkd_manual", ""]]) $(id).value = v || "";
+    for (const [id, v] of [["pkd_transport", last?.transport], ["pkd_city", last?.city], ["pkd_manual", ""]]) {
+      if (!$(id).dataset.typed) $(id).value = v || "";
+    }
     $("pkd_last").innerHTML = last ? `Last time for this customer: <b>${esc(last.transport || "–")}</b>${last.city ? ` · ${esc(last.city)}` : ""} (${fmtDate(last.date)})`
       : "No picklist saved for this customer yet";
     $("pk_save").title = o.connected ? "" : "The PICKLIST sheet is not connected yet: " + (o.sheet_error || "");
