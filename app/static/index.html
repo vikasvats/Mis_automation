@@ -5861,8 +5861,12 @@ function obCard(o) {
   let rows;
   if (every) {
     const byRow = new Map(all.map((l) => [l.sheet_row, l]));
-    const todo = all.map(row), done = every.filter((p) => !byRow.has(p.sheet_row)).map(doneRow);
-    rows = todo.join("") + done.join("");
+    // an item the board does not list yet (added / reopened after the board loaded) is still to send, not sent
+    const KIND = { all: "ready", part: "low", none: "out" };
+    const rest = every.filter((p) => !byRow.has(p.sheet_row));
+    const late = rest.filter((p) => !p.cancelled && KIND[p.status]).map((p) => ({ ...p, kind: KIND[p.status] }));
+    const done = rest.filter((p) => p.cancelled || !KIND[p.status]);
+    rows = all.map(row).join("") + late.map(row).join("") + done.map(doneRow).join("");
   } else rows = list.map(row).join("");
   const shownN = every ? every.length : list.length;
   return `<div class="ob-card ${o.worst}">

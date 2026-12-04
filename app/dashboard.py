@@ -681,7 +681,7 @@ def picklist(conn, order_number: str) -> dict[str, Any]:
             # short = what has to be bought for this order (to send - free now); buying = on the Local Purchase list
             "short": _n(max(to_send - (free or 0), Decimal(0))) if status in ("part", "none") else 0,
             "buying": _n(buying.get(ln["sku"].upper())),
-            "closed_note": pl["closed_note"] if pl else "", "cancelled": bool(pl and pl.get("cancelled")),
+            "closed_note": pl["closed_note"] if pl else "", "cancelled": bool(ln.get("cancelled")),
             "repeated": ln.get("repeated", False),
             "last_sent": ln["last_sent"].isoformat() if ln["last_sent"] else None, "sends": _sends(ln)})
     count = lambda s: sum(1 for x in out_lines if x["status"] == s)  # noqa: E731
