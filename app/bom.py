@@ -60,6 +60,32 @@ def _num(v: Any) -> Decimal | None:
 
 def read_raw(data: bytes) -> list[dict[str, Any]]:
     """The Raw tab of an uploaded .xlsx: one dict per filled row (sheet_row = row number in the tab)."""
+    return read_book(data)["raw"]
+
+
+def _tab_skus(wb, tab: str) -> set[str] | None:
+    """The SKUs written in column "SKU" of the FG or Raw Material tab (None: no such tab / column)."""
+    name = next((n for n in wb.sheetnames if n.strip().lower() == tab), None)
+    if name is None:
+        return None
+    it = wb[name].iter_rows(values_only=True)
+    header = [_text(h).upper() for h in next(it, [])]
+    col = next((i for i, h in enumerate(header) if h in ("SKU", "SKU CODE")), None)
+    if col is None:
+        return None
+    out = set()
+    for n, row in enumerate(it, start=2):
+        if n > 50_000:
+            break
+        v = _text(row[col]) if col < len(row) else ""
+        if v and not _bad(v):
+            out.add(v.upper())
+    return out
+
+
+def read_book(data: bytes) -> dict[str, Any]:
+    """The Raw tab's rows, and the SKUs already in the FG and Raw Material tabs (to tell what a new BOM still needs
+    there)."""
     import openpyxl
     try:
         wb = openpyxl.load_workbook(io.BytesIO(data), read_only=True, data_only=True)
@@ -85,7 +111,7 @@ def read_raw(data: bytes) -> list[dict[str, Any]]:
                 continue
             r["sheet_row"] = n
             out.append(r)
-        return out
+        return {"raw": out, "fg": _tab_skus(wb, "fg"), "rm": _tab_skus(wb, "raw material")}
     finally:
         wb.close()
 
@@ -162,13 +188,16 @@ def parse(conn, raw_rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return lines
 
 
-def save(conn, lines: list[dict[str, Any]], username: str, file_name: str) -> dict[str, Any]:
+def save(conn, lines: list[dict[str, Any]], username: str, file_name: str,
+         fg: set[str] | None = None, rm: set[str] | None = None) -> dict[str, Any]:
     """Replace the whole BOM list with these lines (one transaction)."""
     parents = {(ln["parent_sku"] or "name:" + ln["parent_name"].upper()) for ln in lines}
     problems = sum(1 for ln in lines if ln["problem"])
     with conn.transaction():
-        imp = conn.execute("""INSERT INTO bom_imports (username, file_name, parents, lines, problems) VALUES (%s, %s, %s, %s, %s)
-                              RETURNING id, at""", (username, file_name[:200], len(parents), len(lines), problems)).fetchone()
+        imp = conn.execute("""INSERT INTO bom_imports (username, file_name, parents, lines, problems, fg_skus, rm_skus)
+                              VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING id, at""",
+                           (username, file_name[:200], len(parents), len(lines), problems,
+                            Jsonb(sorted(fg)) if fg is not None else None, Jsonb(sorted(rm)) if rm is not None else None)).fetchone()
         conn.execute("DELETE FROM bom_lines")
         with conn.cursor() as cur:
             cur.executemany("""INSERT INTO bom_lines (import_id, parent_sku, parent_name, line_no, child_sku, child_name, qty, unit,
@@ -183,7 +212,13 @@ def save(conn, lines: list[dict[str, Any]], username: str, file_name: str) -> di
 
 
 def import_xlsx(conn, data: bytes, username: str, file_name: str) -> dict[str, Any]:
-    return save(conn, parse(conn, read_raw(data)), username, file_name)
+    """Replace the list from the uploaded sheet, then mark the BOMs made / changed on the platform that the sheet now
+    has exactly ("in the sheet": Make kit uses them from now on)."""
+    from app import bom_change
+    book = read_book(data)
+    res = save(conn, parse(conn, book["raw"]), username, file_name, book["fg"], book["rm"])
+    res["changes_in_sheet"] = bom_change.check_after_import(conn, res["import_id"], username)
+    return res
 
 
 # ---------------------------------------------------------------- reading

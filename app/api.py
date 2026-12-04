@@ -669,9 +669,55 @@ def purchase_reload() -> dict:
 @app.get("/bom")
 def bom_list() -> dict:
     """BOM page: every BOM parent with its children (stock now, how many can be made) and the last upload."""
-    from app import bom
+    from app import bom, bom_change
     with connect() as conn:
-        return {"import": bom.last_import(conn), "parents": bom.parents(conn)}
+        return {"import": bom.last_import(conn), "parents": bom.parents(conn), "waiting": bom_change.waiting_by_parent(conn)}
+
+
+class BomChangeLineIn(BaseModel):
+    sku: str = Field(max_length=60)
+    qty: float | str
+    unit: str = Field(default="", max_length=20)
+
+
+class BomChangeIn(BaseModel):
+    parent_sku: str = Field(max_length=60)
+    lines: list[BomChangeLineIn] = Field(max_length=80)
+    note: str = Field(default="", max_length=300)
+    sheet_key: str = Field(default="", max_length=300)   # the sheet BOM it replaces when that one has no SKU
+
+
+@app.get("/bom/changes")
+def bom_changes() -> dict:
+    """New / changed BOMs made here: waiting to be pasted into the BOM sheet (with the rows to paste), and the recent
+    ones that are in the sheet or cancelled."""
+    from app import bom_change
+    with connect() as conn:
+        return bom_change.listing(conn)
+
+
+@app.post("/bom/changes")
+def bom_change_save(body: BomChangeIn, request: Request) -> dict:
+    """Staff: a new BOM or a change to one (no approval, the user's answer 2026-12-04). Make kit uses it once an
+    uploaded sheet has it."""
+    from app import bom_change
+    user = _user_of(request)
+    try:
+        with connect() as conn:
+            return bom_change.save(conn, body.model_dump(), (user or {}).get("username", ""))
+    except bom_change.ChangeError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+
+@app.post("/bom/changes/{change_id}/cancel")
+def bom_change_cancel(change_id: int, request: Request) -> dict:
+    from app import bom_change
+    user = _user_of(request)
+    try:
+        with connect() as conn:
+            return bom_change.cancel(conn, change_id, (user or {}).get("username", ""))
+    except bom_change.ChangeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
 
 
 @app.get("/bom/skus")

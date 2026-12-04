@@ -1,0 +1,294 @@
+"""New BOMs and changes to a BOM, made on the platform (the user's answers, 2026-12-04).
+
+* Staff save them; no admin approval.
+* The AEE BOM / Full Kitting sheet stays the source: the platform cannot write it (view only), so it shows exactly what
+  to add there, ready to copy:
+    1. FG tab: the parent SKU in column B (column A, the name, fills itself from the ITEM LIST);
+    2. Raw Material tab: each child SKU in column B and its unit in column D (column A fills itself);
+    3. Raw tab: for a change, the old rows of this BOM deleted first; then one row per child item in columns A-F
+       (Used In FG, FG Code, Item Name, Item Code, Unit, Quantity). The codes are written as values: the sheet's own
+       name lookup is what gives #N/A or the wrong make when two SKUs share a part no.
+  The names are the ITEM LIST part numbers, as the FG and Raw Material tabs show them.
+* Make kit uses only the sheet's BOM. A change becomes "in the sheet" when an uploaded sheet has the same child items
+  and quantities for that parent (checked at each upload); until then the sheet's old BOM (if any) is still used.
+"""
+
+from __future__ import annotations
+
+from decimal import Decimal, InvalidOperation
+from typing import Any
+
+from psycopg.types.json import Jsonb
+
+MAX_CHILDREN = 80
+MAX_QTY = Decimal(100_000)
+
+
+class ChangeError(ValueError):
+    pass
+
+
+# ---------------------------------------------------------------- the sheet's BOMs (the last upload)
+def _key(parent_sku: str, parent_name: str) -> str:
+    return parent_sku or "name:" + parent_name.upper()
+
+
+def sheet_boms(conn) -> dict[str, dict[str, Any]]:
+    """{key: {parent_sku, parent_name, lines, rows, ok}} from bom_lines. ok = every line clear, written once."""
+    out: dict[str, dict[str, Any]] = {}
+    for ln in conn.execute("SELECT * FROM bom_lines ORDER BY sheet_row").fetchall():
+        k = _key(ln["parent_sku"], ln["parent_name"])
+        b = out.setdefault(k, {"parent_sku": ln["parent_sku"], "parent_name": ln["parent_name"], "lines": [], "rows": [],
+                               "ok": True})
+        b["lines"].append({"sku": ln["child_sku"], "name": ln["child_name"], "qty": ln["qty"], "unit": ln["unit"],
+                           "sheet_row": ln["sheet_row"], "problem": ln["problem"], "candidates": ln["candidates"],
+                           "block": ln["block"]})
+        b["rows"].append(ln["sheet_row"])
+        if ln["problem"] or ln["block"] > 1 or not ln["child_sku"] or not ln["qty"] or ln["qty"] <= 0:
+            b["ok"] = False
+    return out
+
+
+def _qty_map(lines: list[dict[str, Any]]) -> dict[str, Decimal]:
+    m: dict[str, Decimal] = {}
+    for ln in lines:
+        if ln.get("sku"):
+            m[ln["sku"].upper()] = m.get(ln["sku"].upper(), Decimal(0)) + Decimal(str(ln["qty"] or 0))
+    return m
+
+
+def _ranges(rows: list[int]) -> list[str]:
+    """[5, 6, 7, 10] -> ["5–7", "10"]"""
+    out, start, prev = [], None, None
+    for r in sorted(set(rows)):
+        if start is None:
+            start = prev = r
+        elif r == prev + 1:
+            prev = r
+        else:
+            out.append(f"{start}–{prev}" if prev != start else str(start))
+            start = prev = r
+    if start is not None:
+        out.append(f"{start}–{prev}" if prev != start else str(start))
+    return out
+
+
+def _products(conn, skus: set[str]) -> dict[str, dict[str, Any]]:
+    keys = sorted(s.upper() for s in skus if s)
+    if not keys:
+        return {}
+    return {r["sku"]: r for r in conn.execute(
+        """SELECT DISTINCT ON (upper(sku)) upper(sku) AS sku, part_number, description, extra->>'MAKE' AS make, unit
+           FROM products WHERE is_active AND upper(sku) = ANY(%s) ORDER BY upper(sku), id DESC""", (keys,)).fetchall()}
+
+
+def _num(v: Any) -> Decimal:
+    try:
+        d = Decimal(str(v).strip().replace(",", ""))
+    except (InvalidOperation, AttributeError):
+        raise ChangeError(f"{v!r} is not a quantity.") from None
+    if not d.is_finite():
+        raise ChangeError(f"{v!r} is not a quantity.")
+    return d
+
+
+def _out(d: Decimal | None) -> float | None:
+    return None if d is None else float(d)
+
+
+# ---------------------------------------------------------------- save / cancel
+def save(conn, body: dict[str, Any], username: str) -> dict[str, Any]:
+    """A new BOM, or a change to the BOM of this parent (from the sheet, or one still waiting to be pasted).
+    body: parent_sku, lines [{sku, qty, unit}], note, sheet_key (the sheet BOM it replaces when that one has no SKU)."""
+    psku = str(body.get("parent_sku") or "").strip().upper()
+    if not psku:
+        raise ChangeError("Choose the BOM product (the parent SKU).")
+    raw = body.get("lines") or []
+    if not raw:
+        raise ChangeError("Add at least one child item.")
+    if len(raw) > MAX_CHILDREN:
+        raise ChangeError(f"A BOM can have at most {MAX_CHILDREN} child items.")
+    skus = {psku} | {str(x.get("sku") or "").strip().upper() for x in raw}
+    prods = _products(conn, skus)
+    if psku not in prods:
+        raise ChangeError(f"{psku} is not in the ITEM LIST. Add the new BOM product to the ITEM LIST first "
+                          f"(the platform never makes SKUs); it is read here within 30 minutes.")
+    lines, seen = [], set()
+    for i, x in enumerate(raw, start=1):
+        sku = str(x.get("sku") or "").strip().upper()
+        if not sku:
+            raise ChangeError(f"Child item {i}: choose an ITEM LIST SKU.")
+        if sku not in prods:
+            raise ChangeError(f"Child item {i}: {sku} is not in the ITEM LIST.")
+        if sku == psku:
+            raise ChangeError(f"{sku} can't be a child item of itself.")
+        if sku in seen:
+            raise ChangeError(f"{sku} is in the list twice: write it once with the total quantity.")
+        seen.add(sku)
+        qty = _num(x.get("qty"))
+        if qty <= 0 or qty > MAX_QTY:
+            raise ChangeError(f"{sku}: the quantity per 1 BOM product must be more than 0 (up to {MAX_QTY}).")
+        if qty != qty.quantize(Decimal("0.001")):
+            raise ChangeError(f"{sku}: at most 3 decimals in the quantity.")
+        unit = " ".join(str(x.get("unit") or "").split())[:20] or (prods[sku]["unit"] or "").strip()[:20] or "Nos"
+        lines.append({"sku": sku, "qty": _fmt_qty(qty), "unit": unit})
+    note = " ".join(str(body.get("note") or "").split())[:300]
+
+    sheet = sheet_boms(conn)
+    waiting = {r["parent_sku"]: r for r in conn.execute(
+        "SELECT * FROM bom_changes WHERE status = 'waiting'").fetchall()}
+    # a child that is itself a BOM product made with this parent: a loop
+    for s in seen:
+        kids = set(_qty_map(sheet.get(s, {}).get("lines", []))) | {x["sku"] for x in (waiting.get(s) or {}).get("lines", [])}
+        if psku in kids:
+            raise ChangeError(f"{s} is itself made with {psku}: one can't be a child item of the other.")
+    sheet_key = str(body.get("sheet_key") or "").strip()
+    if sheet_key.lower().startswith("name:"):   # the page sends the name as the sheet writes it
+        sheet_key = "name:" + sheet_key[5:].upper()
+    if sheet_key and sheet_key != psku:
+        if sheet_key not in sheet:
+            raise ChangeError("That BOM is not in the sheet any more: reload the page.")
+        if psku in sheet:
+            raise ChangeError(f"{psku} already has its own BOM in the sheet (rows {', '.join(_ranges(sheet[psku]['rows']))}): "
+                              f"change that one.")
+    elif psku in sheet:
+        sheet_key = psku
+    else:
+        sheet_key = ""
+    old = sheet.get(sheet_key) if sheet_key else None
+    if old and sheet_key == psku and old["ok"] and _qty_map(old["lines"]) == _qty_map(lines):
+        raise ChangeError("These are the same child items and quantities as in the sheet: nothing to change.")
+    kind = "change" if sheet_key else "new"
+
+    w = waiting.get(psku)
+    with conn.transaction():
+        if w:
+            conn.execute("""UPDATE bom_changes SET lines = %s, note = %s, sheet_key = %s, kind = %s, updated_by = %s,
+                                   updated_at = now() WHERE id = %s""", (Jsonb(lines), note, sheet_key, kind, username, w["id"]))
+            cid, action = w["id"], "changed"
+        else:
+            cid = conn.execute("""INSERT INTO bom_changes (parent_sku, sheet_key, kind, lines, note, created_by, updated_by)
+                                  VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING id""",
+                               (psku, sheet_key, kind, Jsonb(lines), note, username, username)).fetchone()["id"]
+            action = "created"
+        conn.execute("INSERT INTO bom_change_log (change_id, username, action, lines) VALUES (%s, %s, %s, %s)",
+                     (cid, username, action, Jsonb(lines)))
+    conn.commit()
+    return describe(conn, cid)
+
+
+def cancel(conn, change_id: int, username: str) -> dict[str, Any]:
+    with conn.transaction():
+        r = conn.execute("""UPDATE bom_changes SET status = 'cancelled', closed_by = %s, closed_at = now()
+                            WHERE id = %s AND status = 'waiting' RETURNING id""", (username, change_id)).fetchone()
+        if not r:
+            raise ChangeError("This BOM change is not waiting any more (already in the sheet or cancelled): reload the page.")
+        conn.execute("INSERT INTO bom_change_log (change_id, username, action) VALUES (%s, %s, 'cancelled')", (change_id, username))
+    conn.commit()
+    return {"ok": True}
+
+
+def check_after_import(conn, import_id: int, username: str) -> int:
+    """After an upload: the waiting changes the sheet now has exactly (same child items, same quantities, nothing to
+    fix) are "in the sheet". Returns how many."""
+    sheet = sheet_boms(conn)
+    done = 0
+    with conn.transaction():
+        for w in conn.execute("SELECT * FROM bom_changes WHERE status = 'waiting' ORDER BY id").fetchall():
+            b = sheet.get(w["parent_sku"])
+            if b and b["ok"] and _qty_map(b["lines"]) == _qty_map(w["lines"]):
+                conn.execute("""UPDATE bom_changes SET status = 'in_sheet', closed_by = %s, closed_at = now(), closed_import = %s
+                                WHERE id = %s""", (username, import_id, w["id"]))
+                conn.execute("INSERT INTO bom_change_log (change_id, username, action) VALUES (%s, %s, 'in the sheet')",
+                             (w["id"], username))
+                done += 1
+    conn.commit()
+    return done
+
+
+# ---------------------------------------------------------------- what to paste into the sheet
+def _fmt_qty(q: Any) -> str:
+    d = Decimal(str(q))
+    return str(d.to_integral()) if d == d.to_integral() else str(d.normalize())
+
+
+def describe(conn, change_id: int, sheet: dict | None = None, imp: dict | None = None) -> dict[str, Any]:
+    w = conn.execute("SELECT * FROM bom_changes WHERE id = %s", (change_id,)).fetchone()
+    if not w:
+        raise ChangeError("No such BOM change.")
+    sheet = sheet if sheet is not None else sheet_boms(conn)
+    if imp is None:
+        imp = conn.execute("SELECT id, at, fg_skus, rm_skus FROM bom_imports ORDER BY id DESC LIMIT 1").fetchone()
+    lines = w["lines"]
+    prods = _products(conn, {w["parent_sku"]} | {x["sku"] for x in lines})
+    par = prods.get(w["parent_sku"], {})
+    pname = par.get("part_number") or w["parent_sku"]
+    fg = set(imp["fg_skus"]) if imp and imp["fg_skus"] is not None else None
+    rm = set(imp["rm_skus"]) if imp and imp["rm_skus"] is not None else None
+    children = []
+    for x in lines:
+        p = prods.get(x["sku"], {})
+        children.append({"sku": x["sku"], "qty": float(Decimal(x["qty"])), "unit": x["unit"],
+                         "part_number": p.get("part_number") or "", "description": p.get("description") or "",
+                         "make": p.get("make") or "", "in_rm": None if rm is None else x["sku"] in rm})
+    old = sheet.get(w["sheet_key"]) if w["sheet_key"] else None
+    # what the sheet has now for this parent (the change is done when it matches)
+    now = sheet.get(w["parent_sku"]) or old
+    diff = []
+    if now:
+        a, b = _qty_map(now["lines"]), _qty_map(lines)
+        for s in list(b) + [s for s in a if s not in b]:
+            if s not in a:
+                diff.append({"sku": s, "was": None, "now": _out(b[s]), "what": "added"})
+            elif s not in b:
+                diff.append({"sku": s, "was": _out(a[s]), "now": None, "what": "removed"})
+            elif a[s] != b[s]:
+                diff.append({"sku": s, "was": _out(a[s]), "now": _out(b[s]), "what": "quantity"})
+        unclear = [ln for ln in now["lines"] if not ln["sku"]]
+        for ln in unclear:
+            diff.append({"sku": "", "name": ln["name"], "was": _out(ln["qty"]), "now": None, "what": "not clear in the sheet"})
+    raw_rows = [[pname, w["parent_sku"], c["part_number"] or c["sku"], c["sku"], c["unit"], _fmt_qty(c["qty"])] for c in children]
+    rm_rows = [[c["sku"], "", c["unit"]] for c in children if c["in_rm"] is not True]
+    log = conn.execute("SELECT at, username, action FROM bom_change_log WHERE change_id = %s ORDER BY id", (change_id,)).fetchall()
+    return {
+        "id": w["id"], "parent_sku": w["parent_sku"], "parent_name": pname, "description": par.get("description") or "",
+        "make": par.get("make") or "", "kind": w["kind"], "status": w["status"], "note": w["note"], "sheet_key": w["sheet_key"],
+        "created_by": w["created_by"], "created_at": w["created_at"].isoformat(), "updated_by": w["updated_by"],
+        "updated_at": w["updated_at"].isoformat(), "closed_by": w["closed_by"],
+        "closed_at": w["closed_at"].isoformat() if w["closed_at"] else None,
+        "children": children,
+        "sheet": {"has": bool(now), "rows": _ranges(now["rows"]) if now else [], "ok": bool(now and now["ok"]),
+                  "name": now["parent_name"] if now else ""},
+        "diff": diff,
+        "steps": {
+            "fg": {"sku": w["parent_sku"], "name": pname, "there": None if fg is None else w["parent_sku"] in fg},
+            "rm": [{"sku": c["sku"], "name": c["part_number"], "unit": c["unit"], "there": c["in_rm"]} for c in children],
+            "delete_rows": _ranges(old["rows"]) if old else [],
+            "raw_tsv": "\n".join("\t".join(r) for r in raw_rows),
+            "rm_tsv": "\n".join("\t".join(r) for r in rm_rows),
+            "raw_rows": raw_rows,
+            "read_tabs": fg is not None,
+        },
+        "history": [{"at": h["at"].isoformat(), "username": h["username"], "action": h["action"]} for h in log],
+    }
+
+
+def listing(conn, days: int = 30) -> dict[str, Any]:
+    """Waiting changes (the oldest first), then the ones closed in the last `days` days."""
+    ids = [r["id"] for r in conn.execute(
+        """SELECT id FROM bom_changes WHERE status = 'waiting' OR closed_at > now() - make_interval(days => %s)
+           ORDER BY status <> 'waiting', CASE WHEN status = 'waiting' THEN created_at END, closed_at DESC LIMIT 200""",
+        (days,)).fetchall()]
+    sheet = sheet_boms(conn)
+    imp = conn.execute("SELECT id, at, fg_skus, rm_skus FROM bom_imports ORDER BY id DESC LIMIT 1").fetchone()
+    out = [describe(conn, i, sheet, imp) for i in ids]
+    conn.commit()
+    return {"changes": out, "waiting": sum(1 for c in out if c["status"] == "waiting"),
+            "last_upload": imp["at"].isoformat() if imp else None}
+
+
+def waiting_by_parent(conn) -> dict[str, dict[str, Any]]:
+    """{parent_sku: {id, by, at}} of the changes not in the sheet yet (the BOM page and Make kit show a note)."""
+    return {r["parent_sku"]: {"id": r["id"], "by": r["updated_by"] or r["created_by"], "at": r["updated_at"].isoformat(),
+                              "kind": r["kind"]}
+            for r in conn.execute("SELECT * FROM bom_changes WHERE status = 'waiting'").fetchall()}

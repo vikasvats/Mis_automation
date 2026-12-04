@@ -380,6 +380,22 @@
   .mk-panel label { display:flex; gap:8px; align-items:center; padding:3px 2px; font-weight:400; cursor:pointer; }
   .mk-panel label .n { margin-left:auto; color:var(--muted); font-variant-numeric:tabular-nums; }
   .mk-panel .mk-sep { border-top:1px solid var(--line); margin:6px 0; }
+  .bd-grid { display:grid; grid-template-columns:minmax(0,1.4fr) minmax(0,1fr); gap:14px; margin-top:12px; }
+  @media (max-width:700px) { .bd-grid { grid-template-columns:1fr; } }
+  .bd-l { display:block; font-weight:600; font-size:13px; margin-bottom:4px; }
+  .bd-find { position:relative; } .bd-find .po-in { width:100%; margin:0; }
+  .bd-res { position:absolute; z-index:40; left:0; right:0; top:calc(100% + 2px); max-height:300px; overflow:auto; background:var(--card);
+    border:1px solid var(--line); border-radius:8px; box-shadow:0 8px 24px rgba(0,0,0,.18); }
+  .bd-res div { padding:6px 10px; cursor:pointer; border-bottom:1px solid var(--line); font-size:13px; }
+  .bd-res div:hover, .bd-res div.on { background:var(--soft); }
+  .bd-par { border:1px solid var(--line); border-radius:8px; padding:8px 10px; background:var(--soft); display:flex; gap:10px; align-items:center; }
+  .bd-tbl { overflow-x:auto; } .bd-tbl input { margin:0; } .bd-tbl td { vertical-align:middle; }
+  .bc-card { border:1px solid var(--line); border-radius:10px; padding:12px 14px; margin-top:12px; background:var(--card); }
+  .bc-card.waiting { border-left:4px solid var(--warn); } .bc-card.in_sheet { border-left:4px solid var(--ok); } .bc-card.cancelled { opacity:.65; }
+  .bc-steps { margin:10px 0 0; padding-left:22px; } .bc-steps li { margin:8px 0; }
+  .bc-steps .bc-done { color:var(--ok); font-weight:600; }
+  .bc-paste { font-family:ui-monospace,Consolas,monospace; font-size:12px; overflow-x:auto; }
+  .bc-paste td, .bc-paste th { padding:3px 8px; white-space:nowrap; }
   .ro-form { display:grid; gap:10px; margin-top:12px; } .ro-form label { display:grid; gap:4px; font-weight:600; font-size:13px; }
   .dcards button.c-warn { border-color:var(--warn-line); background:var(--warn-bg); } .dcards button.c-warn b { color:var(--warn); }
   .dcards button.c-ok { border-color:var(--ok-line); background:var(--ok-bg); } .dcards button.c-ok b { color:var(--ok); }
@@ -586,6 +602,38 @@
   <div id="price_msg" class="msg" hidden></div>
   <div class="bar" style="margin:14px 0 0;justify-content:flex-end"><button type="button" id="price_cancel">Cancel</button><button class="primary" id="price_save">Save to In/Out</button></div>
   <div class="hint" style="margin-top:8px">Only the items saved at ₹0 are listed. Leave a box empty to keep that item at ₹0 for now. Written to column N (Unit Price) of those rows in In/Out (Manual)1, with your name in the Edit history (Undo is there).</div>
+</form></dialog>
+<!-- BOM: a new BOM, or a change to one (child items + quantity per 1 BOM product); pasted into the BOM sheet afterwards -->
+<dialog id="bomdlg" style="max-width:980px;width:calc(100vw - 32px)"><form id="bomform">
+  <div class="bar" style="margin:0"><b style="font-size:16px" id="bd_head">New BOM</b><span style="flex:1"></span>
+    <button type="button" id="bd_close">Close</button></div>
+  <div class="hint" id="bd_what" style="margin-top:6px"></div>
+  <div class="bd-grid">
+    <div>
+      <label class="bd-l">BOM product (parent SKU)</label>
+      <div id="bd_parent_box"></div>
+      <div class="bd-find" id="bd_pfind"><input id="bd_pq" class="po-in" autocomplete="off" placeholder="Find the BOM product: SKU, part no. or name">
+        <div class="bd-res" id="bd_pres" hidden></div></div>
+      <div class="hint" style="margin-top:4px">A new BOM product must be in the ITEM LIST first (add it in the ITEM LIST sheet; it is read here within 30 minutes).</div>
+    </div>
+    <div>
+      <label class="bd-l" for="bd_copy">Start from another BOM (optional)</label>
+      <select id="bd_copy" class="po-in"><option value="">—</option></select>
+      <div class="hint" style="margin-top:4px">Copies its child items here; then change the makes or quantities.</div>
+    </div>
+  </div>
+  <label class="bd-l" style="margin-top:12px">Child items <span class="hint" id="bd_n"></span></label>
+  <div class="bd-tbl"><table><thead><tr><th>#</th><th>Child SKU</th><th>Part No. · Description · Make</th><th class="num">Qty per 1</th><th>Unit</th><th></th></tr></thead>
+    <tbody id="bd_rows"></tbody></table></div>
+  <div class="bd-find" style="margin-top:8px"><input id="bd_cq" class="po-in" autocomplete="off" placeholder="＋ Add a child item: SKU, part no. or name">
+    <div class="bd-res" id="bd_cres" hidden></div></div>
+  <datalist id="bd_units"><option>Nos</option><option>Pair</option><option>Set</option><option>Kit</option><option>Mtr</option><option>Kg</option><option>Ltr</option></datalist>
+  <label class="bd-l" for="bd_note" style="margin-top:12px">Note (optional)</label>
+  <input id="bd_note" class="po-in" autocomplete="off" maxlength="300" placeholder="e.g. for VPR order, new make of the shoe">
+  <div id="bd_msg" class="msg" hidden></div>
+  <div class="bar" style="margin:14px 0 0;justify-content:flex-end"><button type="button" id="bd_cancel">Cancel</button><button class="primary" id="bd_save">Save BOM</button></div>
+  <div class="hint" style="margin-top:8px">Saved here at once (no approval). Then paste it into the BOM sheet with the steps shown;
+    <b>Make kit</b> uses it after the next sheet upload shows the same child items.</div>
 </form></dialog>
 <!-- REORDER "Ordered": what was ordered from a supplier (platform only); counted as on order until its In rows come -->
 <dialog id="rodlg" style="max-width:520px"><form id="roform">
@@ -930,6 +978,7 @@
       <button data-bomv="parents" class="on">BOM products <span class="cnt" id="bom_np"></span></button>
       <button data-bomv="all">All products <span class="cnt" id="bom_na"></span></button>
       <button data-bomv="kits">Kits made</button>
+      <button data-bomv="changes" title="New BOMs and changed BOMs made here: what to paste into the BOM sheet">New / changed BOMs <span class="cnt" id="bom_nc"></span></button>
     </nav>
     <!-- Make kit: the child items go Out in In/Out (Manual)1 with "BOM" in P.O. NUMBER, then the parent comes In
          through In/Out (Form) (the user's process, 2026-11-30). Written through the PICKLIST sheet's script. -->
@@ -964,6 +1013,7 @@
         <option value="all">All BOMs</option><option value="problems">Only BOMs to fix in the sheet</option><option value="short">Only BOMs that can't be made now</option>
       </select>
       <button id="bom_reload">Reload</button>
+      <button id="bom_new" class="primary" title="Make a new BOM: a BOM product (already in the ITEM LIST) and its child items">＋ New BOM</button>
       <span class="hint" id="bom_count"></span>
       <span style="flex:1"></span>
       <label class="po-in" id="bom_upl" hidden style="width:auto;cursor:pointer;padding:8px 12px" title="Admin: the Raw tab of this file replaces the whole BOM list. The Google Sheet is not changed.">
@@ -996,6 +1046,14 @@
         <tbody id="bom_kits"></tbody>
       </table></div>
       <p class="hint">Kits made or taken apart from the platform (the newest first). Kits done by hand in the sheet are not listed here.</p>
+    </div>
+    <!-- New / changed BOMs (the user's answers 2026-12-04): saved by staff, pasted into the BOM sheet by hand (the platform
+         can't write it), "in the sheet" when an uploaded sheet has the same child items. Make kit uses only the sheet. -->
+    <div id="bom_changes_box" hidden>
+      <div id="bom_changes"><div class="hint">Loading…</div></div>
+      <p class="hint">A new or changed BOM is saved here at once, then <b>pasted into the AEE BOM / Full Kitting sheet</b> with the steps shown
+        (the platform can't write that sheet). After the next <b>Upload BOM sheet</b>, a BOM the sheet has exactly (same child items and quantities)
+        shows <b>✓ In the sheet</b>, and <b>Make kit</b> uses it from then on. Until then Make kit uses what the sheet has.</p>
     </div>
   </section>
 
@@ -3882,6 +3940,7 @@ function openBom() {
   loadBom();
   if (bomView === "all") loadBomAll();
   else if (bomView === "kits") loadKits();
+  loadBomChanges();   // the count on the "New / changed BOMs" tab
   if (bomView !== "all" && !$("bom_na").textContent)   // the count on the "All products" tab before it is opened
     api("/bom/products?limit=1").then((d) => { if (!$("bom_na").textContent) $("bom_na").textContent = d.total; }).catch(() => {});
 }
@@ -3942,13 +4001,17 @@ function renderBom() {
       <td class="desc">${esc(p.description || "")}</td><td>${esc(p.make || "")}</td><td class="num">${p.children.length}</td>
       <td class="num">${p.sku ? stockCell(p.stock) : ""}</td>
       <td class="num">${p.can_make == null ? `<span class="hint" title="Not known: a child item is not clear, has no quantity or no stock figure, or the BOM is written twice in the sheet">–</span>` : `<b>${num(p.can_make)}</b>`}</td>
-      <td>${p.problems ? `<span class="chip dym">${p.problems} to fix</span>` : `<span class="chip ok">OK</span>`}</td></tr>`;
+      <td>${p.problems ? `<span class="chip dym">${p.problems} to fix</span>` : `<span class="chip ok">OK</span>`}${p.sku && d.waiting?.[p.sku]
+        ? ` <span class="chip grey" title="A change saved here is waiting to be pasted into the sheet">change waiting</span>` : ""}</td></tr>`;
     const canKit = p.sku && !p.problems && p.blocks === 1;
     if (open) h += `<tr class="rec-detail"><td colspan="8"><div class="rec-box">
       <div class="bar" style="margin-bottom:8px">${canKit
         ? `<button class="primary" data-kit="${esc(p.sku)}" title="Take the child items Out (BOM) and put ${esc(p.sku)} In">🔧 Make kit</button>
            <button data-kitapart="${esc(p.sku)}" title="${esc(p.sku)} Out and its child items back In (REVERSE BOM)">↩ Take kit apart</button>`
-        : `<span class="hint">${p.sku ? "Fix this BOM in the Kitting sheet (and upload it again) before making kits here." : "This BOM product has no SKU in the sheet: kits can't be made here."}</span>`}</div>
+        : `<span class="hint">${p.sku ? "Fix this BOM (✎ Change this BOM, then paste it into the sheet) before making kits here." : "This BOM product has no SKU in the sheet: kits can't be made here. ✎ Change this BOM to give it one."}</span>`}
+        <span style="flex:1"></span><button data-bomchg="${esc(k)}" title="Change the child items or quantities (also to fix this BOM); then paste it into the sheet">✎ Change this BOM</button></div>
+      ${p.sku && d.waiting?.[p.sku] ? `<div class="msg dup" style="margin:0 0 8px">⏳ A change of this BOM saved by <b>${esc(d.waiting[p.sku].by || "–")}</b> on ${fmtDate(d.waiting[p.sku].at)}
+        is waiting to be pasted into the sheet: Make kit still uses the sheet's child items below. <a href="#" data-bomgochg="1">See it in New / changed BOMs</a></div>` : ""}
       <table><thead><tr><th>#</th><th>Child SKU</th><th>Part No.</th>
       <th>Description</th><th>Make</th><th>Location</th><th class="num">Qty per 1</th><th>Unit</th><th class="num">Stock now</th>
       <th class="num" title="How many BOM products this child item's stock is enough for">Enough for</th><th>Note</th></tr></thead>
@@ -3959,6 +4022,12 @@ function renderBom() {
 $("bom_rows").addEventListener("click", (e) => {
   const kb = e.target.closest("[data-kit]");
   if (kb) { openKit(kb.dataset.kit); return; }
+  const ch = e.target.closest("[data-bomchg]");
+  if (ch) {
+    bomChangeOpen(bomData.parents.find((x) => bomKey(x) === ch.dataset.bomchg));
+    return;
+  }
+  if (e.target.closest("[data-bomgochg]")) { e.preventDefault(); bomSetView("changes"); return; }
   const ka = e.target.closest("[data-kitapart]");
   if (ka) { openKit(ka.dataset.kitapart, "apart"); return; }
   const tr = e.target.closest("tr[data-bomk]");
@@ -3999,8 +4068,9 @@ function bomSetView(v) {
   bomView = v;
   $("bom_tabs").querySelectorAll("button").forEach((b) => b.classList.toggle("on", b.dataset.bomv === v));
   $("bom_parents_box").hidden = v !== "parents"; $("bom_all_box").hidden = v !== "all"; $("bom_kits_box").hidden = v !== "kits";
-  $("bom_show").hidden = v !== "parents"; $("bom_only").hidden = v !== "all"; $("bom_q").hidden = v === "kits";
-  if (v === "parents") renderBom(); else if (v === "all") loadBomAll(); else loadKits();
+  $("bom_changes_box").hidden = v !== "changes";
+  $("bom_show").hidden = v !== "parents"; $("bom_only").hidden = v !== "all"; $("bom_q").hidden = v === "kits" || v === "changes";
+  if (v === "parents") renderBom(); else if (v === "all") loadBomAll(); else if (v === "changes") loadBomChanges(); else loadKits();
 }
 
 // ---------- Make kit ----------
@@ -4174,7 +4244,7 @@ $("bom_q").addEventListener("input", () => {
 $("bom_show").addEventListener("change", renderBom);
 $("bom_only").addEventListener("change", () => loadBomAll());
 $("bom_more").addEventListener("click", () => loadBomAll(true));
-$("bom_reload").addEventListener("click", () => { $("bom_msg").hidden = true; loadBom(); if (bomView === "all") loadBomAll(); if (bomView === "kits") loadKits(); });
+$("bom_reload").addEventListener("click", () => { $("bom_msg").hidden = true; loadBom(); if (bomView === "all") loadBomAll(); if (bomView === "kits") loadKits(); loadBomChanges(); });
 $("bom_file").addEventListener("change", async (e) => {
   const f = e.target.files[0];
   e.target.value = "";
@@ -4187,11 +4257,262 @@ $("bom_file").addEventListener("change", async (e) => {
     const r = await api("/bom/import", { method: "POST", body: fd });
     m.className = r.problems ? "msg dup" : "msg ok";
     m.innerHTML = `✓ Loaded <b>${r.parents}</b> BOM products with <b>${r.lines}</b> child lines from ${esc(f.name)}.` +
-      (r.problems ? ` <b>${r.problems}</b> line${r.problems > 1 ? "s" : ""} to fix in the sheet (marked "to fix" below).` : "");
-    await loadBom(); loadBomSkus();
+      (r.problems ? ` <b>${r.problems}</b> line${r.problems > 1 ? "s" : ""} to fix in the sheet (marked "to fix" below).` : "") +
+      (r.changes_in_sheet ? ` <b>${r.changes_in_sheet}</b> new / changed BOM${r.changes_in_sheet > 1 ? "s are" : " is"} now in the sheet: Make kit uses ${r.changes_in_sheet > 1 ? "them" : "it"}.` : "");
+    await loadBom(); loadBomSkus(); loadBomChanges();
     if (bomView === "all") loadBomAll();
   } catch (err) { m.className = "msg err"; m.textContent = "Not loaded: " + err.message; }
 });
+// ---------- New BOM / Change this BOM (the user's answers 2026-12-04) ----------
+// Staff save without approval; the rows are then pasted into the BOM sheet by hand (the platform can't write it).
+// Make kit uses only the sheet: a saved BOM counts after an upload of the sheet shows the same child items.
+let bomChg = null, bomEd = null, bomChgFocus = null;
+const bdProd = (p) => ({ sku: p.sku, part_number: p.part_number || "", description: p.description || "", make: p.make || "" });
+async function loadBomChanges() {
+  try { bomChg = await api("/bom/changes"); renderBomChanges(); }
+  catch (e) { $("bom_changes").innerHTML = `<div class="hint">Could not load the BOM changes: ${esc(e.message)}</div>`; }
+}
+function bcStatus(c) {
+  if (c.status === "in_sheet") return `<span class="chip ok">✓ In the sheet</span> <span class="hint">upload by ${esc(c.closed_by || "–")}, ${fmtDate(c.closed_at)}</span>`;
+  if (c.status === "cancelled") return `<span class="chip grey">Cancelled</span> <span class="hint">by ${esc(c.closed_by || "–")}, ${fmtDate(c.closed_at)}</span>`;
+  return `<span class="chip dym">⏳ Waiting to be pasted into the sheet</span>`;
+}
+function bcDiff(c) {
+  if (!c.diff.length) return "";
+  const t = c.diff.map((d) => d.what === "added" ? `<b>${esc(d.sku)}</b> added (${num(d.now)})`
+    : d.what === "removed" ? `<b>${esc(d.sku)}</b> removed (was ${num(d.was)})`
+    : d.what === "quantity" ? `<b>${esc(d.sku)}</b> ${num(d.was)} → <b>${num(d.now)}</b>`
+    : `"${esc(d.name)}" not clear in the sheet`).join(" · ");
+  return `<div class="hint" style="margin-top:6px">${c.sheet.has ? `Differs from the sheet (Raw rows ${esc(c.sheet.rows.join(", "))})` : "Change"}: ${t}</div>`;
+}
+function bcCard(c) {
+  const st = c.steps, waiting = c.status === "waiting";
+  const rmNeed = st.rm.filter((x) => x.there !== true);
+  const fgStep = st.fg.there === true ? `<span class="bc-done">✓ ${esc(st.fg.sku)} is already in the FG tab.</span>`
+    : `${st.fg.there === null ? `If <b>${esc(st.fg.sku)}</b> is not in the <b>FG</b> tab yet: type it` : `In the <b>FG</b> tab, type <b>${esc(st.fg.sku)}</b>`}
+       in column <b>B (SKU)</b> of the first empty row. Column A fills itself (<i>${esc(st.fg.name)}</i>).
+       <button type="button" data-bccopy="fg" data-id="${c.id}">Copy ${esc(st.fg.sku)}</button>`;
+  const rmStep = !rmNeed.length ? `<span class="bc-done">✓ All child items are already in the Raw Material tab.</span>`
+    : `${st.read_tabs ? "" : "Only the ones not there yet: "}In the <b>Raw Material</b> tab, click column <b>B (SKU)</b> of the first empty row and paste
+       (SKU, empty price, unit): ${rmNeed.map((x) => `<b>${esc(x.sku)}</b>`).join(", ")}. Column A fills itself.
+       <button type="button" data-bccopy="rm" data-id="${c.id}">Copy ${rmNeed.length} row${rmNeed.length > 1 ? "s" : ""}</button>
+       ${st.read_tabs ? "" : `<div class="hint">The last upload is older than this page, so the platform can't tell which are there already: skip those.</div>`}`;
+  const rawStep = `${st.delete_rows.length ? `First <b>delete rows ${esc(st.delete_rows.join(", "))}</b> of the <b>Raw</b> tab (this BOM's old rows${c.sheet.name ? `: <i>${esc(c.sheet.name)}</i>` : ""}).
+       Check the rows show this BOM before deleting. Then click` : "In the <b>Raw</b> tab, click"} column <b>A</b> of the first empty row and paste these
+       ${st.raw_rows.length} row${st.raw_rows.length > 1 ? "s" : ""} (columns A–F; the codes go in as values, so no #N/A):
+       <button type="button" class="primary" data-bccopy="raw" data-id="${c.id}">Copy ${st.raw_rows.length} Raw row${st.raw_rows.length > 1 ? "s" : ""}</button>
+       <div class="bc-paste"><table><tr><th>A Used In FG</th><th>B FG Code</th><th>C Item Name</th><th>D Item Code</th><th>E Unit</th><th>F Quantity</th></tr>
+       ${st.raw_rows.map((r) => `<tr>${r.map((v) => `<td>${esc(v)}</td>`).join("")}</tr>`).join("")}</table></div>`;
+  return `<div class="bc-card ${c.status}" id="bc_${c.id}">
+    <div class="bar" style="margin:0;align-items:baseline;flex-wrap:wrap">
+      <span class="chip ${c.kind === "new" ? "ok" : "grey"}">${c.kind === "new" ? "NEW BOM" : "CHANGED BOM"}</span>
+      <b>${esc(c.parent_sku)}</b>${bomTag(c.parent_sku)} <span>${esc(c.parent_name)}</span><span class="hint">${esc(c.description)}${c.make ? " · " + esc(c.make) : ""}</span>
+      <span style="flex:1"></span>${bcStatus(c)}</div>
+    <div class="hint" style="margin-top:4px">Saved by <b>${esc(c.updated_by || c.created_by || "–")}</b>, ${new Date(c.updated_at).toLocaleString("en-IN")}${c.updated_by && c.updated_by !== c.created_by ? ` (first by ${esc(c.created_by)})` : ""}${c.note ? ` · ${esc(c.note)}` : ""}</div>
+    <div class="bd-tbl"><table style="margin-top:8px"><thead><tr><th>#</th><th>Child SKU</th><th>Part No.</th><th>Description</th><th>Make</th><th class="num">Qty per 1</th><th>Unit</th></tr></thead><tbody>
+      ${c.children.map((x, i) => `<tr><td>${i + 1}</td><td><b>${esc(x.sku)}</b>${bomTag(x.sku)}</td><td>${esc(x.part_number)}</td><td class="desc">${esc(x.description)}</td>
+        <td>${esc(x.make)}</td><td class="num"><b>${num(x.qty)}</b></td><td>${esc(x.unit)}</td></tr>`).join("")}</tbody></table></div>
+    ${bcDiff(c)}
+    ${waiting ? `<b style="display:block;margin-top:10px">Paste it into the AEE BOM / Full Kitting sheet:</b>
+      <ol class="bc-steps"><li>${fgStep}</li><li>${rmStep}</li><li>${rawStep}</li>
+      <li>Then an admin uploads the sheet here (<b>⬆ Upload BOM sheet</b>). When the sheet has these child items, this shows <b>✓ In the sheet</b> and Make kit uses it.</li></ol>
+      <div class="bar" style="margin-top:8px"><button type="button" data-bcedit="${c.id}">✎ Change</button><button type="button" data-bccancel="${c.id}">Cancel this ${c.kind === "new" ? "BOM" : "change"}</button></div>`
+      : ""}
+    <div class="hint" style="margin-top:6px">${c.history.map((h) => `${esc(h.action)} by ${esc(h.username || "–")} ${fmtDate(h.at)}`).join(" · ")}</div>
+  </div>`;
+}
+function renderBomChanges() {
+  const d = bomChg;
+  if (!d) return;
+  $("bom_nc").textContent = d.waiting || "";
+  if (bomView !== "changes") return;
+  $("bom_count").textContent = `${d.waiting} waiting for the sheet`;
+  $("bom_changes").innerHTML = d.changes.length ? d.changes.map(bcCard).join("")
+    : `<div class="card hint">No new or changed BOMs yet. <b>＋ New BOM</b> makes one; <b>✎ Change this BOM</b> (inside a BOM product) changes one.</div>`;
+  if (bomChgFocus) { const el = $("bc_" + bomChgFocus); bomChgFocus = null; if (el) el.scrollIntoView({ block: "start" }); }
+}
+$("bom_changes").addEventListener("click", async (e) => {
+  const cp = e.target.closest("[data-bccopy]");
+  if (cp) {
+    const c = bomChg.changes.find((x) => x.id === +cp.dataset.id);
+    const text = cp.dataset.bccopy === "raw" ? c.steps.raw_tsv : cp.dataset.bccopy === "rm" ? c.steps.rm_tsv : c.steps.fg.sku;
+    const was = cp.textContent;
+    cp.textContent = (await copyText(text)) ? "✓ Copied: paste it in the sheet" : "Could not copy";
+    setTimeout(() => { cp.textContent = was; }, 2500);
+    return;
+  }
+  const ed = e.target.closest("[data-bcedit]");
+  if (ed) {
+    const c = bomChg.changes.find((x) => x.id === +ed.dataset.bcedit);
+    const p = bomData?.parents.find((x) => x.sku === c.parent_sku);
+    bomEdOpen({ parent: { sku: c.parent_sku, part_number: c.parent_name, description: c.description, make: c.make },
+      sheetKey: c.sheet_key.startsWith("name:") ? c.sheet_key : "", locked: true, note: c.note, sheet: p,
+      lines: c.children.map((x) => ({ ...x })) });
+    return;
+  }
+  const cc = e.target.closest("[data-bccancel]");
+  if (cc) {
+    const c = bomChg.changes.find((x) => x.id === +cc.dataset.bccancel);
+    if (!confirm(`Cancel this ${c.kind === "new" ? "new BOM" : "change"} of ${c.parent_sku}?\n\nNothing in the sheet is changed. If you pasted the rows already, remove them there too.`)) return;
+    try { await api(`/bom/changes/${c.id}/cancel`, { method: "POST" }); } catch (err) { alert(err.message); }
+    loadBomChanges(); loadBom();
+  }
+});
+
+// the form: parent (locked when changing a BOM), child items with qty per 1 and unit
+function bdFinder(inp, res, pick) {
+  let t = null, list = [], seq = 0;
+  const show = () => {
+    res.innerHTML = list.map((p, i) => `<div data-i="${i}"${i === 0 ? ' class="on"' : ""}><b>${esc(p.sku)}</b>${bomTag(p.sku)} · ${esc(p.part_number)}
+      <span class="hint">${esc(p.description || "")}${p.make ? " · " + esc(p.make) : ""}${p.stock != null ? " · stock " + num(p.stock) : ""}</span></div>`).join("")
+      || `<div class="hint">No product matches.</div>`;
+    res.hidden = false;
+  };
+  inp.addEventListener("input", () => {
+    clearTimeout(t);
+    const q = inp.value.trim();
+    if (q.length < 2) { res.hidden = true; return; }
+    t = setTimeout(async () => {
+      const my = ++seq;
+      try { const d = await api(`/bom/products?q=${encodeURIComponent(q)}&limit=12`); if (my === seq) { list = d.products; show(); } } catch { /* typing on */ }
+    }, 200);
+  });
+  inp.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") { e.preventDefault(); if (!res.hidden && list[0]) { pick(list[0]); inp.value = ""; res.hidden = true; } }
+    if (e.key === "Escape") { res.hidden = true; }
+  });
+  res.addEventListener("mousedown", (e) => {
+    const d = e.target.closest("[data-i]");
+    if (!d) return;
+    e.preventDefault(); pick(list[+d.dataset.i]); inp.value = ""; res.hidden = true;
+  });
+  inp.addEventListener("blur", () => setTimeout(() => { res.hidden = true; }, 150));
+}
+function bdLinesOf(p) {     // the sheet's child items of a BOM product (a "not clear" one keeps its candidates)
+  return p.children.map((c) => ({ sku: c.sku, part_number: c.part_number || c.name, description: c.description || "", make: c.make || "",
+    qty: c.qty, unit: c.unit || "", name: c.name, candidates: c.sku ? [] : c.candidates }));
+}
+function bdWaiting(sku) { return bomChg?.changes.find((c) => c.status === "waiting" && c.parent_sku === sku); }
+// "✎ Change this BOM" on a BOM product of the sheet: its child items, or the change of it still waiting for the sheet
+async function bomChangeOpen(p) {
+  if (!p) return;
+  if (!bomChg) { try { bomChg = await api("/bom/changes"); } catch { /* the sheet's child items then */ } }
+  const w = p.sku ? bdWaiting(p.sku) : null;
+  bomEdOpen({ parent: p.sku ? { sku: p.sku, part_number: p.part_number || p.name, description: p.description, make: p.make } : null,
+    locked: !!p.sku, sheet: p, note: w ? w.note : "", lines: w ? w.children.map((x) => ({ ...x })) : bdLinesOf(p) });
+}
+async function bomEdOpen(o = {}) {
+  if (!bomChg) { try { bomChg = await api("/bom/changes"); } catch { /* opened without the waiting list */ } }
+  bomEd = { parent: o.parent || null, sheetKey: o.sheetKey || "", locked: !!o.locked, lines: o.lines || [], sheet: o.sheet || null };
+  $("bd_note").value = o.note || "";
+  $("bd_copy").innerHTML = `<option value="">—</option>` + (bomData?.parents || []).filter((p) => p.sku && p.children.some((c) => c.sku))
+    .map((p) => `<option value="${esc(p.sku)}">${esc(p.sku)} · ${esc(p.part_number || p.name)} (${p.children.length})</option>`).join("");
+  $("bd_msg").hidden = true; $("bd_pq").value = ""; $("bd_cq").value = "";
+  bdRender();
+  $("bomdlg").showModal();
+  (bomEd.parent ? $("bd_cq") : $("bd_pq")).focus();
+}
+function bdRender() {
+  const e = bomEd, p = e.parent, sheetP = e.sheet;
+  const changing = !!sheetP || !!e.sheetKey || (p && bomData?.parents.some((x) => x.sku === p.sku));
+  $("bd_head").textContent = changing ? "Change BOM" : "New BOM";
+  $("bd_what").innerHTML = sheetP && !sheetP.sku
+    ? `The sheet's BOM <b>${esc(sheetP.name)}</b> has no SKU: choose its BOM product below. Saving replaces its rows in the sheet.`
+    : changing ? `Changes the BOM of <b>${esc(p.sku)}</b> that is in the sheet. Make kit keeps using the sheet's child items until the change is pasted there and the sheet is uploaded.`
+    : "A new BOM: choose the BOM product, then add its child items with the quantity needed for <b>1</b> BOM product.";
+  $("bd_parent_box").innerHTML = p ? `<div class="bd-par"><div><b>${esc(p.sku)}</b>${bomTag(p.sku)} · ${esc(p.part_number)}
+      <div class="hint">${esc(p.description || "")}${p.make ? " · " + esc(p.make) : ""}</div></div><span style="flex:1"></span>
+      ${e.locked ? "" : `<button type="button" id="bd_pclear">Change</button>`}</div>` : "";
+  $("bd_pfind").hidden = !!p;
+  $("bd_n").textContent = e.lines.length ? `(${e.lines.length})` : "";
+  $("bd_rows").innerHTML = e.lines.map((l, i) => `<tr><td>${i + 1}</td>
+    <td>${l.sku ? `<b>${esc(l.sku)}</b>${bomTag(l.sku)}`
+      : !(l.candidates || []).length ? `<span class="chip bad">not in ITEM LIST</span>
+        <div class="sup" style="color:var(--bad)">"${esc(l.name || "")}": remove it (✕) and add the right item below</div>`
+      : `<select class="po-in" data-bdcand="${i}" style="width:auto"><option value="">choose the make…</option>${(l.candidates || []).map((c) =>
+          `<option value="${esc(c.sku)}">${esc(c.sku)} ${esc(c.make || "")}${c.stock != null ? " (stock " + num(c.stock) + ")" : ""}</option>`).join("")}</select>
+        <div class="sup" style="color:var(--warn)">not clear in the sheet: "${esc(l.name || "")}"</div>`}</td>
+    <td>${esc(l.part_number || "")}<div class="hint">${esc(l.description || "")}${l.make ? " · " + esc(l.make) : ""}</div></td>
+    <td class="num"><input class="po-in num" data-bdqty="${i}" value="${l.qty == null ? "" : esc(String(l.qty))}" inputmode="decimal" style="width:90px"></td>
+    <td><input class="po-in" data-bdunit="${i}" value="${esc(l.unit || "")}" list="bd_units" placeholder="Nos" maxlength="20" style="width:80px"></td>
+    <td><button type="button" data-bddel="${i}" title="Remove this child item">✕</button></td></tr>`).join("")
+    || `<tr><td colspan="6" class="hint">No child items yet: add them below.</td></tr>`;
+  $("bd_pclear")?.addEventListener("click", () => { bomEd.parent = null; bomEd.sheet = null; bdRender(); $("bd_pq").focus(); });
+}
+function bdMsg(html, cls = "err") { const m = $("bd_msg"); m.className = "msg " + cls; m.innerHTML = html; m.hidden = !html; }
+bdFinder($("bd_pq"), $("bd_pres"), (p) => {
+  const e = bomEd;
+  e.parent = bdProd(p);
+  const w = bdWaiting(p.sku), sp = bomData?.parents.find((x) => x.sku === p.sku);
+  const fixing = (e.sheet && !e.sheet.sku) || e.sheetKey;   // giving a SKU to a sheet BOM that has none: keep its rows
+  if (fixing) bdMsg(sp ? `${esc(p.sku)} already has its own BOM in the sheet: change that one instead.` : "", "dup");
+  else if (w || sp) {
+    // already a BOM: its child items are loaded to change (the one waiting for the sheet first)
+    if (!e.lines.length || confirm(`${p.sku} already has a BOM${w ? " saved here (not in the sheet yet)" : " in the sheet"}.\n\nLoad its child items instead of the ones typed here?`)) {
+      e.lines = w ? w.children.map((x) => ({ ...x })) : bdLinesOf(sp);
+      $("bd_note").value = w ? w.note : $("bd_note").value;
+    }
+    e.sheet = sp || null;
+    bdMsg(`${esc(p.sku)} already has a BOM${w ? " saved here, waiting for the sheet" : " in the sheet"}: saving changes it.`, "dup");
+  } else bdMsg("");
+  bdRender(); $("bd_cq").focus();
+});
+bdFinder($("bd_cq"), $("bd_cres"), (p) => {
+  const e = bomEd;
+  if (e.lines.some((l) => l.sku === p.sku)) { bdMsg(`${esc(p.sku)} is in the list already: change its quantity.`, "dup"); return; }
+  e.lines.push({ ...bdProd(p), qty: 1, unit: "" });
+  bdMsg(""); bdRender();
+  const q = document.querySelector(`[data-bdqty="${e.lines.length - 1}"]`); if (q) { q.select(); }
+});
+$("bd_rows").addEventListener("input", (ev) => {
+  const t = ev.target;
+  if (t.dataset.bdqty != null) bomEd.lines[+t.dataset.bdqty].qty = t.value.trim();
+  if (t.dataset.bdunit != null) bomEd.lines[+t.dataset.bdunit].unit = t.value.trim();
+});
+$("bd_rows").addEventListener("change", (ev) => {
+  const t = ev.target;
+  if (t.dataset.bdcand == null || !t.value) return;
+  const l = bomEd.lines[+t.dataset.bdcand], c = l.candidates.find((x) => x.sku === t.value);
+  if (bomEd.lines.some((x) => x.sku === t.value)) { bdMsg(`${esc(t.value)} is in the list already.`, "dup"); t.value = ""; return; }
+  Object.assign(l, { sku: c.sku, part_number: c.part_number || l.part_number, make: c.make || "", candidates: [] });
+  bdRender();
+});
+$("bd_rows").addEventListener("click", (ev) => {
+  const d = ev.target.closest("[data-bddel]");
+  if (d) { bomEd.lines.splice(+d.dataset.bddel, 1); bdRender(); }
+});
+$("bd_copy").addEventListener("change", () => {
+  const sku = $("bd_copy").value, p = bomData?.parents.find((x) => x.sku === sku);
+  $("bd_copy").value = "";
+  if (!p) return;
+  if (bomEd.lines.length && !confirm(`Replace the ${bomEd.lines.length} child items here with the ${p.children.length} of ${sku}?`)) return;
+  bomEd.lines = bdLinesOf(p); bdMsg(`Copied from ${esc(sku)}: change the makes or quantities as needed.`, "ok"); bdRender();
+});
+const bdClose = () => { $("bomdlg").close(); bomEd = null; };
+$("bd_close").addEventListener("click", bdClose);
+$("bd_cancel").addEventListener("click", bdClose);
+$("bomform").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const e = bomEd;
+  if (!e.parent) { bdMsg("Choose the BOM product (the parent SKU) first."); $("bd_pq").focus(); return; }
+  if (!e.lines.length) { bdMsg("Add at least one child item."); $("bd_cq").focus(); return; }
+  const unclear = e.lines.filter((l) => !l.sku);
+  if (unclear.length) { bdMsg(`Choose the make of ${unclear.map((l) => `"${esc(l.name || "")}"`).join(", ")}, or remove ${unclear.length > 1 ? "them" : "it"}.`); return; }
+  const bad = e.lines.filter((l) => !(looseNum(String(l.qty ?? "")) > 0));
+  if (bad.length) { bdMsg(`Give the quantity per 1 BOM product for ${bad.map((l) => esc(l.sku)).join(", ")}.`); return; }
+  const body = { parent_sku: e.parent.sku, sheet_key: e.sheet && !e.sheet.sku ? bomKey(e.sheet) : (e.sheetKey || ""),
+    note: $("bd_note").value.trim(), lines: e.lines.map((l) => ({ sku: l.sku, qty: String(looseNum(String(l.qty))), unit: l.unit || "" })) };
+  const btn = $("bd_save"); btn.disabled = true; btn.textContent = "Saving…";
+  try {
+    const c = await api("/bom/changes", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    bdClose();
+    bomChg = null; bomChgFocus = c.id;
+    loadBom();
+    bomSetView("changes");
+  } catch (err) { bdMsg(esc(err.message)); }
+  finally { btn.disabled = false; btn.textContent = "Save BOM"; }
+});
+$("bom_new").addEventListener("click", () => bomEdOpen({}));
 loadBomSkus();
 
 // ---------- theme switch (sidebar): remembered on this computer only ----------
