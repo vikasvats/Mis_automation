@@ -369,6 +369,14 @@
   .ro-grp[open] > summary { border-bottom:1px solid var(--line); }
   .ro-grp .ro-in { overflow-x:auto; }
   .ro-how { padding:14px 18px; } .ro-how h3 { margin:6px 0 8px; font-size:15px; } .ro-how ol { margin:0 0 10px; padding-left:20px; line-height:1.6; }
+  .mk-dd { position:relative; display:inline-block; }
+  .mk-dd > summary { list-style:none; cursor:pointer; padding:6px 12px; border:1px solid var(--line); border-radius:8px; background:var(--card); font-weight:600; white-space:nowrap; }
+  .mk-dd > summary::-webkit-details-marker { display:none; }
+  .mk-panel { position:absolute; z-index:30; top:calc(100% + 4px); left:0; width:300px; max-width:calc(100vw - 32px); max-height:60vh; overflow:auto;
+    background:var(--card); border:1px solid var(--line); border-radius:10px; box-shadow:0 8px 24px rgba(0,0,0,.18); padding:10px; }
+  .mk-panel label { display:flex; gap:8px; align-items:center; padding:3px 2px; font-weight:400; cursor:pointer; }
+  .mk-panel label .n { margin-left:auto; color:var(--muted); font-variant-numeric:tabular-nums; }
+  .mk-panel .mk-sep { border-top:1px solid var(--line); margin:6px 0; }
   .ro-form { display:grid; gap:10px; margin-top:12px; } .ro-form label { display:grid; gap:4px; font-weight:600; font-size:13px; }
   .dcards button.c-warn { border-color:var(--warn-line); background:var(--warn-bg); } .dcards button.c-warn b { color:var(--warn); }
   .dcards button.c-ok { border-color:var(--ok-line); background:var(--ok-bg); } .dcards button.c-ok b { color:var(--ok); }
@@ -1221,8 +1229,7 @@
         <option value="regular">Regular sellers, stock low</option><option value="watch">Watch: sold less often</option>
       </select>
       <input id="ro_find" class="po-in" style="width:230px" placeholder="Find SKU, part, make, supplier" autocomplete="off">
-      <button id="ro_hide" type="button" aria-pressed="true" style="padding:4px 12px"
-              title="BOM products (made from child items, see the BOM page) and filters are hidden by default">BOM &amp; filters hidden</button>
+      <details class="mk-dd" id="ro_mk"><summary title="Hide BOM products, filters and makes (by default: BOM, filters, FP USA, Unbraco)">Hide makes ▾</summary><div class="mk-panel"></div></details>
     </div>
     <div id="ro_body"></div>
     <div id="ro_how" class="card ro-how" hidden>
@@ -1238,6 +1245,9 @@
         <li>Listed: <span class="chip bad">short for orders</span> open orders need more than the stock ·
           <span class="chip dym">stock low</span> sold in about half the months or more, available at or under the reorder level ·
           <span class="chip">watch</span> sold less often, under the level: check before buying.</li>
+        <li><b>Hidden ▾</b> (next to the search): BOM products, filters and the makes FP USA and Unbraco are hidden by default, short items
+          included. Tick or untick makes there; your choice is remembered on this computer (Reset to default brings it back). The Dashboard's
+          "Stock running low" list uses the same choice.</li>
         <li><b>Ordered</b> saves what you ordered (here only, the sheets are not changed). It counts as available, so the item is not
           suggested again, and closes by itself when its In rows have come.</li>
       </ol>
@@ -1302,8 +1312,8 @@
     </div>
 
     <div class="dsec" id="ds_low" hidden>
-    <p class="hint dhint">Judged by how fast each item sold; closing stock from the IMS tab. BOM products (made from child items)
-      and filters are hidden by default: the button next to the search shows them.</p>
+    <p class="hint dhint">Judged by how fast each item sold; closing stock from the IMS tab. BOM products (made from child items),
+      filters and the makes FP USA and Unbraco are hidden by default: change it in the Hidden ▾ list next to the search.</p>
     <div class="ctl">
       Sales of the last <input type="number" id="dl_days" class="po-in" min="7" max="365" value="90"> days ·
       alert when stock lasts less than <input type="number" id="dl_cover" class="po-in" min="1" max="365" value="30"> days ·
@@ -1315,8 +1325,7 @@
         <option value="notordered">Not ordered yet</option><option value="ordered">On order (Reorder page)</option>
       </select>
       <input id="dl_find" class="po-in" style="width:200px" placeholder="Find SKU, part, supplier" autocomplete="off">
-      <button id="dl_hide" type="button" aria-pressed="true" style="padding:4px 12px"
-              title="BOM products (made from child items, see the BOM page) and filters are hidden by default">BOM &amp; filters hidden</button>
+      <details class="mk-dd" id="dl_mk"><summary title="Hide BOM products, filters and makes (by default: BOM, filters, FP USA, Unbraco)">Hide makes ▾</summary><div class="mk-panel"></div></details>
     </div>
     <div class="card"><table>
       <thead><tr><th>SKU</th><th>Part No.</th><th>Description</th><th>Stock</th><th>Sold</th><th>Per month</th><th>Days left</th><th>Open orders</th><th>Last supplier</th><th>Other suppliers</th></tr></thead>
@@ -4531,17 +4540,83 @@ const reasonChip = { orders: `<span class="chip bad">short for orders</span>`, o
   low: `<span class="chip dym">running low</span>` };
 const supLine = (s) => `${esc(s.party)}${s.import ? ` <span class="tag make">IMPORT</span>` : ""}<div class="sup">${fmtDate(s.last_date)}` +
   `${s.last_qty != null ? ` · ${num(s.last_qty)} pcs` : ""}${s.last_rate ? ` @ ${rs(s.last_rate)}` : ""} · bought ${s.times}×</div>`;
-// BOM products (the "BOM" tag: made from child items) and filters are hidden by default; the button shows them
-let dlHide = true;
-const isFilterItem = (r) => /\bfilters?\b/i.test(`${r.description || ""} ${r.part_number || ""}`);
-const lowHidden = (r) => bomSkus.has(String(r.sku).toUpperCase()) || isFilterItem(r);
-const lowRows = () => (dash ? dash.running_low.filter((r) => !dlHide || !lowHidden(r)) : []);
-function renderLowHide() {
-  const n = dash ? dash.running_low.filter(lowHidden).length : 0, b = $("dl_hide");
-  b.setAttribute("aria-pressed", String(dlHide));
-  b.textContent = dlHide ? `BOM & filters hidden (${num(n)}) · show` : `Showing BOM & filters (${num(n)}) · hide`;
+// ---------- Hidden ▾ (Reorder page + Dashboard "Stock running low"): BOM products, filters and chosen makes ----------
+// Default for everyone: BOM, filters, FP USA, Unbraco (the user's choice 2026-12-04; their short-for-orders items too).
+// Each person's ticks are remembered in their browser. The item list writes one make several ways: grouped here.
+const MK_DEFAULT = ["__BOM", "__FILTER", "FP USA", "UNBRACO"];
+const MK_ALIAS = { "FP": "FP USA", "FPUSA": "FP USA", "FP USA": "FP USA", "FP-USA": "FP USA",
+  "UNB": "UNBRACO", "UNBRACO": "UNBRACO", "UNBRAOC": "UNBRACO", "UNBRAKO": "UNBRACO" };
+const MK_LABEL = { "__BOM": "BOM products", "__FILTER": "Filters", "FP USA": "FP USA (FP)", "UNBRACO": "Unbraco (UNB)" };
+const MK_KEY = "aee.hiddenMakes";
+let mkHidden = new Set(MK_DEFAULT);
+try { const s = JSON.parse(localStorage.getItem(MK_KEY) || "null"); if (Array.isArray(s)) mkHidden = new Set(s); } catch { /* the default */ }
+const mkSave = () => { try { localStorage.setItem(MK_KEY, JSON.stringify([...mkHidden])); } catch { /* this screen only */ } };
+const mkParts = (make) => [...new Set(String(make || "").split(/[\/,&;\r\n]+/)
+  .map((p) => p.trim().toUpperCase().replace(/\s+/g, " ")).filter(Boolean).map((p) => MK_ALIAS[p] || p))];
+// x = {make, bom, filter}. An item with two makes ("FP/CTP") is hidden only when both are ticked; no make = never hidden
+function mkHides(x) {
+  if ((x.bom && mkHidden.has("__BOM")) || (x.filter && mkHidden.has("__FILTER"))) return true;
+  const p = mkParts(x.make);
+  return p.length > 0 && p.every((k) => mkHidden.has(k));
 }
-$("dl_hide").addEventListener("click", () => { dlHide = !dlHide; dlLimit = 150; if (dash) renderDash(); });
+function mkSummary(id, rows) {
+  const n = rows.filter(mkHides).length;
+  const names = [mkHidden.has("__BOM") ? "BOM" : "", mkHidden.has("__FILTER") ? "filters" : "",
+    ...[...mkHidden].filter((k) => !k.startsWith("__")).map((k) => (MK_LABEL[k] || k).replace(/ \(.*\)$/, ""))].filter(Boolean);
+  $(id).querySelector("summary").textContent = names.length
+    ? `Hidden: ${names.slice(0, 4).join(", ")}${names.length > 4 ? ` +${names.length - 4}` : ""} (${num(n)}) ▾` : "Hide makes ▾";
+}
+function mkFind(panel) {
+  const q = (panel.querySelector(".mk-q")?.value || "").trim().toLowerCase();
+  panel.querySelectorAll("label[data-mk]").forEach((l) => { l.hidden = !!q && !l.textContent.toLowerCase().includes(q); });
+}
+function mkSetup(id, getRows, onChange) {
+  const el = $(id), panel = el.querySelector(".mk-panel");
+  const build = () => {
+    const rows = getRows(), cnt = new Map();
+    let nb = 0, nf = 0;
+    for (const x of rows) {
+      if (x.bom) nb++;
+      if (x.filter) nf++;
+      for (const p of mkParts(x.make)) cnt.set(p, (cnt.get(p) || 0) + 1);
+    }
+    for (const k of mkHidden) if (!k.startsWith("__") && !cnt.has(k)) cnt.set(k, 0);   // ticked, not on this list now
+    const box = (k, label, n) => `<label data-mk><input type="checkbox" value="${esc(k)}"${mkHidden.has(k) ? " checked" : ""}> ${esc(label)}<span class="n">${num(n)}</span></label>`;
+    const q = panel.querySelector(".mk-q")?.value || "";
+    panel.innerHTML = `<div class="hint" style="margin-bottom:6px">Tick what to hide. An item with two makes is hidden only when both are ticked.</div>
+      <input class="po-in mk-q" placeholder="Find make…" autocomplete="off" style="width:100%;margin:0 0 6px">
+      ${box("__BOM", MK_LABEL.__BOM, nb)}${box("__FILTER", MK_LABEL.__FILTER, nf)}<div class="mk-sep"></div>
+      ${[...cnt.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([k, n]) => box(k, MK_LABEL[k] || k, n)).join("")}
+      <div class="mk-sep"></div><div class="bar" style="margin:0;gap:6px"><button type="button" data-mkall>Show all</button><button type="button" data-mkreset>Reset to default</button></div>`;
+    panel.querySelector(".mk-q").value = q;
+    mkFind(panel);
+  };
+  el.addEventListener("toggle", () => { if (el.open) build(); });
+  panel.addEventListener("input", (e) => { if (e.target.classList.contains("mk-q")) mkFind(panel); });
+  panel.addEventListener("change", (e) => {
+    const c = e.target.closest("input[type=checkbox]");
+    if (!c) return;
+    if (c.checked) mkHidden.add(c.value); else mkHidden.delete(c.value);
+    mkSave(); onChange();
+  });
+  panel.addEventListener("click", (e) => {
+    if (e.target.closest("[data-mkall]")) mkHidden = new Set();
+    else if (e.target.closest("[data-mkreset]")) mkHidden = new Set(MK_DEFAULT);
+    else return;
+    mkSave(); build(); onChange();
+  });
+}
+document.addEventListener("click", (e) => {
+  document.querySelectorAll("details.mk-dd[open]").forEach((d) => { if (!d.contains(e.target)) d.open = false; });
+});
+// both lists follow the same choice
+const mkChanged = () => { if (typeof ro !== "undefined" && ro) renderReorder(); if (typeof dash !== "undefined" && dash) { dlLimit = 150; renderDash(); } };
+
+const isFilterItem = (r) => /\bfilters?\b/i.test(`${r.description || ""} ${r.part_number || ""}`);
+const dlMk = (r) => ({ make: r.make, bom: bomSkus.has(String(r.sku).toUpperCase()), filter: isFilterItem(r) });
+const lowRows = () => (dash ? dash.running_low.filter((r) => !mkHides(dlMk(r))) : []);
+function renderLowHide() { mkSummary("dl_mk", dash ? dash.running_low.map(dlMk) : []); }
+mkSetup("dl_mk", () => (dash ? dash.running_low.map(dlMk) : []), mkChanged);
 function renderLow() {
   if (!dash) return;
   renderLowHide();
@@ -4567,7 +4642,7 @@ $("dl_more").addEventListener("click", (e) => { if (e.target.id === "dl_all") { 
 for (const id of ["dl_show", "dl_find"]) $(id).addEventListener("input", renderLow);
 
 // ---------- REORDER: what to buy for stock, local and imported apart (only "Ordered" marks are saved, here) ----------
-let ro = null, roTab = "local", roHide = true, roLimit = 150, roLoading = false, roDlg = null;
+let ro = null, roTab = "local", roLimit = 150, roLoading = false, roDlg = null;
 const RO_WHY = { short: `<span class="chip bad">short for orders</span>`, regular: `<span class="chip dym">stock low</span>`,
   watch: `<span class="chip">watch</span>` };
 const RO_HINT = {
@@ -4594,7 +4669,7 @@ async function loadReorder() {
     $("ro_msg").textContent = "Could not work out the reorder list: " + e.message; $("ro_msg").hidden = false;
   } finally { roLoading = false; $("ro_reload").disabled = false; }
 }
-const roVisible = (r) => !roHide || (!r.bom && !r.filter);
+const roVisible = (r) => !mkHides(r);
 function roRows(kind) {
   const show = $("ro_show").value, f = $("ro_find").value.trim().toUpperCase();
   return ro.rows.filter((r) => r.kind === kind && roVisible(r) && (!show || r.group === show) &&
@@ -4621,8 +4696,7 @@ function renderReorder() {
   $("ro_ctl").hidden = roTab === "on" || roTab === "how";
   $("ro_how").hidden = roTab !== "how";
   $("ro_body").hidden = roTab === "how";
-  $("ro_hide").setAttribute("aria-pressed", String(roHide));
-  $("ro_hide").textContent = roHide ? `BOM & filters hidden (${num(hidden)}) · show` : `Showing BOM & filters · hide`;
+  mkSummary("ro_mk", ro.rows);
   if (roTab === "local") $("ro_body").innerHTML = roLocalHtml(roRows("local"));
   else if (roTab === "import") $("ro_body").innerHTML = roImportHtml(roRows("import"));
   else if (roTab === "on") $("ro_body").innerHTML = roOnHtml();
@@ -4761,7 +4835,7 @@ $("ro_body").addEventListener("click", async (e) => {
   }
 });
 for (const id of ["ro_show", "ro_find"]) $(id).addEventListener("input", () => { roLimit = 150; renderReorder(); });
-$("ro_hide").addEventListener("click", () => { roHide = !roHide; renderReorder(); });
+mkSetup("ro_mk", () => (ro ? ro.rows : []), mkChanged);
 $("ro_reload").addEventListener("click", loadReorder);
 $("ro_apply").addEventListener("click", loadReorder);
 for (const id of ["ro_days", "ro_cover_local", "ro_cover_import", "ro_prep"]) $(id).addEventListener("keydown", (e) => { if (e.key === "Enter") loadReorder(); });
