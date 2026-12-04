@@ -269,6 +269,8 @@ def describe(conn, change_id: int, sheet: dict | None = None, imp: dict | None =
         "created_by": w["created_by"], "created_at": w["created_at"].isoformat(), "updated_by": w["updated_by"],
         "updated_at": w["updated_at"].isoformat(), "closed_by": w["closed_by"],
         "closed_at": w["closed_at"].isoformat() if w["closed_at"] else None,
+        "applied_by": w["applied_by"], "applied_at": w["applied_at"].isoformat() if w["applied_at"] else None,
+        "apply_rows": w["apply_rows"], "apply_error": w["apply_error"], "apply_pending": w["apply_request"] is not None,
         "children": children,
         "sheet": {"has": bool(now), "rows": _ranges(now["rows"]) if now else [], "ok": bool(now and now["ok"]),
                   "name": now["parent_name"] if now else ""},
@@ -297,8 +299,9 @@ def listing(conn, days: int = 30) -> dict[str, Any]:
     imp = conn.execute("SELECT id, at, fg_skus, rm_skus FROM bom_imports ORDER BY id DESC LIMIT 1").fetchone()
     out = [describe(conn, i, sheet, imp) for i in ids]
     conn.commit()
+    from app.bom_sheet import configured
     return {"changes": out, "waiting": sum(1 for c in out if c["status"] == "waiting"),
-            "last_upload": imp["at"].isoformat() if imp else None}
+            "last_upload": imp["at"].isoformat() if imp else None, "sheet_connected": configured()}
 
 
 def waiting_by_parent(conn) -> dict[str, dict[str, Any]]:
@@ -306,3 +309,110 @@ def waiting_by_parent(conn) -> dict[str, dict[str, Any]]:
     return {r["parent_sku"]: {"id": r["id"], "by": r["updated_by"] or r["created_by"], "at": r["updated_at"].isoformat(),
                               "kind": r["kind"]}
             for r in conn.execute("SELECT * FROM bom_changes WHERE status = 'waiting'").fetchall()}
+
+
+# ---------------------------------------------------------------- written by the BOM sheet's script (option a)
+BOM_TABS = {"Raw": "BOM Raw", "FG": "BOM FG", "Raw Material": "BOM Raw Material"}   # sheet tab -> sheet_edits.tab
+
+
+def _plan(conn, w: dict[str, Any], d: dict[str, Any]) -> dict[str, Any]:
+    """What the script writes: the old rows to clear (checked: Used In FG, Item Name, Quantity as read), the rows to
+    append below the last filled row, the parent for FG, the children for Raw Material."""
+    imp = conn.execute("SELECT last_row FROM bom_imports ORDER BY id DESC LIMIT 1").fetchone()
+    if not imp or imp["last_row"] is None:
+        raise ChangeError("The BOM sheet has not been read yet: press “Read the sheet now” first.")
+    keys = [k for k in {w["sheet_key"], w["parent_sku"]} if k]
+    old = conn.execute("""SELECT sheet_row, parent_name, child_name, qty FROM bom_lines
+                          WHERE (parent_sku <> '' AND parent_sku = ANY(%s)) OR ('name:' || upper(parent_name)) = ANY(%s)
+                          ORDER BY sheet_row""", (keys, keys)).fetchall()
+    clear = [{"row": r["sheet_row"], "expect": {"A": r["parent_name"], "C": r["child_name"],
+                                                "F": _fmt_qty(r["qty"]) if r["qty"] is not None else ""}} for r in old]
+    return {"parent_sku": w["parent_sku"], "clear": clear, "start_row": imp["last_row"] + 1,
+            "rows": d["steps"]["raw_rows"], "fg_sku": w["parent_sku"],
+            "rm": [[c["sku"], c["unit"]] for c in d["children"]]}
+
+
+def write_to_sheet(conn, sheet, change_id: int, username: str) -> dict[str, Any]:
+    """Write one waiting BOM into the BOM sheet (the sheet is read first, and again after), log every cell in the
+    Edit history. A retry after a lost answer uses the same request id: never written twice."""
+    import uuid
+
+    from app import bom
+    from app.bom_sheet import BomSheetError, BomSheetNoAnswer
+    w = conn.execute("SELECT * FROM bom_changes WHERE id = %s", (change_id,)).fetchone()
+    conn.commit()
+    if not w:
+        raise ChangeError("No such BOM change.")
+    if w["status"] != "waiting":
+        return describe(conn, change_id)
+    if w["apply_request"] is None:
+        # a new write: the sheet as it is now (rows to clear, where to append); it may already have this BOM
+        try:
+            bom.read_from_sheet(conn, sheet, username)
+        except BomSheetError as exc:
+            raise ChangeError(f"The BOM sheet could not be read, nothing was written: {exc}") from None
+        w = conn.execute("SELECT * FROM bom_changes WHERE id = %s", (change_id,)).fetchone()
+        if w["status"] != "waiting":
+            conn.commit()
+            return describe(conn, change_id)
+        rid = uuid.uuid4()
+        conn.execute("UPDATE bom_changes SET apply_request = %s WHERE id = %s", (rid, change_id))
+        conn.commit()
+    else:
+        rid = w["apply_request"]
+    plan = _plan(conn, w, describe(conn, change_id))
+    try:
+        ans = sheet.apply(str(rid), plan)
+    except BomSheetNoAnswer as exc:
+        conn.execute("UPDATE bom_changes SET apply_error = %s WHERE id = %s", (f"no answer: {exc}"[:500], change_id))
+        conn.commit()
+        raise ChangeError(f"{exc}. It may or may not be written: press “Write to the sheet” again (it is never written "
+                          "twice).") from None
+    except BomSheetError as exc:
+        conn.execute("UPDATE bom_changes SET apply_request = NULL, apply_error = %s WHERE id = %s", (str(exc)[:500], change_id))
+        conn.commit()
+        raise ChangeError(f"Not written: {exc}") from None
+    if ans.get("status") == "changed":
+        why = "; ".join(str(m) for m in ans.get("mismatches") or [])
+        conn.execute("UPDATE bom_changes SET apply_request = NULL, apply_error = %s WHERE id = %s", (why[:500], change_id))
+        conn.commit()
+        try:
+            bom.read_from_sheet(conn, sheet, username, force=True)
+        except BomSheetError:
+            conn.rollback()
+        raise ChangeError("Nothing was written: the BOM sheet was changed meanwhile (" + (why[:300] or "rows moved") +
+                          "). It was read again: check the BOM and press “Write to the sheet” again.")
+    if ans.get("status") != "ok":
+        raise ChangeError("The BOM sheet gave an unexpected answer; nothing is known to be written.")
+    # the Edit history: every cell (old -> new), once (a retry gets the same answer back)
+    with conn.transaction():
+        if not conn.execute("SELECT 1 FROM sheet_edits WHERE request_id = %s LIMIT 1", (rid,)).fetchone():
+            for c in ans.get("cells") or []:
+                conn.execute("""INSERT INTO sheet_edits (username, request_id, tab, sheet_row, col, field, ref, sku, old_value,
+                                                         new_value, status)
+                                VALUES (%s, %s, %s, %s, %s, 'bom', %s, %s, %s, %s, 'written')""",
+                             (username, rid, BOM_TABS.get(c.get("tab"), "BOM " + str(c.get("tab"))), int(c["row"]),
+                              str(c["col"]), w["parent_sku"], w["parent_sku"], str(c.get("old", ""))[:500],
+                              str(c.get("new", ""))[:500]))
+        first, n = int(ans.get("first_row") or 0), int(ans.get("rows") or 0)
+        conn.execute("""UPDATE bom_changes SET applied_by = %s, applied_at = now(), apply_error = '', apply_rows = %s
+                        WHERE id = %s""", (username, f"{first}–{first + n - 1}" if n > 1 else str(first), change_id))
+        conn.execute("INSERT INTO bom_change_log (change_id, username, action) VALUES (%s, %s, 'written to the sheet')",
+                     (change_id, username))
+    conn.commit()
+    try:   # read it back: the sheet now has it -> "in the sheet", Make kit uses it
+        bom.read_from_sheet(conn, sheet, username)
+    except Exception:
+        conn.rollback()
+    return describe(conn, change_id)
+
+
+def undone(conn, request_id, username: str) -> None:
+    """An Undo of a write from the Edit history: that BOM change is no longer in the sheet (cancelled)."""
+    w = conn.execute("SELECT id, status FROM bom_changes WHERE apply_request = %s", (request_id,)).fetchone()
+    if not w:
+        return
+    conn.execute("""UPDATE bom_changes SET status = 'cancelled', closed_by = %s, closed_at = now() WHERE id = %s""",
+                 (username, w["id"]))
+    conn.execute("INSERT INTO bom_change_log (change_id, username, action) VALUES (%s, %s, 'undone in the sheet')",
+                 (w["id"], username))

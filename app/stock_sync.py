@@ -32,6 +32,7 @@ STOCK_SYNC_MINUTES = float(os.getenv("STOCK_SYNC_MINUTES", "5"))
 PRODUCT_SYNC_MINUTES = float(os.getenv("PRODUCT_SYNC_MINUTES", "30"))
 MOVES_SYNC_MINUTES = float(os.getenv("MOVES_SYNC_MINUTES", "10"))        # In/Out (Manual)1 + IMPORT IN
 ORDERLOG_SYNC_MINUTES = float(os.getenv("ORDERLOG_SYNC_MINUTES", "15"))  # Order_Log
+BOM_SYNC_MINUTES = float(os.getenv("BOM_SYNC_MINUTES", "30"))            # the BOM sheet (through BomApi.gs)
 KEEP_RAW_IMPORT_RUNS = 3                                # raw copies of the item list kept for checking
 
 
@@ -227,6 +228,15 @@ def run_due(force: bool = False) -> dict[str, Any]:
                 except Exception as exc:
                     conn.rollback()
                     log.warning("reorder check failed: %s", exc)
+        if get_settings().bom_script_url and due("bom", BOM_SYNC_MINUTES):
+            try:  # the BOM list (a BOM typed straight into the sheet shows here; saved ones become "in the sheet")
+                from app import bom
+                from app.bom_sheet import get_bom_sheet
+                done["bom"] = bom.read_from_sheet(conn, get_bom_sheet())
+            except Exception as exc:
+                conn.rollback()
+                log.warning("BOM sheet read failed: %s", exc)
+                done["bom"] = {"error": str(exc)}
         if get_settings().order_script_url and due("orderlog", ORDERLOG_SYNC_MINUTES):
             try:
                 done["orderlog"] = dashboard.sync_order_log(conn)

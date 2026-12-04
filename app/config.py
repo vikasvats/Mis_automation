@@ -110,6 +110,10 @@ class Settings:
     # Picklist: the Apps Script web app of the "PICKLIST" spreadsheet (apps_script/PicklistApi.gs).
     picklist_script_url: str | None = field(default_factory=lambda: _env("PICKLIST_SCRIPT_URL"))
     picklist_script_token: str | None = field(default_factory=lambda: _env("PICKLIST_SCRIPT_TOKEN"))
+    # BOM: the Apps Script web app of the "AEE BOM/Full Kitting Sheet v3" (apps_script/BomApi.gs): reads the BOM
+    # list and writes BOMs saved on the platform (the user's decision 2026-12-04, option a).
+    bom_script_url: str | None = field(default_factory=lambda: _env("BOM_SCRIPT_URL"))
+    bom_script_token: str | None = field(default_factory=lambda: _env("BOM_SCRIPT_TOKEN"))
     # The user's decision (2026-11-25): allow saving picklists through the OLD PicklistApi.gs (it doesn't check
     # column K before writing) until the new one is deployed. The team makes sure the client name is in K's list.
     picklist_allow_old_script: bool = field(

@@ -955,7 +955,7 @@
   <!-- EDIT HISTORY: every cell changed from the platform in the Google Sheets (who, when, old -> new), with Undo -->
   <section id="tab-edits" hidden>
     <div class="bar" style="margin-top:14px">
-      <span class="seg" id="ed_tab"><button data-edt="" class="on">All sheets</button><button data-edt="Order_Log">Orders (Order_Log)</button><button data-edt="In/Out (Manual)1">In/Out (Manual)1</button></span>
+      <span class="seg" id="ed_tab"><button data-edt="" class="on">All sheets</button><button data-edt="Order_Log">Orders (Order_Log)</button><button data-edt="In/Out (Manual)1">In/Out (Manual)1</button><button data-edt="BOM">BOM sheet</button></span>
       <input id="ed_q" type="text" autocomplete="off" placeholder="Order no., party, SKU, who, or a value" style="margin:0;max-width:320px;padding:8px 10px;font-size:15px">
       <button id="ed_reload">Reload</button>
       <span class="hint" id="ed_count"></span>
@@ -1013,6 +1013,7 @@
         <option value="all">All BOMs</option><option value="problems">Only BOMs to fix in the sheet</option><option value="short">Only BOMs that can't be made now</option>
       </select>
       <button id="bom_reload">Reload</button>
+      <button id="bom_readsheet" hidden title="Read the BOM sheet now (it is also read every 30 minutes)">⟳ Read the sheet now</button>
       <button id="bom_new" class="primary" title="Make a new BOM: a BOM product (already in the ITEM LIST) and its child items">＋ New BOM</button>
       <span class="hint" id="bom_count"></span>
       <span style="flex:1"></span>
@@ -3985,8 +3986,9 @@ function renderBom() {
   const d = bomData;
   if (!d) return;
   const imp = d.import;
-  $("bom_src").innerHTML = imp ? `From <b>${esc(imp.file_name || "the BOM sheet")}</b>, uploaded ${new Date(imp.at).toLocaleString("en-IN")}` +
-    `${imp.username ? " by " + esc(imp.username) : ""}: ${imp.parents} BOM products, ${imp.lines} child lines` +
+  $("bom_readsheet").hidden = !d.sheet_connected;
+  $("bom_src").innerHTML = imp ? `From <b>${esc(imp.file_name || "the BOM sheet")}</b>, ${imp.file_name === "BOM sheet (read by the platform)" ? "read" : "uploaded"} ${new Date(imp.at).toLocaleString("en-IN")}` +
+    `${imp.username && !imp.username.startsWith("(") ? " by " + esc(imp.username) : ""}: ${imp.parents} BOM products, ${imp.lines} child lines` +
     `${imp.problems ? `, <b style="color:var(--warn)">${imp.problems} lines to fix in the sheet</b>` : ""}.`
     : "No BOM list yet. An admin uploads the AEE BOM / Full Kitting sheet (.xlsx) here.";
   $("bom_np").textContent = d.parents.length;
@@ -4313,13 +4315,34 @@ function bcCard(c) {
       ${c.children.map((x, i) => `<tr><td>${i + 1}</td><td><b>${esc(x.sku)}</b>${bomTag(x.sku)}</td><td>${esc(x.part_number)}</td><td class="desc">${esc(x.description)}</td>
         <td>${esc(x.make)}</td><td class="num"><b>${num(x.qty)}</b></td><td>${esc(x.unit)}</td></tr>`).join("")}</tbody></table></div>
     ${bcDiff(c)}
-    ${waiting ? `<b style="display:block;margin-top:10px">Paste it into the AEE BOM / Full Kitting sheet:</b>
-      <ol class="bc-steps"><li>${fgStep}</li><li>${rmStep}</li><li>${rawStep}</li>
-      <li>Then an admin uploads the sheet here (<b>⬆ Upload BOM sheet</b>). When the sheet has these child items, this shows <b>✓ In the sheet</b> and Make kit uses it.</li></ol>
-      <div class="bar" style="margin-top:8px"><button type="button" data-bcedit="${c.id}">✎ Change</button><button type="button" data-bccancel="${c.id}">Cancel this ${c.kind === "new" ? "BOM" : "change"}</button></div>`
-      : ""}
+    ${c.applied_at ? `<div class="hint" style="margin-top:6px">✍ Written to the sheet by <b>${esc(c.applied_by || "–")}</b> ${fmtDate(c.applied_at)}: Raw rows ${esc(c.apply_rows)}${c.status === "in_sheet" ? " (undo it in Edit history → BOM sheet)" : ""}.</div>` : ""}
+    ${waiting && c.apply_error ? `<div class="msg err" style="margin:8px 0 0">Last try to write it: ${esc(c.apply_error)}</div>` : ""}
+    ${waiting ? (() => {
+      const steps = `<ol class="bc-steps"><li>${fgStep}</li><li>${rmStep}</li><li>${rawStep}</li>
+        <li>Then the sheet is read again (⟳ Read the sheet now, every 30 minutes, or ⬆ Upload BOM sheet). When it has these child items, this shows <b>✓ In the sheet</b> and Make kit uses it.</li></ol>`;
+      const auto = bomChg?.sheet_connected;
+      return (auto ? `<div class="bar" style="margin-top:10px"><button type="button" class="primary" data-bcwrite="${c.id}">✍ Write to the sheet now</button>
+          <span class="hint">${c.kind === "new" ? "Adds its rows to the Raw tab (and the SKUs to FG / Raw Material when missing)."
+            : `Clears the old rows${st.delete_rows.length ? " " + esc(st.delete_rows.join(", ")) : ""} of the Raw tab and adds the new ones.`} Every cell goes in Edit history (Undo there).</span></div>
+          <details style="margin-top:6px"><summary class="hint" style="cursor:pointer">or paste it by hand</summary>${steps}</details>`
+        : `<b style="display:block;margin-top:10px">Paste it into the AEE BOM / Full Kitting sheet:</b>${steps}`) +
+        `<div class="bar" style="margin-top:8px"><button type="button" data-bcedit="${c.id}">✎ Change</button><button type="button" data-bccancel="${c.id}">Cancel this ${c.kind === "new" ? "BOM" : "change"}</button></div>`;
+    })() : ""}
     <div class="hint" style="margin-top:6px">${c.history.map((h) => `${esc(h.action)} by ${esc(h.username || "–")} ${fmtDate(h.at)}`).join(" · ")}</div>
   </div>`;
+}
+// write one saved BOM into the sheet (BomApi.gs): read first, checked, every cell in Edit history
+async function bomWrite(id, btn) {
+  if (btn) { btn.disabled = true; btn.textContent = "Writing to the sheet…"; }
+  const m = $("bom_msg");
+  try {
+    const c = await api(`/bom/changes/${id}/write`, { method: "POST" });
+    m.className = c.status === "in_sheet" ? "msg ok" : "msg dup"; m.hidden = false;
+    m.innerHTML = c.status === "in_sheet"
+      ? `✓ <b>${esc(c.parent_sku)}</b> is written in the BOM sheet (Raw rows ${esc(c.apply_rows || "–")}): Make kit uses it now.`
+      : `<b>${esc(c.parent_sku)}</b> was written; the sheet will be read again to check it.`;
+  } catch (err) { m.className = "msg err"; m.hidden = false; m.innerHTML = `<b>Not written to the sheet:</b> ${esc(err.message)}`; }
+  bomChgFocus = id; await loadBomChanges(); loadBom(); loadBomSkus();
 }
 function renderBomChanges() {
   const d = bomChg;
@@ -4341,6 +4364,8 @@ $("bom_changes").addEventListener("click", async (e) => {
     setTimeout(() => { cp.textContent = was; }, 2500);
     return;
   }
+  const wr = e.target.closest("[data-bcwrite]");
+  if (wr) { bomWrite(+wr.dataset.bcwrite, wr); return; }
   const ed = e.target.closest("[data-bcedit]");
   if (ed) {
     const c = bomChg.changes.find((x) => x.id === +ed.dataset.bcedit);
@@ -4512,12 +4537,26 @@ $("bomform").addEventListener("submit", async (ev) => {
     const c = await api("/bom/changes", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
     bdClose();
     bomChg = null; bomChgFocus = c.id;
-    loadBom();
     bomSetView("changes");
+    if (bomData?.sheet_connected) await bomWrite(c.id);   // option a: written into the BOM sheet straight away
+    else loadBom();
   } catch (err) { bdMsg(esc(err.message)); }
   finally { btn.disabled = false; btn.textContent = "Save BOM"; }
 });
 $("bom_new").addEventListener("click", () => bomEdOpen({}));
+$("bom_readsheet").addEventListener("click", async () => {
+  const b = $("bom_readsheet"), m = $("bom_msg");
+  b.disabled = true; b.textContent = "Reading…";
+  try {
+    const r = await api("/bom/read", { method: "POST" });
+    m.className = "msg ok"; m.hidden = false;
+    m.innerHTML = `✓ Read the BOM sheet: <b>${r.parents}</b> BOM products, <b>${r.lines}</b> child lines` +
+      (r.problems ? `, <b>${r.problems}</b> line${r.problems > 1 ? "s" : ""} to fix` : "") +
+      (r.changes_in_sheet ? `. <b>${r.changes_in_sheet}</b> saved BOM${r.changes_in_sheet > 1 ? "s are" : " is"} now in the sheet.` : ".");
+    await loadBom(); loadBomSkus(); loadBomChanges();
+  } catch (err) { m.className = "msg err"; m.hidden = false; m.textContent = "Not read: " + err.message; }
+  finally { b.disabled = false; b.textContent = "⟳ Read the sheet now"; }
+});
 loadBomSkus();
 
 // ---------- theme switch (sidebar): remembered on this computer only ----------

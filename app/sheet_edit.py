@@ -35,7 +35,7 @@ TEXT_MAX = {"customer": 200, "po_number": 80, "description": 300, "part_number":
 LABELS = {"customer": "Client", "po_number": "PO number", "description": "Description", "sku": "SKU",
           "part_number": "Part no.", "make": "Make", "qty": "Qty", "quoted_qty": "Quoted qty", "unit_price": "Unit price",
           "status": "Status",
-          "added": "Item added", "supplier_invoice": "Invoice no.", "purchase_price": "Purchase price"}
+          "added": "Item added", "supplier_invoice": "Invoice no.", "purchase_price": "Purchase price", "bom": "BOM"}
 MAX_PRICE = Decimal(100_000_000)
 MAX_QTY = Decimal(1_000_000)
 ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}T")   # a PO the sheet turned into a date: its shown text can't be checked
@@ -528,7 +528,9 @@ def history(conn, q: str = "", ref: str = "", tab: str = "", limit: int = 300) -
     if ref:
         where.append("upper(e.ref) = upper(%s)")
         args.append(ref)
-    if tab:
+    if tab == "BOM":                       # the BOM sheet: its Raw, FG and Raw Material tabs
+        where.append("e.tab LIKE 'BOM %%'")
+    elif tab:
         where.append("e.tab = %s")
         args.append(tab)
     for w in (q or "").split()[:5]:
@@ -579,6 +581,8 @@ def undo(conn, request_id: str, user: dict[str, Any] | None, get_order_sheet, ge
             ok, why = can_edit_order(u, _order_rows(conn, cells[0]["ref"])[0]["order_date"], today)
             if not ok:
                 raise EditError(why, 403)
+    if tab.startswith("BOM "):
+        return _undo_bom(conn, cells, u, src)
     rid = uuid.uuid4()
     by_row: dict[int, list[dict[str, Any]]] = defaultdict(list)
     for c in cells:
@@ -635,3 +639,35 @@ def undo(conn, request_id: str, user: dict[str, Any] | None, get_order_sheet, ge
                 conn.execute("UPDATE stock_moves SET ref = %s WHERE source = 'manual' AND sheet_row = %s",
                              (c["old_value"], c["sheet_row"]))
     return {"status": "ok", "cells": len(ids), "tab": tab}
+
+
+def _undo_bom(conn, cells: list[dict[str, Any]], u: dict[str, Any], src: uuid.UUID) -> dict[str, Any]:
+    """Undo a BOM written by the platform (BomApi.gs "edit"): each cell must still show what was written; the old
+    contents (a formula as its formula) go back. The BOM change is then no longer in the sheet."""
+    from app import bom, bom_change
+    from app.bom_sheet import BomSheetError, BomSheetNoAnswer, BomSheetNotConfigured, get_bom_sheet
+    try:
+        sheet = get_bom_sheet()
+    except BomSheetNotConfigured as exc:
+        raise EditError(str(exc), 503) from None
+    rid = uuid.uuid4()
+    payload, ids = [], []
+    with conn.transaction():
+        for c in cells:
+            payload.append({"tab": c["tab"][4:], "row": c["sheet_row"], "col": c["col"], "expect": c["new_value"],
+                            "set": c["old_value"]})
+            ids.append(_log(conn, rid, u, c["tab"], c["sheet_row"], c["col"], c["field"], c["ref"], c["sku"],
+                            c["new_value"], c["old_value"], undo_of=c["id"]))
+    conn.commit()
+    _send(conn, ids, lambda: sheet.edit(str(rid), payload), BomSheetNoAnswer, BomSheetError)
+    _mark(conn, ids, "written")
+    with conn.transaction():
+        for c, new_id in zip(cells, ids):
+            conn.execute("UPDATE sheet_edits SET undone_by = %s WHERE id = %s", (new_id, c["id"]))
+        bom_change.undone(conn, src, u["username"])
+    conn.commit()
+    try:   # the BOM list as the sheet has it now (the old BOM back for Make kit)
+        bom.read_from_sheet(conn, sheet, u["username"])
+    except Exception:
+        conn.rollback()
+    return {"status": "ok", "cells": len(ids), "tab": "BOM"}

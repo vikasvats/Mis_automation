@@ -671,7 +671,9 @@ def bom_list() -> dict:
     """BOM page: every BOM parent with its children (stock now, how many can be made) and the last upload."""
     from app import bom, bom_change
     with connect() as conn:
-        return {"import": bom.last_import(conn), "parents": bom.parents(conn), "waiting": bom_change.waiting_by_parent(conn)}
+        from app.bom_sheet import configured
+        return {"import": bom.last_import(conn), "parents": bom.parents(conn), "waiting": bom_change.waiting_by_parent(conn),
+                "sheet_connected": configured()}
 
 
 class BomChangeLineIn(BaseModel):
@@ -706,6 +708,43 @@ def bom_change_save(body: BomChangeIn, request: Request) -> dict:
         with connect() as conn:
             return bom_change.save(conn, body.model_dump(), (user or {}).get("username", ""))
     except bom_change.ChangeError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+
+@app.post("/bom/changes/{change_id}/write")
+def bom_change_write(change_id: int, request: Request) -> dict:
+    """Write a saved BOM into the BOM sheet through its script (the user's decision 2026-12-04, option a): a changed
+    BOM's old rows cleared, its rows appended; every cell in the Edit history (Undo there)."""
+    from app import bom_change
+    from app.bom_sheet import BomSheetNotConfigured, get_bom_sheet
+    user = _user_of(request)
+    try:
+        sheet = get_bom_sheet()
+    except BomSheetNotConfigured as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+    try:
+        with connect() as conn:
+            return bom_change.write_to_sheet(conn, sheet, change_id, (user or {}).get("username", ""))
+    except bom_change.ChangeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+
+
+@app.post("/bom/read")
+def bom_read(request: Request) -> dict:
+    """Read the BOM sheet now through its script (instead of uploading it as Excel)."""
+    from app import bom
+    from app.bom_sheet import BomSheetError, BomSheetNotConfigured, get_bom_sheet
+    user = _user_of(request)
+    try:
+        sheet = get_bom_sheet()
+    except BomSheetNotConfigured as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+    try:
+        with connect() as conn:
+            return bom.read_from_sheet(conn, sheet, (user or {}).get("username", ""), force=True)
+    except BomSheetError as exc:
+        raise HTTPException(status_code=502, detail=f"Could not read the BOM sheet: {exc}")
+    except bom.BomError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
 
 

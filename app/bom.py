@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import io
 import math
+from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
@@ -83,6 +84,52 @@ def _tab_skus(wb, tab: str) -> set[str] | None:
     return out
 
 
+def _last_row(raw: list[dict[str, Any]]) -> int:
+    """The last Raw row with Used In FG or Item Name typed (a new BOM is written below it)."""
+    return max((r["sheet_row"] for r in raw if _text(r["parent_name"]) or _text(r["child_name"])), default=1)
+
+
+def _rows_from_values(header: list[Any], rows: list[list[Any]], first_row: int = 2) -> list[dict[str, Any]]:
+    """The Raw tab as the BOM sheet's script reads it (header + rows as shown) -> the same dicts as read_book."""
+    head = [_text(h).upper() for h in header]
+    col = {k: next((i for i, h in enumerate(head) if h in names), None) for k, names in COLS.items()}
+    missing = [COLS[k][0].title() for k in NEEDED if col[k] is None]
+    if missing:
+        raise BomError(f'The Raw tab has no column {", ".join(missing)} in row 1.')
+    out = []
+    for n, row in enumerate(rows, start=first_row):
+        r = {k: (row[col[k]] if col[k] is not None and col[k] < len(row) else None) for k in COLS}
+        if not _text(r["parent_name"]) and not _text(r["child_name"]):
+            continue
+        r["sheet_row"] = n
+        out.append(r)
+    return out
+
+
+def read_from_sheet(conn, sheet, username: str = "", force: bool = False) -> dict[str, Any]:
+    """Read the BOM sheet through its script (no Excel upload) and replace the list when it changed. Then the BOMs
+    saved on the platform that the sheet now has are "in the sheet"."""
+    import hashlib
+    import json
+    from app import bom_change
+    from app.stock_sync import _status
+    d = sheet.read()
+    raw = _rows_from_values(d["header"], d["rows"], int(d.get("first_row") or 2))
+    fg = {str(x).strip().upper() for x in d.get("fg") or [] if str(x).strip()}
+    rm = {str(x).strip().upper() for x in d.get("rm") or [] if str(x).strip()}
+    h = hashlib.sha256(json.dumps([d["header"], d["rows"], sorted(fg), sorted(rm)], default=str).encode()).hexdigest()
+    last = conn.execute("SELECT content_hash FROM bom_imports ORDER BY id DESC LIMIT 1").fetchone()
+    if not force and last and last["content_hash"] == h:
+        conn.commit()
+        _status(conn, "bom", last_ok_at=datetime.now(timezone.utc), rows=len(raw), message="unchanged")
+        return {"unchanged": True, "lines": len(raw), "changes_in_sheet": 0}
+    res = save(conn, parse(conn, raw), username or "(read from the sheet)", "BOM sheet (read by the platform)", fg, rm,
+               content_hash=h, last_row=_last_row(raw))
+    res["changes_in_sheet"] = bom_change.check_after_import(conn, res["import_id"], username or "(read from the sheet)")
+    _status(conn, "bom", last_ok_at=datetime.now(timezone.utc), rows=len(raw), message="")
+    return res
+
+
 def read_book(data: bytes) -> dict[str, Any]:
     """The Raw tab's rows, and the SKUs already in the FG and Raw Material tabs (to tell what a new BOM still needs
     there)."""
@@ -111,7 +158,7 @@ def read_book(data: bytes) -> dict[str, Any]:
                 continue
             r["sheet_row"] = n
             out.append(r)
-        return {"raw": out, "fg": _tab_skus(wb, "fg"), "rm": _tab_skus(wb, "raw material")}
+        return {"raw": out, "fg": _tab_skus(wb, "fg"), "rm": _tab_skus(wb, "raw material"), "last_row": _last_row(out)}
     finally:
         wb.close()
 
@@ -189,15 +236,18 @@ def parse(conn, raw_rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def save(conn, lines: list[dict[str, Any]], username: str, file_name: str,
-         fg: set[str] | None = None, rm: set[str] | None = None) -> dict[str, Any]:
+         fg: set[str] | None = None, rm: set[str] | None = None, content_hash: str | None = None,
+         last_row: int | None = None) -> dict[str, Any]:
     """Replace the whole BOM list with these lines (one transaction)."""
     parents = {(ln["parent_sku"] or "name:" + ln["parent_name"].upper()) for ln in lines}
     problems = sum(1 for ln in lines if ln["problem"])
     with conn.transaction():
-        imp = conn.execute("""INSERT INTO bom_imports (username, file_name, parents, lines, problems, fg_skus, rm_skus)
-                              VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING id, at""",
+        imp = conn.execute("""INSERT INTO bom_imports (username, file_name, parents, lines, problems, fg_skus, rm_skus,
+                                                       content_hash, last_row)
+                              VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id, at""",
                            (username, file_name[:200], len(parents), len(lines), problems,
-                            Jsonb(sorted(fg)) if fg is not None else None, Jsonb(sorted(rm)) if rm is not None else None)).fetchone()
+                            Jsonb(sorted(fg)) if fg is not None else None, Jsonb(sorted(rm)) if rm is not None else None,
+                            content_hash, last_row)).fetchone()
         conn.execute("DELETE FROM bom_lines")
         with conn.cursor() as cur:
             cur.executemany("""INSERT INTO bom_lines (import_id, parent_sku, parent_name, line_no, child_sku, child_name, qty, unit,
@@ -216,7 +266,7 @@ def import_xlsx(conn, data: bytes, username: str, file_name: str) -> dict[str, A
     has exactly ("in the sheet": Make kit uses them from now on)."""
     from app import bom_change
     book = read_book(data)
-    res = save(conn, parse(conn, book["raw"]), username, file_name, book["fg"], book["rm"])
+    res = save(conn, parse(conn, book["raw"]), username, file_name, book["fg"], book["rm"], last_row=book["last_row"])
     res["changes_in_sheet"] = bom_change.check_after_import(conn, res["import_id"], username)
     return res
 
