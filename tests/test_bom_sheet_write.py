@@ -280,3 +280,14 @@ def test_api(setup, monkeypatch):
     r = c.post(f"/bom/changes/{cid}/write")
     assert r.status_code == 200 and r.json()["status"] == "in_sheet"
     assert c.get("/bom").json()["sheet_connected"] is True
+
+
+def test_an_undo_of_a_bom_is_not_undone_again(setup):
+    db, sheet = setup
+    c = bc.save(db, {"parent_sku": "AE900", "lines": [{"sku": "AE703", "qty": 1}]}, "ramesh")
+    bc.write_to_sheet(db, sheet, c["id"], "ramesh")
+    rid = db.execute("SELECT apply_request FROM bom_changes WHERE id = %s", (c["id"],)).fetchone()["apply_request"]
+    sheet_edit.undo(db, str(rid), ADMIN, None, None)
+    undo_rid = db.execute("SELECT request_id FROM sheet_edits WHERE undo_of IS NOT NULL LIMIT 1").fetchone()["request_id"]
+    with pytest.raises(sheet_edit.EditError, match="already an Undo"):
+        sheet_edit.undo(db, str(undo_rid), ADMIN, None, None)

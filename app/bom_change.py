@@ -435,6 +435,7 @@ def write_to_sheet(conn, sheet, change_id: int, username: str) -> dict[str, Any]
         raise ChangeError("The BOM sheet gave an unexpected answer; nothing is known to be written.")
     # the Edit history: every cell (old -> new), once (a retry gets the same answer back)
     with conn.transaction():
+        # a second press while the first write was running gets the same answer back: logged once, told once
         if not conn.execute("SELECT 1 FROM sheet_edits WHERE request_id = %s LIMIT 1", (rid,)).fetchone():
             for c in ans.get("cells") or []:
                 conn.execute("""INSERT INTO sheet_edits (username, request_id, tab, sheet_row, col, field, ref, sku, old_value,
@@ -443,11 +444,11 @@ def write_to_sheet(conn, sheet, change_id: int, username: str) -> dict[str, Any]
                              (username, rid, BOM_TABS.get(c.get("tab"), "BOM " + str(c.get("tab"))), int(c["row"]),
                               str(c["col"]), w["parent_sku"], w["parent_sku"], str(c.get("old", ""))[:500],
                               str(c.get("new", ""))[:500]))
-        first, n = int(ans.get("first_row") or 0), int(ans.get("rows") or 0)
-        conn.execute("""UPDATE bom_changes SET applied_by = %s, applied_at = now(), apply_error = '', apply_rows = %s
-                        WHERE id = %s""", (username, f"{first}–{first + n - 1}" if n > 1 else str(first), change_id))
-        conn.execute("INSERT INTO bom_change_log (change_id, username, action) VALUES (%s, %s, 'written to the sheet')",
-                     (change_id, username))
+            first, n = int(ans.get("first_row") or 0), int(ans.get("rows") or 0)
+            conn.execute("""UPDATE bom_changes SET applied_by = %s, applied_at = now(), apply_error = '', apply_rows = %s
+                            WHERE id = %s""", (username, f"{first}–{first + n - 1}" if n > 1 else str(first), change_id))
+            conn.execute("INSERT INTO bom_change_log (change_id, username, action) VALUES (%s, %s, 'written to the sheet')",
+                         (change_id, username))
     conn.commit()
     try:   # read it back: the sheet now has it -> "in the sheet", Make kit uses it
         bom.read_from_sheet(conn, sheet, username)

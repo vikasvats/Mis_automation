@@ -475,6 +475,14 @@ def edits_history(q: str = "", tab: str = "", ref: str = "", limit: int = 300) -
         return {"edits": history(conn, q[:100], ref[:80], tab[:40], limit)}
 
 
+@app.get("/edits/actions")
+def edits_actions(q: str = "", kind: str = "", who: str = "", days: int = 0, ref: str = "", limit: int = 150) -> dict:
+    """Edit history as actions: one card per Save, who (name, role, computer), what in words, where, the result."""
+    from app.edit_story import actions
+    with connect() as conn:
+        return actions(conn, q[:100], kind[:20], who[:40], days if days > 0 else None, ref[:80], limit)
+
+
 @app.post("/edits/undo")
 def edits_undo(body: UndoIn, request: Request) -> dict:
     """Put back the old values of one Save (checked: a cell changed again since then is not touched)."""

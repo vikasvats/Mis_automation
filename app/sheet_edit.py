@@ -646,6 +646,8 @@ def _undo_bom(conn, cells: list[dict[str, Any]], u: dict[str, Any], src: uuid.UU
     contents (a formula as its formula) go back. The BOM change is then no longer in the sheet."""
     from app import bom, bom_change
     from app.bom_sheet import BomSheetError, BomSheetNoAnswer, BomSheetNotConfigured, get_bom_sheet
+    if any(c["undo_of"] for c in cells):
+        raise EditError("This was already an Undo of a BOM. To put that BOM back, make it again (＋ New BOM on the BOM page).")
     try:
         sheet = get_bom_sheet()
     except BomSheetNotConfigured as exc:

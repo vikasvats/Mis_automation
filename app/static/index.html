@@ -463,6 +463,19 @@
   .oe-t tr.oe-cx td { color:var(--muted); } .oe-t tr.oe-cx .po-in { text-decoration:line-through; }
   .oe-t tr.oe-new td:first-child { color:var(--ok); font-weight:700; }
   .ed-card { overflow-x:auto; }
+  .ea { border:1px solid var(--line); border-left:4px solid var(--ok); border-radius:10px; background:var(--card); padding:10px 14px; margin-top:10px; }
+  .ea.not_saved, .ea.unknown { border-left-color:var(--bad); } .ea.undone { border-left-color:var(--muted); } .ea.is-undo { border-left-color:var(--warn); }
+  .ea-top { display:flex; gap:10px; align-items:flex-start; }
+  .ea-ico { font-size:20px; line-height:1.2; width:26px; text-align:center; flex:none; }
+  .ea-head { flex:1; min-width:0; } .ea-head .what { margin-top:2px; font-size:15px; }
+  .ea-when { text-align:right; white-space:nowrap; font-size:13px; }
+  .ea-lines { margin:6px 0 0 36px; padding-left:16px; } .ea-lines li { margin:2px 0; overflow-wrap:anywhere; }
+  .ea-lines .arr { color:var(--muted); padding:0 2px; }
+  .ea-where { margin:6px 0 0 36px; color:var(--muted); font-size:13px; }
+  .ea-foot { display:flex; flex-wrap:wrap; gap:6px; align-items:center; margin:8px 0 0 36px; }
+  .ea-foot details { width:100%; } .ea-foot summary { cursor:pointer; color:var(--accent-ink); font-size:13px; }
+  .ea a.ref { color:var(--accent-ink); font-weight:600; cursor:pointer; }
+  @media (max-width:700px) { .ea-lines, .ea-where, .ea-foot { margin-left:0; } .ea-top { flex-wrap:wrap; } .ea-when { text-align:left; width:100%; } }
   .ed-grid { border-collapse:collapse; } .ed-grid td, .ed-grid th { border:1px solid var(--line); padding:5px 8px; font-size:13px; }
   .ed-grid tr.g1 td { background:var(--soft); }
   .ed-grid td.old { color:var(--bad); text-decoration:line-through; } .ed-grid td.new { color:var(--ok); font-weight:600; }
@@ -955,21 +968,20 @@
   <!-- EDIT HISTORY: every cell changed from the platform in the Google Sheets (who, when, old -> new), with Undo -->
   <section id="tab-edits" hidden>
     <div class="bar" style="margin-top:14px">
-      <span class="seg" id="ed_tab"><button data-edt="" class="on">All sheets</button><button data-edt="Order_Log">Orders (Order_Log)</button><button data-edt="In/Out (Manual)1">In/Out (Manual)1</button><button data-edt="BOM">BOM sheet</button></span>
-      <input id="ed_q" type="text" autocomplete="off" placeholder="Order no., party, SKU, who, or a value" style="margin:0;max-width:320px;padding:8px 10px;font-size:15px">
+      <span class="seg" id="ed_tab"><button data-edt="" class="on">All</button><button data-edt="order">Orders</button><button data-edt="invoice">Invoice no.</button><button data-edt="price">Purchase price</button><button data-edt="bom">BOM sheet</button></span>
+      <select id="ed_who" class="po-in" style="width:auto" title="Only what this person did"><option value="">Everyone</option></select>
+      <select id="ed_days" class="po-in" style="width:auto"><option value="1">Today</option><option value="7">Last 7 days</option><option value="30">Last 30 days</option><option value="" selected>All time</option></select>
+      <input id="ed_q" type="text" autocomplete="off" placeholder="Order no., party, SKU, name, or a value" style="margin:0;max-width:300px;padding:8px 10px;font-size:15px">
       <button id="ed_reload">Reload</button>
       <span class="hint" id="ed_count"></span>
     </div>
+    <div id="ed_refbox" class="bar" hidden style="margin-top:6px"></div>
     <div id="ed_msg" class="msg" hidden></div>
-    <div class="card ed-card"><table class="ed-grid">
-      <thead><tr><th>When</th><th>Who</th><th>Sheet</th><th class="num">Row</th><th>Order / party</th><th>SKU</th><th>Changed</th>
-        <th>Old value</th><th>New value</th><th>Result</th><th></th></tr></thead>
-      <tbody id="ed_rows"><tr><td colspan="11" class="hint">Loading…</td></tr></tbody>
-    </table></div>
-    <p class="hint">Every cell the platform changed in the Google Sheets, the newest first: one Save = one group (shaded together).
-      <b>Undo</b> puts the old values back; the sheet checks first that nobody changed those cells since. Added items are never
-      deleted: cancel them instead. Changes typed straight into the sheet are not listed here (Google's own
-      <i>Version history</i> has them). Staff can undo their own changes (orders of today and yesterday); admins any.</p>
+    <div id="ed_list"><div class="hint">Loading…</div></div>
+    <p class="hint">Every change the platform wrote into the Google Sheets, the newest first: <b>who</b> (name, login, role and the computer it came from),
+      <b>what</b> was changed (old → new) and <b>where</b> in the sheet. <b>↶ Undo</b> puts the old values back; the sheet checks first that nobody changed
+      those cells since. <b>Show the cells</b> lists every cell. Changes typed straight into the sheet are not listed here (Google's own <i>Version history</i>
+      has them). Staff can undo their own changes (orders of today and yesterday); admins any.</p>
   </section>
 
   <!-- BOM: the child items of each BOM parent (kit / assembly), from the Raw tab of the AEE BOM / Full Kitting sheet -->
@@ -4321,7 +4333,7 @@ function bcCard(c) {
       ${c.children.map((x, i) => `<tr><td>${i + 1}</td><td><b>${esc(x.sku)}</b>${bomTag(x.sku)}</td><td>${esc(x.part_number)}</td><td class="desc">${esc(x.description)}</td>
         <td>${esc(x.make)}</td><td class="num"><b>${num(x.qty)}</b></td><td>${esc(x.unit)}</td></tr>`).join("")}</tbody></table></div>
     ${bcDiff(c)}
-    ${c.applied_at ? `<div class="hint" style="margin-top:6px">✍ Written to the sheet by <b>${esc(c.applied_by || "–")}</b> ${fmtDate(c.applied_at)}: Raw rows ${esc(c.apply_rows)}${c.status === "in_sheet" ? " (undo it in Edit history → BOM sheet)" : ""}.</div>` : ""}
+    ${c.applied_at ? `<div class="hint" style="margin-top:6px">✍ Written to the sheet by <b>${esc(c.applied_by || "–")}</b> ${fmtDate(c.applied_at)}: Raw rows ${esc(c.apply_rows)}. <a href="#" data-bchist="${esc(c.parent_sku)}">See it in Edit history</a>${c.status === "in_sheet" ? " (Undo is there)" : ""}.</div>` : ""}
     ${waiting && c.apply_error ? `<div class="msg err" style="margin:8px 0 0">Last try to write it: ${esc(c.apply_error)}</div>` : ""}
     ${waiting ? clash : ""}
     ${waiting ? (() => {
@@ -4372,6 +4384,8 @@ $("bom_changes").addEventListener("click", async (e) => {
     setTimeout(() => { cp.textContent = was; }, 2500);
     return;
   }
+  const hi = e.target.closest("[data-bchist]");
+  if (hi) { e.preventDefault(); openEditHistory(hi.dataset.bchist); return; }
   const wr = e.target.closest("[data-bcwrite]");
   if (wr) { bomWrite(+wr.dataset.bcwrite, wr); return; }
   const ed = e.target.closest("[data-bcedit]");
@@ -6846,19 +6860,70 @@ async function edUndo(rid, btn) {
 }
 function showMsg(id, html, kind) { const m = $(id); m.hidden = !html; m.className = "msg" + (kind ? " " + kind : ""); m.innerHTML = html || ""; }
 
-// ---- Edit history page ----
-let edTab = "", edTimer = null, edSeq = 0;
+// ---- Edit history page: one card per Save, in words (the user's request 2026-12-04) ----
+let edTab = "", edTimer = null, edSeq = 0, edRef = "", edPeople = null;
+const ED_ICON = { order: "✎", invoice: "🧾", price: "₹", bom: "🧩" };
+function edAgo(iso) {
+  const d = new Date(iso), now = new Date(), mins = Math.round((now - d) / 60000);
+  const day = (x) => x.toDateString();
+  const t = d.toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit" });
+  if (mins < 1) return "just now";
+  if (mins < 60) return `${mins} min ago`;
+  if (day(d) === day(now)) return `today ${t}`;
+  const y = new Date(now); y.setDate(y.getDate() - 1);
+  if (day(d) === day(y)) return `yesterday ${t}`;
+  return `${d.toLocaleDateString("en-GB")} ${t}`;
+}
+const edLine = (l) => esc(l).replace(/ → /g, ` <span class="arr">→</span> `);
+function edCard(a) {
+  const who = a.full_name || a.username;
+  const meta = [a.full_name ? a.username : "", a.role, a.ip ? `computer ${a.ip}` : ""].filter(Boolean).join(" · ");
+  const refLink = (txt) => txt.replace(esc(a.ref), `<a class="ref" data-edref="${esc(a.ref)}" title="Only the history of ${esc(a.ref)}">${esc(a.ref)}</a>`);
+  // an Undo is not undone again (to put it back, make the change again)
+  const undoable = a.can_undo && !a.undo && a.status === "saved" && !a.undone && (isAdminUi() || a.username === myName());
+  const status = a.status === "saved" ? `<span class="chip ok">✓ saved in the sheet</span>`
+    : a.status === "not_saved" ? `<span class="chip bad">✕ not saved</span>`
+    : a.status === "unknown" ? `<span class="chip dym">no answer from the sheet</span>` : `<span class="chip grey">sending…</span>`;
+  const cls = `${a.status}${a.undone ? " undone" : ""}${a.undo ? " is-undo" : ""}`;
+  return `<div class="ea ${cls}">
+    <div class="ea-top"><span class="ea-ico" title="${esc(a.kind)}">${a.undo ? "↶" : ED_ICON[a.kind] || "✎"}</span>
+      <div class="ea-head"><b>${esc(who)}</b>${meta ? ` <span class="sup">${esc(meta)}</span>` : ""}
+        <div class="what">${refLink(esc(a.title))}</div></div>
+      <span class="ea-when" title="${esc(new Date(a.at).toLocaleString("en-IN"))}">${esc(edAgo(a.at))}<div class="sup">${esc(edWhen(a.at))}</div></span></div>
+    ${a.lines.length ? `<ul class="ea-lines">${a.lines.map((l) => `<li>${edLine(l)}</li>`).join("")}</ul>` : ""}
+    <div class="ea-where">📍 ${esc(a.where)}</div>
+    <div class="ea-foot">${status}
+      ${a.undone ? `<span class="chip grey" title="${esc(new Date(a.undone.at).toLocaleString("en-IN"))}">↶ undone by ${esc(a.undone.full_name || a.undone.username)}, ${esc(edAgo(a.undone.at))}</span>` : ""}
+      ${a.partly_undone ? `<span class="chip grey">partly undone</span>` : ""}
+      ${a.undo ? `<span class="chip dym">this was an Undo</span>` : ""}
+      ${a.status === "not_saved" && a.reason ? `<span class="hint">${esc(a.reason.slice(0, 300))}</span>` : ""}
+      <span style="flex:1"></span>
+      ${a.kind === "order" ? `<button data-oedit="${esc(a.ref)}" title="Open this order">Open order</button>` : ""}
+      ${undoable ? `<button data-edundo="${esc(a.request_id)}" title="Put back the old values of this whole Save">↶ Undo</button>` : ""}
+      <details><summary>Show the ${a.cells.length} cell${a.cells.length === 1 ? "" : "s"}</summary>
+        <div class="ed-card" style="margin-top:6px"><table class="ed-grid"><thead><tr><th>When</th><th>Who</th><th>Sheet</th><th class="num">Row</th><th>Order / party</th><th>SKU</th>
+          <th>Changed</th><th>Old value</th><th>New value</th><th>Result</th><th></th></tr></thead><tbody>${edRowsHtml(a.cells, true)}</tbody></table></div></details>
+    </div></div>`;
+}
 async function loadEdits() {
   const my = ++edSeq;
+  const qs = new URLSearchParams({ limit: "150", kind: edTab, who: $("ed_who").value, days: $("ed_days").value || "0",
+    ref: edRef, q: $("ed_q").value.trim() });
   try {
-    const d = await api(`/edits?limit=500&tab=${encodeURIComponent(edTab)}&q=${encodeURIComponent($("ed_q").value.trim())}`);
+    const d = await api(`/edits/actions?${qs}`);
     if (my !== edSeq) return;
-    const saves = new Set(d.edits.map((e) => e.request_id)).size;
-    $("ed_count").textContent = `${d.edits.length} cell${d.edits.length === 1 ? "" : "s"} · ${saves} save${saves === 1 ? "" : "s"}` +
-      (d.edits.length >= 500 ? " · the newest 500 (search to find older ones)" : "");
-    $("ed_rows").innerHTML = edRowsHtml(d.edits, true) || `<tr><td colspan="11" class="hint" style="padding:16px">${
-      $("ed_q").value.trim() ? "No change matches this search." : "Nothing was changed from the platform yet."}</td></tr>`;
-  } catch (e) { $("ed_rows").innerHTML = `<tr><td colspan="11" class="hint">Could not load: ${esc(e.message)}</td></tr>`; }
+    if (!edPeople) {
+      edPeople = d.people;
+      $("ed_who").innerHTML = `<option value="">Everyone</option>` + d.people.map((p) =>
+        `<option value="${esc(p.username)}">${esc(p.full_name ? `${p.full_name} (${p.username})` : p.username)}</option>`).join("");
+    }
+    const n = d.actions.length;
+    $("ed_count").textContent = `${n} change${n === 1 ? "" : "s"}${n >= 150 ? " · the newest 150 (filter or search to find older ones)" : ""}`;
+    $("ed_refbox").hidden = !edRef;
+    $("ed_refbox").innerHTML = edRef ? `<span class="chip grey">Only the history of <b>${esc(edRef)}</b></span><button id="ed_refclear">✕ Show everything</button>` : "";
+    $("ed_list").innerHTML = d.actions.map(edCard).join("") || `<div class="card hint" style="padding:16px">${
+      $("ed_q").value.trim() || edRef || $("ed_who").value || $("ed_days").value || edTab ? "No change matches these filters." : "Nothing was changed from the platform yet."}</div>`;
+  } catch (e) { $("ed_list").innerHTML = `<div class="hint">Could not load: ${esc(e.message)}</div>`; }
 }
 $("ed_tab").addEventListener("click", (e) => {
   const b = e.target.closest("button[data-edt]");
@@ -6867,8 +6932,17 @@ $("ed_tab").addEventListener("click", (e) => {
   $("ed_tab").querySelectorAll("button").forEach((x) => x.classList.toggle("on", x === b));
   loadEdits();
 });
+$("ed_who").addEventListener("change", loadEdits);
+$("ed_days").addEventListener("change", loadEdits);
 $("ed_q").addEventListener("input", () => { clearTimeout(edTimer); edTimer = setTimeout(loadEdits, 300); });
-$("ed_reload").addEventListener("click", () => { showMsg("ed_msg", ""); loadEdits(); });
+$("ed_reload").addEventListener("click", () => { showMsg("ed_msg", ""); edPeople = null; loadEdits(); });
+$("tab-edits").addEventListener("click", (e) => {
+  const r = e.target.closest("[data-edref]");
+  if (r) { e.preventDefault(); edRef = r.dataset.edref; loadEdits(); window.scrollTo(0, 0); return; }
+  if (e.target.closest("#ed_refclear")) { edRef = ""; loadEdits(); }
+});
+// from another page: Edit history of one order / BOM
+function openEditHistory(ref) { edRef = ref || ""; showPage("edits"); }
 
 // ---- Edit order ----
 let oe = null;   // {order, data, lines: [{...as in Order_Log, cur: {what the boxes say}}], adds: [{product, find, qty, price}], rid, busy}
