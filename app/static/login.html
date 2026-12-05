@@ -2,10 +2,23 @@
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Log in · AEE</title>
 <meta name="robots" content="noindex,nofollow">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='8' fill='%231f1c19'/%3E%3Cpath d='M8 50 L24 14 h8 L48 50 h-9 l-3-8 H20 l-3 8 z M23 34 h10 l-5-13 z' fill='%23f5b301'/%3E%3Crect x='44' y='14' width='12' height='6' fill='%23f5b301'/%3E%3Crect x='44' y='29' width='10' height='6' fill='%23f5b301'/%3E%3Crect x='44' y='44' width='12' height='6' fill='%23f5b301'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600;700&family=Barlow+Condensed:wght@600;700&display=swap">
 <style>
 :root { --font:"Inter", system-ui, "Segoe UI", sans-serif; --ink:#16213a; --muted:#56627b; --line:#c5cede; --bg:#f5f7fb;
   --card:#fff; --field:#fff; --accent:#2563eb; --accent-ink:#1d4ed8; --on-accent:#fff; --bad:#b42318; --bad-bg:#fdecea;
   --ok:#13773a; --ok-bg:#e7f6ec; --side:#0f1d3a; }
+/* AEE (default): the website's black & yellow look */
+:root[data-ui="aee"] { --font:"Barlow", system-ui, "Segoe UI", sans-serif; --ink:#1c1714; --muted:#5d5751; --line:#d7d4cd; --bg:#171310;
+  --card:#fff; --field:#fff; --accent:#f5b40e; --accent-ink:#945a00; --on-accent:#1c140c; --bad:#c0261c; --bad-bg:#fbe9e7;
+  --ok:#2f7a3a; --ok-bg:#e6f2e6; --side:#171310; }
+:root[data-ui="aee"] body { background:#171310 radial-gradient(ellipse at 70% 0%, #3a2a0c 0%, #171310 60%); }
+:root[data-ui="aee"] .box { border:0; border-top:4px solid #f5b40e; box-shadow:0 10px 40px #f5b40e33; }
+:root[data-ui="aee"] .brand span { background:linear-gradient(135deg, #f8c63a, #f0a30a); color:#1c140c; }
+:root[data-ui="aee"] h1, :root[data-ui="aee"] .brand b { font-family:"Barlow Condensed", "Barlow", sans-serif; text-transform:uppercase; letter-spacing:.02em; }
+:root[data-ui="aee"] h1 { font-size:28px; }
+:root[data-ui="aee"] button:not(.link):not(.pw-eye) { background:linear-gradient(135deg, #f8c63a, #f0a30a);
+  font-family:"Barlow Condensed", "Barlow", sans-serif; font-size:17px; text-transform:uppercase; letter-spacing:.04em; }
 :root[data-ui="night"] { --ink:#e6ebf2; --muted:#8d98aa; --line:#344054; --bg:#0f141b; --card:#161c25; --field:#0f141b;
   --accent:#3b9cff; --accent-ink:#7cc4ff; --on-accent:#06121f; --bad:#f87171; --bad-bg:#3a1618; --ok:#4ade80; --ok-bg:#12301f; --side:#0a0e14; }
 * { box-sizing:border-box; }
@@ -49,7 +62,15 @@ button.pw-eye[aria-pressed="true"] .eye-off { display:block; }
   button { padding:13px; }
   .link { padding:8px 0; margin-top:8px; font-size:14px; }
 }
-</style></head>
+</style>
+<script>
+  // same theme as the platform: AEE (black & yellow) unless the user picked Night Shift or another theme by hand
+  try {
+    const ui = localStorage.getItem("aee-ui"), picked = localStorage.getItem("aee-ui-picked");
+    const t = !picked || ui === "aee" ? "aee" : ui === "night" ? "night" : "";
+    if (t) document.documentElement.dataset.ui = t;
+  } catch { document.documentElement.dataset.ui = "aee"; }
+</script></head>
 <body>
 <main class="box">
   <div class="brand"><span>AEE</span><b>AEE Platform</b></div>
@@ -95,7 +116,6 @@ button.pw-eye[aria-pressed="true"] .eye-off { display:block; }
 </main>
 <script>
 (() => {
-  try { const ui = localStorage.getItem("aee-ui"); if (ui === "night") document.documentElement.dataset.ui = "night"; } catch { /* storage blocked */ }
   const $ = (id) => document.getElementById(id);
   const show = (id) => { for (const f of ["f_login", "f_code", "f_setup"]) $(f).hidden = f !== id; msg(""); hideAll(); };
   const msg = (t) => { $("msg").hidden = !t; $("msg").textContent = t || ""; };

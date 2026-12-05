@@ -4,12 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Product Search</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%232457d6'/%3E%3Ctext x='16' y='21' font-family='Arial' font-size='13' font-weight='700' fill='white' text-anchor='middle'%3EAEE%3C/text%3E%3C/svg%3E">
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=IBM+Plex+Sans:wght@400;500;600;700&family=Manrope:wght@400;500;600;700&display=swap">
-<script>try { const u = localStorage.getItem("aee-ui"); if (u) document.documentElement.dataset.ui = u; } catch (e) { /* default theme */ }</script>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='8' fill='%231f1c19'/%3E%3Cpath d='M8 50 L24 14 h8 L48 50 h-9 l-3-8 H20 l-3 8 z M23 34 h10 l-5-13 z' fill='%23f5b301'/%3E%3Crect x='44' y='14' width='12' height='6' fill='%23f5b301'/%3E%3Crect x='44' y='29' width='10' height='6' fill='%23f5b301'/%3E%3Crect x='44' y='44' width='12' height='6' fill='%23f5b301'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600;700&family=Barlow+Condensed:wght@600;700&family=Inter:wght@400;500;600;700&family=IBM+Plex+Sans:wght@400;500;600;700&family=Manrope:wght@400;500;600;700&display=swap">
+<!-- default theme = "aee" (the website's black & yellow); a theme the user picked by hand ("aee-ui-picked") wins -->
+<script>try { const u = localStorage.getItem("aee-ui-picked") ? localStorage.getItem("aee-ui") : null; document.documentElement.dataset.ui = u || "aee"; } catch (e) { document.documentElement.dataset.ui = "aee"; }</script>
 <style>
   /* THEMES: every colour on the page comes from these tokens. The theme switch (sidebar) sets <html data-ui="…">;
-     no attribute = Steel Blue. Green / yellow / red keep their meaning in every theme. */
+     the default is "aee" (same look as the website www.aeeparts.in); no attribute / "steel" = Steel Blue.
+     Green / yellow / red keep their meaning in every theme. */
   :root { --font:"Inter", system-ui, "Segoe UI", sans-serif;
     --ink:#16213a; --ink-soft:#34425f; --muted:#56627b; --line:#e1e6ef; --line-strong:#c5cede; --bg:#f5f7fb;
     --card:#fff; --field:#fff; --head:#f8fafd; --stripe:#f4f6fb; --soft:#edf1f7; --hover:#f1f5ff; --select:#eaf1ff;
@@ -18,6 +20,28 @@
     --bad:#b42318; --bad-bg:#fdecea; --bad-line:#f1b5ae; --placeholder:#848ea3; --disabled:#f1f3f7; --shadow:#0f1d3a26; --rowno:#34425f;
     --bom:#6d28d9; --bom-bg:#f1e9ff; --bom-line:#c4b0f5;
     --side-bg:#0f1d3a; --side-ink:#e8edf8; --side-muted:#a9b6d3; --side-line:#23345a; --side-hover:#1a2b50; --side-on:#2563eb; --side-on-ink:#fff; }
+  /* AEE (default): the website's look - near-black "ink", safety yellow, warm off-white, Barlow fonts.
+     Yellow is only a fill / border colour; text uses the dark amber --accent-ink so it stays readable. */
+  :root[data-ui="aee"] { --font:"Barlow", system-ui, "Segoe UI", sans-serif; --font-display:"Barlow Condensed", "Barlow", system-ui, sans-serif;
+    --ink:#1c1714; --ink-soft:#37322e; --muted:#5d5751; --line:#e2dfd9; --line-strong:#c8c4bc; --bg:#f8f7f3;
+    --card:#fff; --field:#fff; --head:#f3f2ee; --stripe:#f7f6f2; --soft:#efece8; --hover:#fcf7e8; --select:#fcf0cf;
+    --accent:#f5b40e; --accent-ink:#945a00; --accent-bg:#fcf0cf; --on-accent:#1c140c; --focus:#f5b40e45;
+    --ok:#2f7a3a; --ok-bg:#e6f2e6; --ok-line:#a9d1ad; --warn:#8a5d00; --warn-bg:#fdf0cc; --warn-line:#e6c66a; --warn-mark:#d99a00;
+    --bad:#c0261c; --bad-bg:#fbe9e7; --bad-line:#efb3ab; --placeholder:#8a847d; --disabled:#efece8; --shadow:#17131033; --rowno:#37322e;
+    --side-bg:#171310; --side-ink:#f4f1ed; --side-muted:#afaaa3; --side-line:#2f2a26; --side-hover:#25211d; --side-on:#f5b40e; --side-on-ink:#1c140c;
+    --gradient-primary:linear-gradient(135deg, #f8c63a, #f0a30a); }
+  /* AEE look extras: condensed headings, yellow-gradient buttons and logo, hazard stripe under the sidebar logo */
+  :root[data-ui="aee"] h1, :root[data-ui="aee"] h2, :root[data-ui="aee"] .side .brand .lbl {
+    font-family:var(--font-display); font-weight:700; letter-spacing:.02em; }
+  :root[data-ui="aee"] h1, :root[data-ui="aee"] .side .brand .lbl { text-transform:uppercase; }
+  :root[data-ui="aee"] h1 { font-size:24px; }
+  :root[data-ui="aee"] button.primary { background:var(--gradient-primary); border-color:#e9a20a;
+    font-family:var(--font-display); font-size:16px; text-transform:uppercase; letter-spacing:.04em; }
+  :root[data-ui="aee"] button.primary:hover { filter:brightness(1.04); box-shadow:0 4px 14px #f5b40e55; }
+  :root[data-ui="aee"] .side .logo { background:var(--gradient-primary); color:#1c140c; font-family:var(--font-display); font-size:14px; }
+  :root[data-ui="aee"] .side .brand { position:relative; margin-bottom:10px; }
+  :root[data-ui="aee"] .side .brand::after { content:""; position:absolute; left:6px; right:6px; bottom:0; height:5px; border-radius:2px;
+    background:repeating-linear-gradient(-45deg, #f5b40e 0 8px, #171310 8px 16px); }
   :root[data-ui="classic"] { --font:system-ui, "Segoe UI", sans-serif;
     --ink:#1d2433; --ink-soft:#3b4a6b; --muted:#5d6577; --line:#e3e6ec; --line-strong:#c6cddb; --bg:#f6f7f9;
     --card:#fff; --field:#fff; --head:#fafbfc; --stripe:#f4f6fa; --soft:#eef1f6; --hover:#f3f6fe; --select:#eef3ff;
@@ -4606,23 +4630,28 @@ loadBomSkus();
 
 // ---------- theme switch (sidebar): remembered on this computer only ----------
 const UI_THEMES = [
+  { id: "aee", name: "AEE", note: "Black & yellow, like the website", dots: ["#171310", "#f5b40e", "#f8f7f3"] },
   { id: "steel", name: "Steel Blue", note: "Navy sidebar, blue", dots: ["#0f1d3a", "#2563eb", "#f5f7fb"] },
   { id: "workshop", name: "Workshop", note: "Graphite, safety yellow", dots: ["#22262b", "#f2a900", "#f2f2ef"] },
   { id: "teal", name: "Fresh Teal", note: "Light, calm teal", dots: ["#ffffff", "#0f7a6c", "#f4f7f6"] },
   { id: "night", name: "Night Shift", note: "Dark mode", dots: ["#0a0e14", "#3b9cff", "#161c25"] },
   { id: "classic", name: "Classic", note: "The old look", dots: ["#ffffff", "#2457d6", "#f6f7f9"] },
 ];
-function setTheme(id) {
+// picked = chosen by hand in the menu: only then is it remembered over the default ("aee")
+function setTheme(id, picked) {
   const t = UI_THEMES.find((x) => x.id === id) || UI_THEMES[0];
   if (t.id === "steel") delete document.documentElement.dataset.ui; else document.documentElement.dataset.ui = t.id;
-  try { localStorage.setItem("aee-ui", t.id); } catch { /* not remembered */ }
+  try {
+    localStorage.setItem("aee-ui", t.id);   // the login page reads this too
+    if (picked) localStorage.setItem("aee-ui-picked", "1");
+  } catch { /* not remembered */ }
   $("themename").textContent = t.name;
   $("thememenu").innerHTML = UI_THEMES.map((x) => `<button class="th${x.id === t.id ? " on" : ""}" data-ui="${x.id}" role="menuitem">
     <span class="dots">${x.dots.map((c) => `<i style="background:${c}"></i>`).join("")}</span><span>${esc(x.name)}<small>${esc(x.note)}</small></span></button>`).join("");
 }
 setTheme(document.documentElement.dataset.ui || "steel");
 $("themebtn").addEventListener("click", (e) => { e.stopPropagation(); $("thememenu").hidden = !$("thememenu").hidden; });
-$("thememenu").addEventListener("click", (e) => { const b = e.target.closest("[data-ui]"); if (b) { setTheme(b.dataset.ui); $("thememenu").hidden = true; } });
+$("thememenu").addEventListener("click", (e) => { const b = e.target.closest("[data-ui]"); if (b) { setTheme(b.dataset.ui, true); $("thememenu").hidden = true; } });
 document.addEventListener("click", (e) => { if (!e.target.closest("#thememenu")) $("thememenu").hidden = true; });
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") $("thememenu").hidden = true; });
 
