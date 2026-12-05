@@ -463,6 +463,14 @@
   .oe-t tr.oe-cx td { color:var(--muted); } .oe-t tr.oe-cx .po-in { text-decoration:line-through; }
   .oe-t tr.oe-new td:first-child { color:var(--ok); font-weight:700; }
   .ed-card { overflow-x:auto; }
+  .oe-note { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-top:10px; }
+  .oe-note label { font-weight:600; font-size:13px; } .oe-note input { flex:1; min-width:220px; margin:0; }
+  .oe-note.need input { border-color:var(--warn); background:var(--warn-bg); }
+  .oe-cx-box { margin-top:10px; border:2px solid var(--bad); }
+  .oe-cx-form { display:grid; grid-template-columns:auto minmax(0,1fr); gap:8px 10px; align-items:center; max-width:560px; }
+  .oe-cx-form .po-in { margin:0; }
+  .oe-why { display:flex; flex-direction:column; gap:4px; margin-top:4px; } .oe-why .po-in { margin:0; font-size:13px; padding:4px 6px; }
+  .oe-dup { background:var(--warn-bg); }
   .ea { border:1px solid var(--line); border-left:4px solid var(--ok); border-radius:10px; background:var(--card); padding:10px 14px; margin-top:10px; }
   .ea.not_saved, .ea.unknown { border-left-color:var(--bad); } .ea.undone { border-left-color:var(--muted); } .ea.is-undo { border-left-color:var(--warn); }
   .ea-top { display:flex; gap:10px; align-items:flex-start; }
@@ -688,11 +696,25 @@
         <th class="num">Unit price</th><th class="num" title="Already sent (Out rows)">Sent</th><th title="Cancel the item: it stays in Order_Log marked CANCELLED">Cancel</th></tr></thead>
       <tbody id="oe_rows"></tbody>
     </table></div>
-    <div class="bar" style="margin:10px 0 0"><button type="button" id="oe_add">+ Add item</button><span class="hint" id="oe_changes"></span>
+    <div class="bar" style="margin:10px 0 0"><button type="button" id="oe_add">+ Add item</button>
+      <button type="button" id="oe_cxall" title="Cancel every item not sent yet (asks why)">✕ Cancel whole order</button><span class="hint" id="oe_changes"></span>
       <span style="flex:1"></span><button type="button" id="oe_close">Close</button><button type="button" class="primary" id="oe_save">Save to Order_Log</button></div>
+    <div class="oe-note"><label for="oe_note">Note (why)</label>
+      <input id="oe_note" class="po-in" autocomplete="off" maxlength="300" placeholder="e.g. client revised the PO by mail">
+      <span class="hint" id="oe_note_hint">Needed when a rate goes down or an SKU changes. Shown in Edit history.</span></div>
+    <!-- Cancel whole order: every item not sent yet is cancelled; a partly sent item keeps what was sent -->
+    <div class="card oe-cx-box" id="oe_cxbox" hidden>
+      <b style="font-size:15px">Cancel the whole order</b>
+      <div id="oe_cxwhat" class="hint" style="margin:6px 0"></div>
+      <div class="oe-cx-form"><label for="oe_cxreason">Why</label><select id="oe_cxreason" class="po-in"></select>
+        <label for="oe_cxnote">Note</label><input id="oe_cxnote" class="po-in" autocomplete="off" maxlength="150" placeholder="optional (needed for Other)"></div>
+      <div class="bar" style="margin:10px 0 0;justify-content:flex-end"><button type="button" id="oe_cxback">Back</button>
+        <button type="button" class="primary" id="oe_cxgo" style="background:var(--bad);border-color:var(--bad)">Cancel the order</button></div>
+    </div>
     <p class="hint" id="oe_note">Only what you change is written. The sheet checks each row first: if someone changed it in the meantime,
       nothing is saved and the latest data is shown. Nothing is deleted: a cancelled item stays in Order_Log with
-      "CANCELLED by … on …" in column O.</p>
+      "CANCELLED by … on … · reason" in column O. <b>Cancel whole order</b> cancels every item not sent yet (a partly sent
+      item keeps what was sent). Every Save is in Edit history, with Undo (an added item is undone by cancelling it).</p>
     <div class="panel-head" style="margin-top:6px"><h2 style="font-size:15px">Who changed this order</h2></div>
     <div class="card ed-card"><table class="ed-grid"><thead><tr><th>When</th><th>Who</th><th class="num">Row</th><th>SKU</th><th>Changed</th><th>Old value</th><th>New value</th><th>Result</th><th></th></tr></thead>
       <tbody id="oe_hist"></tbody></table></div>
@@ -3189,7 +3211,7 @@ async function loadRecent() {
     // "Order_Log" = written to the sheet (not goods sent). Delivery = what went out (same marks as the Picklist).
     const label = { sent: ["ok", "✓ In Order_Log"], failed: ["bad", "Not saved"], sending: ["dym", "Saving…"], pending: ["dym", "Waiting"], cancelled: ["grey", "Cancelled"] };
     const deliv = new Map();
-    try { (await api("/picklist/orders?limit=300")).orders.forEach((x) => deliv.set(x.order_number, x)); } catch { /* shown as – */ }
+    try { (await api("/picklist/orders?limit=300&include_cancelled=true")).orders.forEach((x) => deliv.set(x.order_number, x)); } catch { /* shown as – */ }
     // renumbered in the sheet: same client + PO under a NEWER number (an older order with the same PO is another order)
     const numOf = (s) => +((String(s || "").match(/(\d+)\s*$/) || [])[1] || 0);
     const byPo = (o) => [...deliv.values()].find((x) => o.po_number && String(x.po_number || "").trim().toUpperCase() === String(o.po_number).trim().toUpperCase()
@@ -3212,6 +3234,7 @@ async function loadRecent() {
         return `<span class="deliv">${ORDER_STATE.none()} <span class="chip blue">nothing sent yet · ${rs(o.total)}</span></span>` +
           `<div class="sup">Order_Log is being read again…</div>`;
       if (!x) return `<span class="hint">${o.status === "sent" ? "–" : ""}</span>`;
+      if (x.state === "cancelled") return `<span class="chip grey">✕ Cancelled</span>${x.cancel_reason ? `<div class="sup">${esc(x.cancel_reason)}</div>` : ""}`;
       return `<span class="deliv">${ORDER_STATE[x.state]()} ${orderStateText(x)}</span>` +
         (moved ? `<div class="warn">In Order_Log as <b>${esc(moved)}</b></div>` : "") +
         (x.state !== "done" ? ` <button data-topick="${esc(x.order_number)}" style="padding:2px 8px;font-size:13px" title="Open this order in the Picklist">Picklist ›</button>` : "");
@@ -6204,7 +6227,7 @@ async function loadBoard() {
     const d = await api("/orders/board");
     d.orders.forEach((o) => {
       o.n = { ready: 0, low: 0, out: 0 }; o.lines.forEach((l) => { o.n[l.kind]++; });
-      o.worst = o.state === "done" ? "done" : o.n.out ? "out" : o.n.low ? "low" : "ready";
+      o.worst = o.state === "done" || o.state === "cancelled" ? "done" : o.n.out ? "out" : o.n.low ? "low" : "ready";
     });
     board = d; renderBoard();
     // cards opened with "Show all": their full item list again (sent ones may have changed)
@@ -6226,6 +6249,7 @@ function obInRange(o) { const f = $("ob_from").value, t = $("ob_to").value, d = 
   return (!f || (d && d >= f)) && (!t || (d && d <= t)); }
 function obPass(o) {
   if (!obInRange(o)) return false;
+  if ((o.state === "cancelled") !== (obShow === "cancelled")) return false;   // cancelled orders: only under "Cancelled"
   if (obShow === "open" && o.state === "done") return false;
   if (obShow === "done" && o.state !== "done") return false;
   if (obProb !== "any" && !o.n[obProb]) return false;
@@ -6235,7 +6259,8 @@ function obPass(o) {
 }
 function obCard(o) {
   const age = obDays(o.order_date);
-  const badge = o.state === "done" ? `<span class="chip grey">✓ Completed</span>` : o.state === "part" ? `<span class="chip dym">Part sent</span>` : `<span class="chip blue">New</span>`;
+  const badge = o.state === "cancelled" ? `<span class="chip bad">✕ Cancelled</span>` : o.state === "done" ? `<span class="chip grey">✓ Completed</span>`
+    : o.state === "part" ? `<span class="chip dym">Part sent</span>` : `<span class="chip blue">New</span>`;
   const rank = { out: 0, low: 1, ready: 2 };
   const all = [...o.lines].sort((a, b) => rank[a.kind] - rank[b.kind]);
   const open = obOpen.has(o.order_number), probs = all.filter((l) => l.kind !== "ready");
@@ -6274,14 +6299,15 @@ function obCard(o) {
     <div><div class="ob-cust">${esc(o.customer)}</div>
       <div class="ob-meta">PO ${shPo(o.po_number)} · ${fmtDate(o.order_date)}${o.state !== "done" ? ` · ₹${money(o.value_left)} to send` : ""}</div></div>
     <div><div class="ob-prog"><i style="width:${pct}%"></i></div><div class="ob-meta">${o.sent_items} of ${o.items} items sent${o.closed_items ? ` · ${o.closed_items} won't be delivered` : ""}${o.cancelled_items ? ` · ${o.cancelled_items} cancelled` : ""}</div></div>
-    ${o.state === "done" ? `<div class="ob-meta">All items sent ✓</div>` : `<div class="ob-chips">` +
+    ${o.state === "cancelled" ? `<div class="ob-meta">Cancelled${o.cancel_reason ? `: ${esc(o.cancel_reason)}` : ""}</div>`
+      : o.state === "done" ? `<div class="ob-meta">All items sent ✓</div>` : `<div class="ob-chips">` +
       (o.n.ready ? `<span class="chip ok">✓ ${o.n.ready} ready to send</span>` : "") + (o.n.low ? `<span class="chip dym">${o.n.low} low stock</span>` : "") +
       (o.n.out ? `<span class="chip bad">${o.n.out} out of stock</span>` : "") + (o.sent_items ? `<span class="chip grey">${o.sent_items} sent</span>` : "") + `</div>`}
     ${shownN ? `<div class="ob-items"><table><tr><th>Item</th><th title="Quantity the party ordered">Ordered</th><th title="Already sent (Out rows)">Sent</th>
         <th title="Our stock free for this order (older orders get stock first)">In stock</th><th title="Still to buy for this order (✓ ready = the stock covers it)">To buy</th></tr>${rows}</table>
       <span class="ob-more" data-obmore="${esc(o.order_number)}">${open ? "Show less" : `Show all ${o.items} items`}</span></div>`
       : o.items ? `<span class="ob-more" data-obmore="${esc(o.order_number)}">Show all ${o.items} item${o.items === 1 ? "" : "s"}${o.state === "done" ? " (all sent)" : ""}</span>` : ""}
-    <div class="ob-acts">${o.state !== "done" ? `<button class="primary" data-obpick="${esc(o.order_number)}">Open in Picklist</button>` +
+    <div class="ob-acts">${o.state !== "done" && o.state !== "cancelled" ? `<button class="primary" data-obpick="${esc(o.order_number)}">Open in Picklist</button>` +
       (canBuy.length ? `<button data-obbuy="${esc(o.order_number)}" ${obBusy ? "disabled" : ""}>Add short items to buy list</button>` : "")
       : `<button data-obpick="${esc(o.order_number)}">View items</button>`}<button data-oedit="${esc(o.order_number)}" title="Change this order in Order_Log">✎ Edit</button></div>
   </div>`;
@@ -6289,7 +6315,7 @@ function obCard(o) {
 function renderBoard() {
   if (!board) return;
   document.querySelectorAll("#ob_range button").forEach((b) => b.classList.toggle("on", b.dataset.obr === obRange));
-  const inR = board.orders.filter(obInRange), open = inR.filter((o) => o.state !== "done");
+  const inR = board.orders.filter((o) => obInRange(o) && o.state !== "cancelled"), open = inR.filter((o) => o.state !== "done");
   const box = (attr, val, n, color, text) => `<div ${attr}="${val}" class="${(attr === "data-obs" ? obShow === val && obProb === "any" : obShow === "open" && obProb === val) ? "on" : ""}">` +
     `<b${color ? ` style="color:var(--${color})"` : ""}>${n}</b><small>${text}</small></div>`;
   $("ob_sum").innerHTML = box("data-obs", "open", open.length, "", "open orders in this period") +
@@ -6297,7 +6323,8 @@ function renderBoard() {
     box("data-obp", "out", open.filter((o) => o.n.out).length, "bad", "have items out of stock") +
     box("data-obp", "low", open.filter((o) => o.n.low).length, "warn", "have items low in stock") +
     box("data-obs", "done", inR.length - open.length, "", "ordered in this period, now completed");
-  $("ob_show").innerHTML = [["open", "Open orders"], ["all", "All (with completed)"], ["done", "Completed only"]]
+  const ncx = board.orders.filter((o) => obInRange(o) && o.state === "cancelled").length;
+  $("ob_show").innerHTML = [["open", "Open orders"], ["all", "All (with completed)"], ["done", "Completed only"], ["cancelled", `Cancelled${ncx ? ` (${ncx})` : ""}`]]
     .map(([k, t]) => `<button data-obshow="${k}" class="${obShow === k ? "on" : ""}">${t}</button>`).join("");
   $("ob_prob").innerHTML = [["any", "Any"], ["out", "Has out of stock"], ["low", "Has low stock"], ["ready", "Has ready to send"]]
     .map(([k, t]) => `<button data-obprob="${k}" class="${obProb === k ? "on" : ""}">${t}</button>`).join("");
@@ -6891,6 +6918,7 @@ function edCard(a) {
         <div class="what">${refLink(esc(a.title))}</div></div>
       <span class="ea-when" title="${esc(new Date(a.at).toLocaleString("en-IN"))}">${esc(edAgo(a.at))}<div class="sup">${esc(edWhen(a.at))}</div></span></div>
     ${a.lines.length ? `<ul class="ea-lines">${a.lines.map((l) => `<li>${edLine(l)}</li>`).join("")}</ul>` : ""}
+    ${a.note ? `<div class="ea-where">📝 Why: ${esc(a.note)}</div>` : ""}
     <div class="ea-where">📍 ${esc(a.where)}</div>
     <div class="ea-foot">${status}
       ${a.undone ? `<span class="chip grey" title="${esc(new Date(a.undone.at).toLocaleString("en-IN"))}">↶ undone by ${esc(a.undone.full_name || a.undone.username)}, ${esc(edAgo(a.undone.at))}</span>` : ""}
@@ -6972,10 +7000,37 @@ async function oeLoad() {
     oe.lines = d.lines.map((l) => ({ ...l, cur: { sku: l.sku, part_number: l.part_number, description: l.description, make: l.make,
       qty: l.qty == null ? "" : String(l.qty), unit_price: l.unit_price == null ? "" : String(l.unit_price), cancel: l.cancelled } }));
     $("oe_customer").value = d.customer; $("oe_po").value = d.po_number;
+    $("oe_note").value = ""; $("oe_cxbox").hidden = true;
+    oe.info = oe.info || {};
     oeRender();
+    oeInfo(d.lines.map((l) => l.sku));
   } catch (e) { if (oe) { oeMsg(esc(e.message), "err"); $("oe_rows").innerHTML = ""; } }
 }
+// rates and stock for the warning / suggestions: price list and last rate to this client (as in Punch Order)
+async function oeInfo(skus) {
+  const want = [...new Set(skus.filter(Boolean).map((x) => String(x).toUpperCase()))].filter((k) => !(k in (oe?.info || {})));
+  if (!oe || !want.length) return;
+  try {
+    const d = await api("/quotation/prices", jsonPost({ party: oe.data.customer, skus: want }));
+    if (!oe) return;
+    Object.assign(oe.info, d.items || {});
+    oeRender();
+  } catch { /* no hints: everything else works */ }
+}
+const oeRef = (sku) => { const i = oe?.info?.[String(sku || "").toUpperCase()]; return i ? (i.price_list?.rate ?? null) : null; };
+const oeLast = (sku) => oe?.info?.[String(sku || "").toUpperCase()]?.last_sold_party || null;
 function oeRender() {
+  // the box being typed in keeps the cursor when the hints (rates, stock) arrive and the table is drawn again
+  const act = document.activeElement, keep = act && $("oe_rows").contains(act)
+    ? { sel: ["oei", "oef", "oeaj", "oeaf", "oecn"].filter((k) => act.dataset[k] != null).map((k) => `[data-${k}="${act.dataset[k]}"]`).join(""),
+        a: act.selectionStart, b: act.selectionEnd } : null;
+  oeDraw();
+  if (keep?.sel) {
+    const el = $("oe_rows").querySelector(keep.sel);
+    if (el) { el.focus(); try { el.setSelectionRange(keep.a, keep.b); } catch { /* not a text box */ } }
+  }
+}
+function oeDraw() {
   const d = oe.data, can = d.can_edit, skuEdit = can && d.can_change_sku;
   $("oe_title").textContent = "Edit order " + d.order_number;
   $("oe_sub").innerHTML = `${fmtDate(d.order_date)}${d.enquiry_number ? " · " + esc(d.enquiry_number) : ""} · ${d.lines.length} item${d.lines.length === 1 ? "" : "s"} in Order_Log`;
@@ -6989,19 +7044,74 @@ function oeRender() {
     return `<tr class="${l.cur.cancel ? "oe-cx" : ""}"><td class="num">${l.row}</td>
       <td class="w-sku">${skuEdit ? inp(l, i, "sku", "", "search SKU") : `<b>${esc(l.cur.sku)}</b>`}</td>
       <td>${inp(l, i, "part_number")}</td><td class="w-desc">${inp(l, i, "description")}</td><td>${inp(l, i, "make")}</td>
-      <td class="w-num">${inp(l, i, "qty", " num")}</td><td class="w-num">${inp(l, i, "unit_price", " num")}</td>
+      <td class="w-num">${inp(l, i, "qty", " num")}</td><td class="w-num">${inp(l, i, "unit_price", " num")}${oePriceWarn(l.cur.sku, l.cur.unit_price, l.unit_price)}</td>
       <td class="num">${l.sent ? num(l.sent) : ""}</td>
       <td><label title="${sentBlock ? `${num(l.sent)} already sent: change the qty to ${num(l.sent)} instead` : "Cancel this item: it stays in Order_Log marked CANCELLED, and is not sent or bought"}">
         <input type="checkbox" data-oecx="${i}"${l.cur.cancel ? " checked" : ""}${!can || sentBlock ? " disabled" : ""}> cancel</label>
+        ${l.cur.cancel && !l.cancelled ? `<div class="oe-why"><select class="po-in" data-oecr="${i}"><option value="">Why? (choose)</option>${(d.cancel_reasons || []).map((r) =>
+          `<option value="${esc(r.key)}"${l.cur.reason === r.key ? " selected" : ""}>${esc(r.label)}</option>`).join("")}</select>
+          <input class="po-in" data-oecn="${i}" value="${esc(l.cur.cnote || "")}" placeholder="${l.cur.reason === "other" ? "note (needed)" : "note (optional)"}" maxlength="150" autocomplete="off"></div>` : ""}
         ${l.status ? `<div class="sup">${esc(l.status)}</div>` : ""}</td></tr>`;
-  }).join("") + oe.adds.map((a, j) => `<tr class="oe-new"><td>new</td>
-      <td class="w-sku"><input class="po-in" data-oeaj="${j}" data-oeaf="find" value="${esc(a.product ? a.product.sku : a.find)}" placeholder="search SKU / part no." autocomplete="off"></td>
-      <td>${esc(a.product?.part_number || "")}</td><td class="w-desc">${esc(a.product?.description || "")}</td><td>${esc((a.product?.extra || {}).MAKE || "")}</td>
+  }).join("") + oe.adds.map((a, j) => {
+    const sku = a.product?.sku, inf = sku ? oe.info?.[sku.toUpperCase()] : null;
+    const dup = sku && !a.keepDup ? oe.lines.find((l) => !l.cancelled && !l.cur.cancel && String(l.sku).toUpperCase() === sku.toUpperCase()) : null;
+    const q = looseNum(a.qty);
+    const st = inf && inf.stock != null ? `<div class="sup">${inf.stock <= 0 ? `<span style="color:var(--bad)">out of stock</span>`
+      : `stock ${num(inf.stock)}${q > inf.stock ? ` · <span style="color:var(--bad)">short</span>` : q > 0 ? ` · <span style="color:var(--ok)">✓ ready</span>` : ""}`}</div>` : "";
+    const last = sku ? oeLast(sku) : null, ref = sku ? oeRef(sku) : null;
+    const hint = sku ? `<div class="sup">${ref != null ? `price list ₹${num(ref)}` : ""}${ref != null && last ? " · " : ""}${last ? `last to this client ₹${num(last.rate)} (${fmtDate(last.date)})` : ""}</div>` : "";
+    return `<tr class="oe-new${dup ? " oe-dup" : ""}"><td>new</td>
+      <td class="w-sku"><input class="po-in" data-oeaj="${j}" data-oeaf="find" value="${esc(a.product ? a.product.sku : a.find)}" placeholder="search SKU / part no." autocomplete="off">${st}</td>
+      <td>${esc(a.product?.part_number || "")}</td><td class="w-desc">${esc(a.product?.description || "")}${dup ? `<div class="sup" style="color:var(--warn)"><b>${esc(sku)} is already in this order</b> (row ${dup.row}, qty ${num(dup.qty)}).
+        <button type="button" data-oeajoin="${j}" style="padding:1px 6px;font-size:12px">Add to that line</button>
+        <button type="button" data-oeakeep="${j}" style="padding:1px 6px;font-size:12px">Keep as a new line</button></div>` : ""}</td><td>${esc((a.product?.extra || {}).MAKE || "")}</td>
       <td class="w-num"><input class="po-in num" data-oeaj="${j}" data-oeaf="qty" value="${esc(a.qty)}" placeholder="qty" autocomplete="off"></td>
-      <td class="w-num"><input class="po-in num" data-oeaj="${j}" data-oeaf="price" value="${esc(a.price)}" placeholder="price" autocomplete="off"></td>
-      <td></td><td><button type="button" data-oearm="${j}" title="Remove this new item" style="padding:2px 8px">✕</button></td></tr>`).join("");
+      <td class="w-num"><input class="po-in num" data-oeaj="${j}" data-oeaf="price" value="${esc(a.price)}" placeholder="price" autocomplete="off">${hint}${oePriceWarn(sku, a.price, null)}</td>
+      <td></td><td><button type="button" data-oearm="${j}" title="Remove this new item" style="padding:2px 8px">✕</button></td></tr>`;
+  }).join("");
+  $("oe_cxall").hidden = !can || !oe.lines.some((l) => !l.cancelled && !(l.sent >= (l.qty || 0) && l.sent > 0));
+  const need = oeNeedNote();
+  $("oe_note").parentElement.classList.toggle("need", !!need);
+  $("oe_note_hint").textContent = need ? `Write why: ${need}.` : "Needed when a rate goes down or an SKU changes. Shown in Edit history.";
   $("oe_hist").innerHTML = edRowsHtml(d.history, false) || `<tr><td colspan="9" class="hint">Not changed from the platform yet.</td></tr>`;
   oeCount();
+}
+// a rate below the client's price list: a warning (allowed)
+function oePriceWarn(sku, cur, orig) {
+  const v = looseNum(String(cur ?? "")), ref = oeRef(sku);
+  if (v == null || Number.isNaN(v)) return "";
+  if (ref != null && v < ref) return `<div class="sup" style="color:var(--warn)">below the price list ₹${num(ref)}</div>`;
+  if (orig != null && v < orig) return `<div class="sup" style="color:var(--warn)">lower than before (₹${num(orig)})</div>`;
+  return "";
+}
+// what the note must explain: a rate going down, an SKU changed
+function oeNeedNote() {
+  if (!oe?.data) return "";
+  const why = new Set();
+  for (const l of oe.lines) {
+    if (l.cur.cancel) continue;
+    if (oeChanged(l, "sku")) why.add("the SKU changes");
+    const v = looseNum(l.cur.unit_price);
+    if (oeChanged(l, "unit_price") && v != null && !Number.isNaN(v) && l.unit_price != null && v < l.unit_price) why.add("a rate goes down");
+  }
+  return [...why].sort().join(" and ");
+}
+// "You are changing": every change in words, to confirm before saving
+function oeSummary(body) {
+  const d = oe.data, out = [];
+  if (body.customer !== undefined) out.push(`Client: ${d.customer} → ${body.customer}`);
+  if (body.po_number !== undefined) out.push(`PO no.: ${d.po_number || "blank"} → ${body.po_number || "blank"}`);
+  const label = { sku: "SKU", part_number: "Part no.", description: "Description", make: "Make", qty: "Qty", unit_price: "Price" };
+  for (const x of body.lines) {
+    const l = oe.lines.find((y) => y.row === x.row);
+    if (x.cancel === true) { out.push(`${l.sku}: CANCEL (${(d.cancel_reasons || []).find((r) => r.key === x.cancel_reason)?.label || ""}${x.cancel_note ? " · " + x.cancel_note : ""})`); continue; }
+    if (x.cancel === false) out.push(`${l.sku}: bring back (not cancelled)`);
+    const parts = Object.keys(label).filter((f) => f in x).map((f) => `${label[f]} ${l[f] ?? "blank"} → ${x[f]}`);
+    if (parts.length) out.push(`${l.sku}: ${parts.join(", ")}`);
+  }
+  for (const a of body.add) out.push(`ADD ${a.sku}: qty ${a.qty} @ ₹${a.unit_price}`);
+  if (body.note) out.push(`Note: ${body.note}`);
+  return out;
 }
 // what Save would send: only what differs from Order_Log
 function oeBody() {
@@ -7016,7 +7126,14 @@ function oeBody() {
   if (po !== d.po_number) body.po_number = po;
   for (const l of oe.lines) {
     const x = { row: l.row };
-    if (oeChanged(l, "cancel")) x.cancel = l.cur.cancel;
+    if (oeChanged(l, "cancel")) {
+      x.cancel = l.cur.cancel;
+      if (l.cur.cancel) {
+        x.cancel_reason = l.cur.reason || ""; x.cancel_note = oeClean(l.cur.cnote || "");
+        if (!x.cancel_reason) errs.push(`${l.sku}: choose why it is cancelled.`);
+        else if (x.cancel_reason === "other" && !x.cancel_note) errs.push(`${l.sku}: write the reason in the note (you chose Other).`);
+      }
+    }
     if (!l.cur.cancel) for (const f of ["sku", "part_number", "description", "make", "qty", "unit_price"]) {
       if (!oeChanged(l, f)) continue;
       if (OE_NUM.has(f)) {
@@ -7035,7 +7152,10 @@ function oeBody() {
     else if (Number.isNaN(p)) errs.push(`New item ${a.product.sku}: the price is not a number.`);
     body.add.push({ sku: a.product.sku, qty: q, unit_price: p ?? 0 });
   });
-  const n = (body.customer !== undefined) + (body.po_number !== undefined) + lines.reduce((s, x) => s + Object.keys(x).length - 1, 0) + body.add.length;
+  body.note = oeClean($("oe_note").value);
+  const need = oeNeedNote();
+  if (need && !body.note) errs.push(`Write why in the Note box: ${need}.`);
+  const n = (body.customer !== undefined) + (body.po_number !== undefined) + lines.reduce((s, x) => s + ("cancel" in x ? 1 : Object.keys(x).length - 1), 0) + body.add.length;
   return { body, errs, n };
 }
 function oeCount() {
@@ -7070,12 +7190,27 @@ $("oe_rows").addEventListener("input", (e) => {
   } else if (t.dataset.oeaf) {
     const j = +t.dataset.oeaj, a = oe.adds[j], f = t.dataset.oeaf;
     if (f === "find") {
-      a.find = t.value; a.product = null;
-      poSearch(t, (p) => { a.product = p; a.find = p.sku; oeRender(); $("oe_rows").querySelector(`[data-oeaj="${j}"][data-oeaf="qty"]`)?.focus(); });
+      a.find = t.value; a.product = null; a.keepDup = false;
+      poSearch(t, async (p) => {
+        a.product = p; a.find = p.sku; oeRender(); $("oe_rows").querySelector(`[data-oeaj="${j}"][data-oeaf="qty"]`)?.focus();
+        await oeInfo([p.sku]);
+        if (a.product === p && !oeClean(a.price)) {     // the rate as Punch Order would suggest it (can be changed)
+          const r = oeRef(p.sku) ?? oeLast(p.sku)?.rate;
+          if (r != null) { a.price = String(r); oeRender(); }
+        }
+      });
     } else a[f] = t.value;
     oeCount();
+  } else if (t.dataset.oecn != null) {
+    oe.lines[+t.dataset.oecn].cur.cnote = t.value; oeCount();
   }
 });
+$("oe_rows").addEventListener("change", (e) => {
+  const t = e.target;
+  if (t.dataset.oecr == null) return;
+  oe.lines[+t.dataset.oecr].cur.reason = t.value; oeRender();
+});
+$("oe_note").addEventListener("input", oeCount);
 $("oe_rows").addEventListener("change", (e) => {
   const t = e.target;
   if (t.dataset.oecx == null) return;
@@ -7085,7 +7220,22 @@ $("oe_rows").addEventListener("change", (e) => {
     qty: l.qty == null ? "" : String(l.qty), unit_price: l.unit_price == null ? "" : String(l.unit_price) });
   oeRender();
 });
-$("oe_rows").addEventListener("click", (e) => { const b = e.target.closest("button[data-oearm]"); if (b) { oe.adds.splice(+b.dataset.oearm, 1); oeRender(); } });
+$("oe_rows").addEventListener("click", (e) => {
+  const b = e.target.closest("button[data-oearm]");
+  if (b) { oe.adds.splice(+b.dataset.oearm, 1); oeRender(); return; }
+  const k = e.target.closest("button[data-oeakeep]");
+  if (k) { oe.adds[+k.dataset.oeakeep].keepDup = true; oeRender(); return; }
+  const jn = e.target.closest("button[data-oeajoin]");
+  if (jn) {   // add to the line already in the order: its qty becomes old + extra (checked like any qty change)
+    const a = oe.adds[+jn.dataset.oeajoin], i = oe.lines.findIndex((l) => !l.cancelled && !l.cur.cancel && String(l.sku).toUpperCase() === a.product.sku.toUpperCase());
+    const extra = looseNum(a.qty), l = oe.lines[i];
+    if (extra > 0) l.cur.qty = String((looseNum(l.cur.qty) || 0) + extra);
+    oe.adds.splice(+jn.dataset.oeajoin, 1); oeRender();
+    const q = $("oe_rows").querySelector(`[data-oei="${i}"][data-oef="qty"]`);
+    q?.focus(); q?.select();
+    oeMsg(extra > 0 ? `${esc(l.sku)}: qty is now ${esc(l.cur.qty)} (was ${num(l.qty)}). Save to write it.` : `Type the new total qty of ${esc(l.sku)} (now ${num(l.qty)}).`, "dup");
+  }
+});
 $("oe_rows").addEventListener("keydown", (e) => {
   if ((e.target.dataset.oef === "sku" || e.target.dataset.oeaf === "find") && e.key === "Enter" && !poDrop.hidden) { e.preventDefault(); pickFirst(); }
 });
@@ -7108,8 +7258,9 @@ $("oe_save").addEventListener("click", async () => {
   const { body, errs, n } = oeBody();
   if (errs.length) { oeMsg(errs.map(esc).join("<br>"), "err"); return; }
   if (!n) { oeMsg("Nothing changed yet.", "dup"); return; }
-  const cx = body.lines.filter((x) => x.cancel === true).length;
-  if (cx && !confirm(`Cancel ${cx} item${cx === 1 ? "" : "s"}?\n\nThey stay in Order_Log marked CANCELLED, and are not sent or bought.`)) return;
+  const sum = oeSummary(body);
+  if (!confirm(`You are changing order ${oe.data.order_number}:\n\n${sum.slice(0, 25).map((x) => "• " + x).join("\n")}` +
+      `${sum.length > 25 ? `\n… and ${sum.length - 25} more` : ""}\n\nSave to Order_Log?`)) return;
   const btn = $("oe_save"), mine = oe;
   mine.busy = true; btn.disabled = true; btn.textContent = "Saving to Order_Log…"; oeMsg("");
   try {
@@ -7131,6 +7282,51 @@ $("oe_save").addEventListener("click", async () => {
     }
   } catch (e) { if (oe === mine) oeMsg(esc(e.message), "err"); }   // not reached: same id, a retry is safe
   finally { mine.busy = false; btn.disabled = false; btn.textContent = "Save to Order_Log"; }
+});
+// ---- Cancel whole order: every item not sent yet; a partly sent item keeps what was sent; a sent item stays ----
+$("oe_cxall").addEventListener("click", () => {
+  if (!oe?.data) return;
+  if (oeBody().n && !confirm("Your other changes are not saved yet. Cancel the whole order instead (they are dropped)?")) return;
+  const cx = [], red = [], kept = [];
+  for (const l of oe.lines) {
+    if (l.cancelled) continue;
+    if (!(l.sent > 0)) cx.push(l.sku); else if (l.sent < (l.qty || 0)) red.push(`${l.sku} (${num(l.sent)} of ${num(l.qty)} sent: qty becomes ${num(l.sent)})`); else kept.push(l.sku);
+  }
+  $("oe_cxwhat").innerHTML = (cx.length ? `<div><b>Cancelled:</b> ${cx.map(esc).join(", ")}</div>` : "") +
+    (red.length ? `<div><b>Partly sent, the rest dropped:</b> ${red.map(esc).join("; ")}</div>` : "") +
+    (kept.length ? `<div><b>Already sent, stays:</b> ${kept.map(esc).join(", ")}</div>` : "") +
+    `<div>The rows stay in Order_Log (nothing is deleted). The order leaves the Orders Dashboard, Picklist and Shortages; Undo is in Edit history.</div>`;
+  $("oe_cxreason").innerHTML = `<option value="">Why? (choose)</option>` + (oe.data.cancel_reasons || []).filter((r) => r.whole_order)
+    .map((r) => `<option value="${esc(r.key)}">${esc(r.label)}</option>`).join("");
+  $("oe_cxnote").value = "";
+  $("oe_cxbox").hidden = false; $("oe_cxbox").scrollIntoView({ block: "nearest" }); $("oe_cxreason").focus();
+});
+$("oe_cxback").addEventListener("click", () => { $("oe_cxbox").hidden = true; });
+$("oe_cxgo").addEventListener("click", async () => {
+  if (!oe || oe.busy) return;
+  const reason = $("oe_cxreason").value, note = oeClean($("oe_cxnote").value);
+  if (!reason) { oeMsg("Choose why the order is cancelled.", "err"); $("oe_cxreason").focus(); return; }
+  if (reason === "other" && !note) { oeMsg("Write the reason in the note (you chose Other).", "err"); $("oe_cxnote").focus(); return; }
+  const btn = $("oe_cxgo"), mine = oe;
+  mine.busy = true; btn.disabled = true; btn.textContent = "Cancelling…"; oeMsg("");
+  try {
+    const r = await poFetch("/orders/edit", jsonPost({ order_number: oe.data.order_number, request_id: oe.rid, lines: [], add: [], cancel_order: { reason, note } }));
+    if (oe !== mine) return;
+    const det = r.data.detail, code = det && det.code;
+    if (r.ok) {
+      oe.rid = newId(); await oeLoad();
+      const t = r.data.cancel_order || {};
+      oeMsg(r.data.already ? "✓ This was already saved." : `✓ Order cancelled in Order_Log.` +
+        (t.cancelled?.length ? ` Cancelled: ${t.cancelled.map(esc).join(", ")}.` : "") + (t.reduced?.length ? ` Qty set to what was sent: ${t.reduced.map(esc).join("; ")}.` : "") +
+        (t.kept?.length ? ` Already sent, kept: ${t.kept.map(esc).join(", ")}.` : ""), "ok");
+      oeAfterSave();
+    } else {
+      if (code !== "no_answer") oe.rid = newId();
+      if (code === "changed") await oeLoad();
+      oeMsg(esc(detailText(det) || "HTTP " + r.status), "err");
+    }
+  } catch (e) { if (oe === mine) oeMsg(esc(e.message), "err"); }
+  finally { mine.busy = false; btn.disabled = false; btn.textContent = "Cancel the order"; }
 });
 // "Edit" buttons anywhere (Picklist, Orders Dashboard, Punch Order, Edit history) and Undo buttons
 document.addEventListener("click", async (e) => {

@@ -604,9 +604,10 @@ def decide(conn, order_number: str, skus: list[str], close: bool, note: str = ""
 
 # --------------------------------------------------------------------------- picklist (Orders & IMS page)
 def picklist_orders(conn, q: str = "", limit: int = 60, state: str = "",
-                    all_lines: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+                    all_lines: list[dict[str, Any]] | None = None, include_cancelled: bool = False) -> list[dict[str, Any]]:
     """Punched orders for the picklist picker, the newest first. q: order number ("684"), PO, enquiry or customer.
-    state: "" (all), "none" (nothing sent yet), "part" (some left), "done" (everything sent)."""
+    state: "" (all but cancelled), "none" (nothing sent yet), "part" (some left), "done" (everything sent),
+    "cancelled" (every item cancelled, nothing sent: hidden everywhere unless asked for)."""
     rows = conn.execute("""SELECT order_number, min(order_date) AS order_date, min(customer) AS customer,
                                   min(po_number) AS po_number, count(*) AS items, max(sheet_row) AS last_row
                            FROM order_log_lines WHERE order_number <> ''
@@ -623,10 +624,14 @@ def picklist_orders(conn, q: str = "", limit: int = 60, state: str = "",
             rows.sort(key=lambda r: re.search(rf"(^|\D)0*{int(digits)}$", r["order_number"]) is None)
     # how far each order got: done (all sent / won't deliver), part (some sent), none (punched, nothing sent yet)
     closed = {(r["order_number"], r["sku"]) for r in conn.execute("SELECT order_number, sku FROM order_line_decisions")}
-    stats: dict[str, dict[str, Any]] = defaultdict(lambda: {"items": 0, "left": 0, "sent_any": False, "value_left": Decimal(0)})
+    stats: dict[str, dict[str, Any]] = defaultdict(lambda: {"items": 0, "left": 0, "sent_any": False, "value_left": Decimal(0),
+                                                            "cancelled": 0, "why": ""})
     for ln in (all_lines if all_lines is not None else _order_lines(conn)):
         s = stats[ln["order_number"]]
         s["items"] += 1
+        if ln.get("cancelled"):
+            s["cancelled"] += 1
+            s["why"] = s["why"] or (ln.get("status") or "")
         s["sent_any"] = s["sent_any"] or ln["sent"] > 0
         if ln["pending"] > 0 and (ln["order_number"], ln["sku"]) not in closed and not ln.get("cancelled"):
             s["left"] += 1
@@ -637,11 +642,15 @@ def picklist_orders(conn, q: str = "", limit: int = 60, state: str = "",
         if s is None:   # only rows without a quantity: nothing to send
             s = {"items": r["items"], "left": 0, "sent_any": False, "value_left": Decimal(0)}
         st = "done" if not s["left"] else "part" if s["sent_any"] else "none"
-        if state and st != state:
+        if s.get("cancelled") and s["cancelled"] == s["items"] and not s["sent_any"]:
+            st = "cancelled"
+        if (state and st != state) or (st == "cancelled" and not include_cancelled and state != "cancelled"):
             continue
+        why = s.get("why") or ""
         out.append({"order_number": r["order_number"], "order_date": r["order_date"].isoformat() if r["order_date"] else None,
                     "customer": r["customer"], "po_number": r["po_number"], "items": s["items"], "left": s["left"],
-                    "value_left": _n(s["value_left"]), "state": st})
+                    "value_left": _n(s["value_left"]), "state": st,
+                    "cancel_reason": why.split(" · ", 1)[1] if st == "cancelled" and " · " in why else ""})
         if len(out) >= limit:
             break
     return out
@@ -790,7 +799,7 @@ def orders_board(conn) -> dict[str, Any]:
     Picklist (the whole live stock, nothing held for older orders); Shortages instead gives the stock to the oldest
     orders first, to buy for all open orders together. kind: ready / low / out. Read-only."""
     all_lines = _order_lines(conn)
-    orders = picklist_orders(conn, limit=1_000_000, all_lines=all_lines)
+    orders = picklist_orders(conn, limit=1_000_000, all_lines=all_lines, include_cancelled=True)
     pend = {o["order_number"]: o for o in pending_orders(conn, all_lines=all_lines)}
     buying: dict[tuple[str, str], Decimal] = {
         (r["order_number"].upper(), r["sku"].upper()): r["qty"] for r in conn.execute(

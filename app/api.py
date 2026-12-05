@@ -166,11 +166,12 @@ def dashboard_decision(body: DecisionIn) -> dict:
 
 # ---------- picklist (read-only: Order_Log items + live stock + location; nothing is written anywhere) ----------
 @app.get("/picklist/orders")
-def picklist_orders_api(q: str = "", limit: int = 60, state: str = "") -> dict:
+def picklist_orders_api(q: str = "", limit: int = 60, state: str = "", include_cancelled: bool = False) -> dict:
     from app.dashboard import picklist_orders
     with connect() as conn:
         return {"orders": picklist_orders(conn, q.strip()[:80], max(1, min(limit, 300)),
-                                          state if state in ("none", "part", "done") else "")}
+                                          state if state in ("none", "part", "done", "cancelled") else "",
+                                          include_cancelled=include_cancelled)}
 
 
 def _picklist(order: str) -> dict:
@@ -342,6 +343,13 @@ class OrderEditLineIn(BaseModel):
     qty: float | None = None
     unit_price: float | None = None
     cancel: bool | None = None
+    cancel_reason: str = Field(default="", max_length=30)     # one of sheet_edit.CANCEL_REASONS
+    cancel_note: str = Field(default="", max_length=150)
+
+
+class OrderCancelIn(BaseModel):
+    reason: str = Field(max_length=30)
+    note: str = Field(default="", max_length=150)
 
 
 class OrderAddIn(BaseModel):
@@ -360,6 +368,8 @@ class OrderEditIn(BaseModel):
     po_number: str | None = Field(default=None, max_length=80)
     lines: list[OrderEditLineIn] = Field(default_factory=list, max_length=300)
     add: list[OrderAddIn] = Field(default_factory=list, max_length=200)
+    note: str = Field(default="", max_length=300)          # why (required when a rate goes down or an SKU changes)
+    cancel_order: OrderCancelIn | None = None              # cancel the whole order (alone, nothing else in the Save)
 
 
 class InvoiceFillIn(BaseModel):

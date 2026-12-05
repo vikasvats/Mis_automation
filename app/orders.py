@@ -429,10 +429,21 @@ def get_order(conn, order_id: int) -> dict[str, Any]:
 
 
 def recent(conn, limit: int = 20) -> list[dict[str, Any]]:
-    return conn.execute(
+    """The newest orders punched from here. log_cancelled: every item of it is cancelled in Order_Log (with why)."""
+    rows = conn.execute(
         """SELECT o.id, o.status, o.order_number, o.customer, o.po_number, o.po_date, o.order_date,
                   o.duplicate_po, o.error, o.warning, o.created_at, o.sent_at,
                   count(l.id) AS items, coalesce(sum(l.received_qty * l.unit_price), 0) AS total
            FROM orders o LEFT JOIN order_lines l ON l.order_id = o.id
            WHERE NOT o.is_test                      -- demo / test orders are kept but not listed
            GROUP BY o.id ORDER BY o.created_at DESC, o.id DESC LIMIT %s""", (limit,)).fetchall()
+    nums = [r["order_number"] for r in rows if r["order_number"]]
+    cx = {r["n"]: r for r in conn.execute(
+        """SELECT upper(order_number) AS n, bool_and(status ~* '^ *CANCEL') AS all_cx, min(status) AS why
+           FROM order_log_lines WHERE upper(order_number) = ANY(%s) GROUP BY 1""", ([n.upper() for n in nums],)).fetchall()} if nums else {}
+    conn.commit()
+    for r in rows:
+        c = cx.get((r["order_number"] or "").upper())
+        r["log_cancelled"] = bool(c and c["all_cx"])
+        r["cancel_reason"] = c["why"].split(" · ", 1)[1] if r["log_cancelled"] and " · " in (c["why"] or "") else ""
+    return rows

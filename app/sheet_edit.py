@@ -37,6 +37,11 @@ LABELS = {"customer": "Client", "po_number": "PO number", "description": "Descri
           "status": "Status",
           "added": "Item added", "supplier_invoice": "Invoice no.", "purchase_price": "Purchase price", "bom": "BOM"}
 MAX_PRICE = Decimal(100_000_000)
+# Why an item / a whole order is cancelled (the user's list, 2026-12-05). "item_removed" is for one item only.
+CANCEL_REASONS = {"mistake": "Punched by mistake / punched twice", "client_cancelled": "Client cancelled the PO",
+                  "item_removed": "Client removed this item", "rate": "Rate not agreed", "other": "Other"}
+ORDER_CANCEL_REASONS = ("mistake", "client_cancelled", "rate", "other")
+UNDO_ADDED = "Undo of an item added by mistake"
 MAX_QTY = Decimal(1_000_000)
 ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}T")   # a PO the sheet turned into a date: its shown text can't be checked
 
@@ -113,12 +118,32 @@ def _sheet_value(field: str, v: Any) -> Any:
 
 # --------------------------------------------------------------------------- the log
 def _log(conn, rid: uuid.UUID, user: dict[str, Any], tab: str, row: int, col: str, field: str, ref: str, sku: str,
-         old: Any, new: Any, undo_of: int | None = None) -> int:
+         old: Any, new: Any, undo_of: int | None = None, note: str = "") -> int:
     return conn.execute(
-        """INSERT INTO sheet_edits (username, request_id, tab, sheet_row, col, field, ref, sku, old_value, new_value, undo_of)
-           VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id""",
-        (user["username"], rid, tab, row, col, field, ref[:80], sku[:40], _fmt(old)[:500], _fmt(new)[:500], undo_of)
+        """INSERT INTO sheet_edits (username, request_id, tab, sheet_row, col, field, ref, sku, old_value, new_value, undo_of,
+                                    note)
+           VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id""",
+        (user["username"], rid, tab, row, col, field, ref[:80], sku[:40], _fmt(old)[:500], _fmt(new)[:500], undo_of,
+         (note or "")[:500])
     ).fetchone()["id"]
+
+
+def _reason(reason: Any, note: Any, whole_order: bool = False) -> tuple[str, str]:
+    """(label, note) of a cancel, checked: a reason from the list; "Other" needs a note."""
+    key = str(reason or "").strip()
+    allowed = ORDER_CANCEL_REASONS if whole_order else tuple(CANCEL_REASONS)
+    if key not in allowed:
+        raise EditError("Choose why it is cancelled: " + ", ".join(CANCEL_REASONS[k] for k in allowed) + ".")
+    note = _txt(note, 150)
+    if key == "other" and not note:
+        raise EditError("Write the reason in the note (you chose Other).")
+    return CANCEL_REASONS[key], note
+
+
+def _cancel_text(u: dict[str, Any], today: date, label: str, note: str) -> str:
+    """Order_Log column O: "CANCELLED by ramesh on 05/12/2026 · Client cancelled the PO · note"."""
+    why = note if label == "Other" else label + (f" · {note}" if note else "")
+    return _txt(f"CANCELLED by {u['username']} on {today:%d/%m/%Y} · {why}", 250)
 
 
 def _mark(conn, ids: list[int], status: str, reason: str = "") -> None:
@@ -193,6 +218,7 @@ def order_for_edit(conn, order_number: str, user: dict[str, Any] | None, today: 
             "enquiry_number": first["enquiry_number"],
             "order_date": first["order_date"].isoformat() if first["order_date"] else None,
             "can_edit": ok, "why_not": why, "can_change_sku": u["role"] == "admin",
+            "cancel_reasons": [{"key": k, "label": v, "whole_order": k in ORDER_CANCEL_REASONS} for k, v in CANCEL_REASONS.items()],
             "lines": [{"row": r["sheet_row"], "sku": r["sku"], "part_number": r["part_number"],
                        "description": r["description"], "make": r["make"], "qty": _n(r["ordered_qty"]),
                        "unit_price": _n(r["unit_price"]), "status": r["status"], "cancelled": is_cancelled(r),
@@ -290,7 +316,8 @@ def _plan_order(conn, rows: list[dict[str, Any]], body: dict[str, Any], u: dict[
                                 "cancelling.")
             if mine:
                 raise EditError(f"{label}: cancel the item or change it, not both at once.")
-            mine["status"] = (r["status"], f"CANCELLED by {u['username']} on {today:%d/%m/%Y}")
+            label, why = _reason(it.get("cancel_reason"), it.get("cancel_note"))
+            mine["status"] = (r["status"], _cancel_text(u, today, label, why))
         elif want is False and cancelled:
             mine["status"] = (r["status"], "")
         elif cancelled and mine:
@@ -320,6 +347,51 @@ def _plan_order(conn, rows: list[dict[str, Any]], body: dict[str, Any], u: dict[
     return {k: v for k, v in changes.items() if v}, adds
 
 
+def _plan_cancel_order(conn, rows: list[dict[str, Any]], body: dict[str, Any], u: dict[str, Any], today: date
+                       ) -> tuple[dict[int, dict[str, tuple[Any, Any]]], dict[str, list[str]]]:
+    """Cancel a whole order (the user's decision 2026-12-05): every item not sent yet is cancelled; an item partly sent
+    keeps what was sent (its qty becomes the sent qty); an item fully sent stays. Nothing is deleted."""
+    c = body.get("cancel_order") or {}
+    if body.get("lines") or body.get("add") or body.get("customer") is not None or body.get("po_number") is not None:
+        raise EditError("Cancel the whole order on its own: save other changes first, or not at all.")
+    label, why = _reason(c.get("reason"), c.get("note"), whole_order=True)
+    status = _cancel_text(u, today, label, why)
+    sent = _sent(conn, rows[0]["order_number"])
+    changes: dict[int, dict[str, tuple[Any, Any]]] = {}
+    told: dict[str, list[str]] = {"cancelled": [], "reduced": [], "kept": []}
+    for r in rows:
+        if is_cancelled(r):
+            continue
+        done, qty = sent.get(r["sheet_row"], Decimal(0)), r["ordered_qty"] or Decimal(0)
+        if done <= 0:
+            changes[r["sheet_row"]] = {"status": (r["status"], status)}
+            told["cancelled"].append(r["sku"])
+        elif done < qty:     # what was sent stays; the rest is no longer to send
+            ch = {"qty": (qty, done)}
+            if r.get("quoted_qty") is not None and _same(r["quoted_qty"], qty):
+                ch["quoted_qty"] = (r["quoted_qty"], done)
+            changes[r["sheet_row"]] = ch
+            told["reduced"].append(f"{r['sku']} ({_n(done)} of {_n(qty)} sent)")
+        else:
+            told["kept"].append(r["sku"])
+    if not changes:
+        raise EditError("Nothing left to cancel: every item of this order was already sent or cancelled.")
+    return changes, told
+
+
+def _needs_note(changes: dict[int, dict[str, tuple[Any, Any]]]) -> str:
+    """What a Save must explain in its note: a rate going down, or an SKU changed ('' = no note needed)."""
+    why = set()
+    for ch in changes.values():
+        if "sku" in ch:
+            why.add("the SKU changes")
+        if "unit_price" in ch:
+            old, new = ch["unit_price"]
+            if old is not None and new is not None and Decimal(str(new)) < Decimal(str(old)):
+                why.add("a rate goes down")
+    return " and ".join(sorted(why))
+
+
 def edit_order(conn, sheet, order_number: str, body: dict[str, Any], user: dict[str, Any] | None,
                today: date | None = None) -> dict[str, Any]:
     """Save changes to a punched order in Order_Log (sheet = app.order_sheet.OrderSheet).
@@ -347,7 +419,20 @@ def edit_order(conn, sheet, order_number: str, body: dict[str, Any], user: dict[
             return client_names(sheet)["clients"]
         except OrderSheetError as exc:
             raise EditError(f"The client list could not be read, so the client was not changed: {exc}", 503) from None
-    changes, adds = _plan_order(conn, rows, body, u, today, get_clients if hasattr(sheet, "clients") else None)
+    told = None
+    if body.get("cancel_order"):
+        changes, told = _plan_cancel_order(conn, rows, body, u, today)
+        adds = []
+    else:
+        changes, adds = _plan_order(conn, rows, body, u, today, get_clients if hasattr(sheet, "clients") else None)
+    note = _txt(body.get("note"), 300)
+    need = _needs_note(changes)
+    if need and not note and not edit_done:
+        raise EditError(f"Write why in the Note box: {need}.")
+    if told is not None:     # the cancel reason is the note of every cell of this Save
+        c = body["cancel_order"]
+        label, why = _reason(c.get("reason"), c.get("note"), whole_order=True)
+        note = f"Whole order cancelled: {label}" + (f" · {why}" if why else "")
     if edit_done:
         changes = {}
     if add_done:
@@ -377,7 +462,8 @@ def edit_order(conn, sheet, order_number: str, body: dict[str, Any], user: dict[
                     if not (f == "po_number" and ISO_DATE.match(str(old or ""))):
                         expect[c] = _fmt(old)
                     sets[c] = _sheet_value(f, new)
-                    ids.append(_log(conn, rid, u, ORDER_TAB, row, c, f, r["order_number"], r["sku"], old, new))
+                    ids.append(_log(conn, rid, u, ORDER_TAB, row, c, f, r["order_number"], r["sku"], old, new,
+                                    note=_cell_note(f, new, note)))
                 payload.append({"row": row, "expect": expect, "set": sets})
         ans = _send(conn, ids, lambda: sheet.edit(str(rid), payload), OrderSheetNoAnswer, OrderSheetError)
         _mark(conn, ids, "written")
@@ -390,7 +476,8 @@ def edit_order(conn, sheet, order_number: str, body: dict[str, Any], user: dict[
     if adds:
         with conn.transaction():
             ids = [_log(conn, arid, u, ORDER_TAB, 0, "", "added", first["order_number"], a["sku"], "",
-                        f"{a['sku']} x {_fmt(Decimal(str(a['received_qty'])))} @ {_fmt(Decimal(str(a['unit_price'])))}")
+                        f"{a['sku']} x {_fmt(Decimal(str(a['received_qty'])))} @ {_fmt(Decimal(str(a['unit_price'])))}",
+                        note=note)
                    for a in adds]
         try:
             ans = _send(conn, ids, lambda: sheet.add_items(str(arid), first["order_number"], first["sheet_row"], adds),
@@ -413,7 +500,16 @@ def edit_order(conn, sheet, order_number: str, body: dict[str, Any], user: dict[
                      a["sku"].upper(), a["part_no"], a["description"], a["make"], Decimal(str(a["received_qty"])),
                      Decimal(str(a["unit_price"])), first["enquiry_number"], Decimal(str(a["quoted_qty"]))))
         out["added"] = len(adds)
+    if told is not None:
+        out["cancel_order"] = told
     return out
+
+
+def _cell_note(field: str, new: Any, note: str) -> str:
+    """A cancelled item's reason is in its own status text; other cells carry the Save's note."""
+    if field == "status" and str(new or "").upper().startswith("CANCELLED") and " · " in str(new):
+        return note if note.startswith("Whole order cancelled") else "Cancelled: " + str(new).split(" · ", 1)[1]
+    return note
 
 
 # --------------------------------------------------------------------------- In/Out: invoice no. of a NEED INVOICE purchase
@@ -544,8 +640,9 @@ def history(conn, q: str = "", ref: str = "", tab: str = "", limit: int = 300) -
              "full_name": r["full_name"] or "", "request_id": str(r["request_id"]), "tab": r["tab"], "row": r["sheet_row"],
              "col": r["col"], "field": r["field"], "label": LABELS.get(r["field"], r["field"]), "ref": r["ref"],
              "sku": r["sku"], "old": r["old_value"], "new": r["new_value"], "status": r["status"], "reason": r["reason"],
-             "undo_of": r["undo_of"], "undone_by": r["undone_by"],
-             "can_undo": r["status"] == "written" and r["undone_by"] is None and r["col"] != ""} for r in rows]
+             "undo_of": r["undo_of"], "undone_by": r["undone_by"], "note": r.get("note") or "",
+             "can_undo": r["status"] == "written" and r["undone_by"] is None and r["undo_of"] is None
+                         and (r["col"] != "" or (r["field"] == "added" and r["sheet_row"] > 0))} for r in rows]
 
 
 def _k_follows_undo(conn, row: int, cs: list[dict[str, Any]]) -> tuple[str, str] | None:
@@ -569,10 +666,10 @@ def undo(conn, request_id: str, user: dict[str, Any] | None, get_order_sheet, ge
     u, today = _user(user), today or date.today()
     src = _rid(request_id)
     cells = conn.execute("""SELECT * FROM sheet_edits WHERE request_id = %s AND status = 'written' AND undone_by IS NULL
-                            AND col <> '' ORDER BY id""", (src,)).fetchall()
+                            AND (col <> '' OR (field = 'added' AND sheet_row > 0)) ORDER BY id""", (src,)).fetchall()
     conn.commit()
     if not cells:
-        raise EditError("Nothing to undo in this change (added items can't be removed: cancel them instead).")
+        raise EditError("Nothing to undo in this change.")
     tab = cells[0]["tab"]
     if u["role"] != "admin":
         if any(c["username"] != u["username"] for c in cells):
@@ -591,6 +688,15 @@ def undo(conn, request_id: str, user: dict[str, Any] | None, get_order_sheet, ge
     k_ids, k_back = [], []      # column K brought back with the qty (not a cell of the undone Save)
     with conn.transaction():
         for row, cs in sorted(by_row.items()):
+            if tab == ORDER_TAB and cs[0]["field"] == "added":
+                # an added item is never deleted: Undo cancels its row (it must still be as added: not cancelled)
+                c = cs[0]
+                new = f"CANCELLED by {u['username']} on {today:%d/%m/%Y} · {UNDO_ADDED}"
+                payload.append({"row": row, "expect": {"B": c["ref"], "H": c["sku"], "O": ""}, "set": {"O": new}})
+                ids.append(_log(conn, rid, u, tab, row, "O", "status", c["ref"], c["sku"], "", new, undo_of=c["id"],
+                                note=UNDO_ADDED))
+                back.append(c)
+                continue
             if tab == ORDER_TAB:
                 sku_now = next((c["new_value"] for c in cs if c["field"] == "sku"), cs[0]["sku"])
                 expect: dict[str, Any] = {"B": cs[0]["ref"], "H": sku_now}
@@ -624,7 +730,10 @@ def undo(conn, request_id: str, user: dict[str, Any] | None, get_order_sheet, ge
                          (Decimal(v) if v not in ("", None) else None, row))
         for c, new_id in zip(back, ids_back):
             conn.execute("UPDATE sheet_edits SET undone_by = %s WHERE id = %s", (new_id, c["id"]))
-            if tab == ORDER_TAB:
+            if tab == ORDER_TAB and c["field"] == "added":
+                conn.execute("UPDATE order_log_lines SET status = %s WHERE sheet_row = %s",
+                             (f"CANCELLED by {u['username']} on {today:%d/%m/%Y} · {UNDO_ADDED}", c["sheet_row"]))
+            elif tab == ORDER_TAB:
                 f = c["field"]
                 v: Any = c["old_value"]
                 if f in NUMBER_FIELDS:

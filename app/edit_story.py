@@ -56,8 +56,9 @@ def _cell(r: dict[str, Any]) -> dict[str, Any]:
     return {"id": r["id"], "at": r["at"].astimezone().isoformat(), "username": r["username"], "full_name": r.get("full_name") or "",
             "request_id": str(r["request_id"]), "tab": r["tab"], "row": r["sheet_row"], "col": r["col"], "field": r["field"],
             "label": label, "ref": r["ref"], "sku": r["sku"], "old": r["old_value"], "new": r["new_value"], "status": r["status"],
-            "reason": r["reason"], "undo_of": r["undo_of"], "undone_by": r["undone_by"],
-            "can_undo": r["status"] == "written" and r["undone_by"] is None and r["col"] != ""}
+            "reason": r["reason"], "undo_of": r["undo_of"], "undone_by": r["undone_by"], "note": r.get("note") or "",
+            "can_undo": r["status"] == "written" and r["undone_by"] is None and r["undo_of"] is None
+                        and (r["col"] != "" or (r["field"] == "added" and (r["sheet_row"] or 0) > 0))}
 
 
 # ---------------------------------------------------------------- what happened, in words
@@ -83,7 +84,8 @@ def _order_story(cells: list[dict], names: dict[int, str]) -> tuple[str, list[st
         if "status" in f:
             new, old = f["status"]["new_value"] or "", f["status"]["old_value"] or ""
             if new.upper().startswith("CANCELLED"):
-                parts.append("cancelled this item")
+                why = " · ".join(new.split(" · ")[1:])
+                parts.append("cancelled this item" + (f" ({why})" if why else ""))
             elif old.upper().startswith("CANCELLED"):
                 parts.append("brought this item back (not cancelled)")
             else:
@@ -99,6 +101,13 @@ def _order_story(cells: list[dict], names: dict[int, str]) -> tuple[str, list[st
         lines.append(f"Added item {a['new_value']}")
     title = ("added items to order" if adds and not by_row else "cancelled items in order" if cancelled and cancelled == len(lines)
              else "changed order") + f" {ref}"
+    notes = {c.get("note") or "" for c in cells}
+    if any(n.startswith("Whole order cancelled") for n in notes):
+        title = f"cancelled the whole order {ref}"
+    elif all(c["field"] == "status" and "added by mistake" in (c["new_value"] or "") for c in cells):
+        title = f"took back the item{'s' if len(cells) > 1 else ''} added to order {ref} by mistake"
+        lines = [f"Item {c['sku']}" + (f" ({names[c['sheet_row']]})" if names.get(c["sheet_row"]) else "") + ": cancelled"
+                 for c in cells]
     where = "Order_Log " + (f"row{'s' if len(set(rows)) > 1 else ''} {_ranges(rows)}" if rows else "new rows")
     return title, order_level + lines, where
 
@@ -164,7 +173,7 @@ def _story(conn, cells: list[dict], ctx: dict) -> dict[str, Any]:
     else:
         kind = "invoice" if cells[0]["field"] == "supplier_invoice" else "price"
         title, lines, where = _inout_story(cells, cells[0]["field"])
-    if undo and kind != "bom":
+    if undo and kind != "bom" and not title.startswith("took back"):
         title = "undid: " + title
     return {"kind": kind, "title": title, "lines": lines, "where": where, "undo": undo}
 
@@ -243,7 +252,9 @@ def actions(conn, q: str = "", kind: str = "", who: str = "", days: int | None =
             "full_name": first["full_name"] or "", "role": first["role"] or "", "ip": _ip(conn, first["username"], first["at"]),
             **s, "ref": first["ref"], "status": status, "reason": reason, "undone": undone,
             "partly_undone": bool(und) and not undone, "undid": orig_of.get(rid) or None,
-            "can_undo": any(c["status"] == "written" and c["undone_by"] is None and c["col"] for c in cs),
+            "note": next((c["note"] for c in cs if c.get("note") and not c["note"].startswith("Cancelled:")), ""),
+            "can_undo": any(c["status"] == "written" and c["undone_by"] is None and c["undo_of"] is None
+                            and (c["col"] or (c["field"] == "added" and (c["sheet_row"] or 0) > 0)) for c in cs),
             "cells": [_cell(c) for c in cs]})
     conn.commit()
     return {"actions": out, "people": _people(conn)}

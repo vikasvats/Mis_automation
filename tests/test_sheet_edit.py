@@ -198,7 +198,10 @@ def test_sku_change_admin_only(data):
         se.edit_order(data, sheet, "AEE/ORD/2", {"request_id": rid(), "lines": [{"row": 4, "sku": "X"}]}, ADMIN, TODAY)
     with pytest.raises(se.EditError, match="already sent with this SKU"):
         se.edit_order(data, sheet, "AEE/ORD/1", {"request_id": rid(), "lines": [{"row": 2, "sku": "AE3"}]}, ADMIN, TODAY)
-    se.edit_order(data, sheet, "AEE/ORD/2", {"request_id": rid(), "lines": [{"row": 4, "sku": "ae2"}]}, ADMIN, TODAY)
+    with pytest.raises(se.EditError, match="Write why in the Note box: the SKU changes"):
+        se.edit_order(data, sheet, "AEE/ORD/2", {"request_id": rid(), "lines": [{"row": 4, "sku": "ae2"}]}, ADMIN, TODAY)
+    se.edit_order(data, sheet, "AEE/ORD/2", {"request_id": rid(), "lines": [{"row": 4, "sku": "ae2"}],
+                                             "note": "client wants the other make"}, ADMIN, TODAY)
     (_, _, rows), = sheet.calls
     assert rows[0]["expect"]["H"] == "AE3" and rows[0]["set"] == {"H": "AE2", "I": "P-AE2"}   # part no. from the ITEM LIST
     assert line(data, 4)["sku"] == "AE2"
@@ -206,10 +209,18 @@ def test_sku_change_admin_only(data):
 
 def test_cancel_closes_the_item_everywhere(data):
     sheet = FakeSheet()
-    se.edit_order(data, sheet, "AEE/ORD/2", {"request_id": rid(), "lines": [{"row": 4, "cancel": True}]}, STAFF, ON_21)
+    with pytest.raises(se.EditError, match="Choose why"):
+        se.edit_order(data, sheet, "AEE/ORD/2", {"request_id": rid(), "lines": [{"row": 4, "cancel": True}]}, STAFF, ON_21)
+    with pytest.raises(se.EditError, match="Other"):
+        se.edit_order(data, sheet, "AEE/ORD/2", {"request_id": rid(), "lines": [{"row": 4, "cancel": True,
+                                                                                "cancel_reason": "other"}]}, STAFF, ON_21)
+    se.edit_order(data, sheet, "AEE/ORD/2", {"request_id": rid(), "lines": [{"row": 4, "cancel": True, "cancel_reason": "item_removed",
+                                                                            "cancel_note": "by phone"}]}, STAFF, ON_21)
     (_, _, rows), = sheet.calls
-    assert rows[0]["expect"]["O"] == "" and rows[0]["set"] == {"O": "CANCELLED by ramesh on 21/11/2026"}
-    assert line(data, 4)["status"] == "CANCELLED by ramesh on 21/11/2026"
+    want = "CANCELLED by ramesh on 21/11/2026 · Client removed this item · by phone"
+    assert rows[0]["expect"]["O"] == "" and rows[0]["set"] == {"O": want}
+    assert line(data, 4)["status"] == want
+    assert [x["note"] for x in se.history(data, ref="AEE/ORD/2")] == ["Cancelled: Client removed this item · by phone"]
     o = next(o for o in d.pending_orders(data, TODAY) if o["order_number"] == "AEE/ORD/2")
     assert o["can"] == "closed" and o["lines"][0]["cancelled"] and o["lines"][0]["closed_note"].startswith("Cancelled")
     card = next(c for c in d.orders_board(data)["orders"] if c["order_number"] == "AEE/ORD/2")
@@ -297,7 +308,7 @@ def test_add_items(data):
     assert (new["order_number"], new["sku"], new["ordered_qty"], new["customer"], new["po_number"]) == \
         ("AEE/ORD/2", "AE1", 4, "OTHER CO", "4500123")
     added = [x for x in se.history(data, ref="AEE/ORD/2") if x["field"] == "added"]
-    assert added[0]["row"] == 5 and added[0]["new"] == "AE1 x 4 @ 99" and not added[0]["can_undo"]
+    assert added[0]["row"] == 5 and added[0]["new"] == "AE1 x 4 @ 99" and added[0]["can_undo"]
     with pytest.raises(se.EditError, match="not in the ITEM LIST"):
         se.edit_order(data, sheet, "AEE/ORD/2", {"request_id": rid(), "add": [{"sku": "X", "qty": 1}]}, ADMIN, TODAY)
     # the changes were written but the new items were refused: said so
@@ -336,7 +347,7 @@ def test_undo(data):
         se.undo(data, r, ADMIN, lambda: sheet, None, TODAY)
     # an undo after a SKU change checks the NEW SKU in column H
     r2 = rid()
-    se.edit_order(data, sheet, "AEE/ORD/2", {"request_id": r2, "lines": [{"row": 4, "sku": "AE2"}]}, ADMIN, TODAY)
+    se.edit_order(data, sheet, "AEE/ORD/2", {"request_id": r2, "lines": [{"row": 4, "sku": "AE2"}], "note": "x"}, ADMIN, TODAY)
     se.undo(data, r2, ADMIN, lambda: sheet, None, TODAY)
     assert sheet.calls[-1][2][0]["expect"]["H"] == "AE2" and sheet.calls[-1][2][0]["set"] == {"H": "AE3", "I": "P-AE3"}
     assert line(data, 4)["sku"] == "AE3"
@@ -474,3 +485,67 @@ def test_fill_price_checks(data):
     with pytest.raises(se.EditError) as e:
         se.fill_price(data, sheet, {"request_id": rid(), "prices": [{"row": 8, "unit_price": 99}]}, {**STAFF, "role": "accounts"})
     assert e.value.status_code == 503
+
+
+def test_rate_down_needs_a_note(data):
+    sheet = FakeSheet()
+    with pytest.raises(se.EditError, match="a rate goes down"):
+        se.edit_order(data, sheet, "AEE/ORD/2", {"request_id": rid(), "lines": [{"row": 4, "unit_price": 8}]}, ADMIN, TODAY)
+    assert not sheet.calls
+    se.edit_order(data, sheet, "AEE/ORD/2", {"request_id": rid(), "lines": [{"row": 4, "unit_price": 8}],
+                                             "note": "client got the old rate"}, ADMIN, TODAY)
+    assert [x["note"] for x in se.history(data, ref="AEE/ORD/2")] == ["client got the old rate"]
+    se.edit_order(data, sheet, "AEE/ORD/2", {"request_id": rid(), "lines": [{"row": 4, "unit_price": 9}]}, ADMIN, TODAY)  # up: no note
+
+
+def test_cancel_whole_order(data):
+    """AEE/ORD/1: AE1 5 of 10 sent, AE2 fully sent. AEE/ORD/2: nothing sent."""
+    sheet = FakeSheet()
+    with pytest.raises(se.EditError, match="Choose why"):
+        se.edit_order(data, sheet, "AEE/ORD/1", {"request_id": rid(), "cancel_order": {"reason": "item_removed"}}, ADMIN, TODAY)
+    with pytest.raises(se.EditError, match="on its own"):
+        se.edit_order(data, sheet, "AEE/ORD/1", {"request_id": rid(), "cancel_order": {"reason": "mistake"},
+                                                 "lines": [{"row": 3, "qty": 2}]}, ADMIN, TODAY)
+    # partly sent: what was sent stays (qty = sent), the fully sent item is kept, nothing deleted
+    r = rid()
+    out = se.edit_order(data, sheet, "AEE/ORD/1", {"request_id": r, "cancel_order": {"reason": "client_cancelled", "note": "mail 5/12"}},
+                        ADMIN, TODAY)
+    assert out["cancel_order"] == {"cancelled": [], "reduced": ["AE1 (5 of 10 sent)"], "kept": ["AE2"]}
+    assert sheet.calls[-1][2] == [{"row": 2, "expect": {"B": "AEE/ORD/1", "H": "AE1", "L": "10"}, "set": {"L": 5.0}}]
+    assert line(data, 2)["ordered_qty"] == 5
+    assert se.history(data, ref="AEE/ORD/1")[0]["note"] == "Whole order cancelled: Client cancelled the PO · mail 5/12"
+    with pytest.raises(se.EditError, match="Nothing left to cancel"):
+        se.edit_order(data, sheet, "AEE/ORD/1", {"request_id": rid(), "cancel_order": {"reason": "mistake"}}, ADMIN, TODAY)
+    se.undo(data, r, ADMIN, lambda: sheet, None, TODAY)              # Undo: the qty back
+    assert line(data, 2)["ordered_qty"] == 10
+    # nothing sent: every item cancelled -> hidden from the order lists unless asked for
+    r2 = rid()
+    out = se.edit_order(data, sheet, "AEE/ORD/2", {"request_id": r2, "cancel_order": {"reason": "mistake"}}, ADMIN, TODAY)
+    assert out["cancel_order"]["cancelled"] == ["AE3"]
+    assert line(data, 4)["status"] == "CANCELLED by boss on 26/11/2026 · Punched by mistake / punched twice"
+    nums = lambda **kw: {o["order_number"]: o for o in d.picklist_orders(data, **kw)}  # noqa: E731
+    assert "AEE/ORD/2" not in nums() and nums(state="cancelled")["AEE/ORD/2"]["cancel_reason"] == "Punched by mistake / punched twice"
+    assert "AEE/ORD/1" in nums()
+    card = next(c for c in d.orders_board(data)["orders"] if c["order_number"] == "AEE/ORD/2")
+    assert card["state"] == "cancelled" and card["cancel_reason"] == "Punched by mistake / punched twice"
+    from app.edit_story import actions
+    assert actions(data)["actions"][0]["title"] == "cancelled the whole order AEE/ORD/2"
+    se.undo(data, r2, ADMIN, lambda: sheet, None, TODAY)             # Undo brings the order back
+    assert line(data, 4)["status"] == "" and "AEE/ORD/2" in nums()
+
+
+def test_undo_an_added_item_cancels_its_row(data):
+    sheet = FakeSheet()
+    r = rid()
+    se.edit_order(data, sheet, "AEE/ORD/2", {"request_id": r, "add": [{"sku": "AE1", "qty": 4, "unit_price": 99}]}, ADMIN, TODAY)
+    arid = str(uuid.uuid5(uuid.UUID(r), "add"))
+    out = se.undo(data, arid, ADMIN, lambda: sheet, None, TODAY)
+    assert out["cells"] == 1
+    assert sheet.calls[-1][2] == [{"row": 5, "expect": {"B": "AEE/ORD/2", "H": "AE1", "O": ""},
+                                   "set": {"O": "CANCELLED by boss on 26/11/2026 · Undo of an item added by mistake"}}]
+    assert line(data, 5)["status"].startswith("CANCELLED") and line(data, 5)["ordered_qty"] == 4   # the row stays
+    with pytest.raises(se.EditError, match="Nothing to undo"):
+        se.undo(data, arid, ADMIN, lambda: sheet, None, TODAY)
+    from app.edit_story import actions
+    took = next(a for a in actions(data)["actions"] if a["undo"])
+    assert took["title"] == "took back the item added to order AEE/ORD/2 by mistake" and not took["can_undo"]
