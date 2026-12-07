@@ -742,7 +742,7 @@
       <div class="bar" style="margin:10px 0 0;justify-content:flex-end"><button type="button" id="oe_cxback">Back</button>
         <button type="button" class="primary" id="oe_cxgo" style="background:var(--bad);border-color:var(--bad)">Cancel the order</button></div>
     </div>
-    <p class="hint" id="oe_note">Only what you change is written. The sheet checks each row first: if someone changed it in the meantime,
+    <p class="hint" id="oe_hint">Only what you change is written. The sheet checks each row first: if someone changed it in the meantime,
       nothing is saved and the latest data is shown. Nothing is deleted: a cancelled item stays in Order_Log with
       "CANCELLED by … on … · reason" in column O. <b>Cancel whole order</b> cancels every item not sent yet (a partly sent
       item keeps what was sent). Every Save is in Edit history, with Undo (an added item is undone by cancelling it).</p>
@@ -1139,7 +1139,7 @@
       <button data-sht="changes">Changes <span class="cnt" id="shn_changes"></span></button>
     </nav>
     <div class="bar" style="margin:12px 0 8px">
-      <input id="sh_q" class="po-in" autocomplete="off" placeholder="Search all columns (order no., SKU, party, invoice …)" style="flex:1 1 300px;max-width:440px">
+      <input id="shv_q" class="po-in" autocomplete="off" placeholder="Search all columns (order no., SKU, party, invoice …)" style="flex:1 1 300px;max-width:440px">
       <label id="sh_addedbox" hidden style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="sh_added"> also show added rows</label>
       <button id="sh_clear">Clear filters</button>
       <button id="sh_export" title="The rows as filtered here, as an Excel file">⬇ Excel</button>
@@ -1188,7 +1188,7 @@
           <th class="num">Stock</th><th>Delivery</th><th class="num">Amount</th><th></th></tr></thead>
         <tbody id="qt_rows"><tr><td colspan="10" class="hint">No items yet: search above to add.</td></tr></tbody></table></div>
       <div style="display:flex;justify-content:flex-end;margin-top:12px"><div style="min-width:300px;display:grid;grid-template-columns:1fr auto;gap:6px 14px;align-items:center">
-        <span>Subtotal</span><b id="qt_sub" class="num">₹0</b>
+        <span>Subtotal</span><b id="qt_subtotal" class="num">₹0</b>
         <span>Discount %</span><input id="qt_disc" type="number" min="0" max="100" step="0.5" value="0" class="po-in" style="width:90px;text-align:right">
         <label style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="qt_gst_on" checked> GST 18%</label><b id="qt_gst" class="num">₹0</b>
         <span>Freight ₹</span><input id="qt_freight" type="number" min="0" step="1" value="0" class="po-in" style="width:90px;text-align:right">
@@ -7690,7 +7690,7 @@ function qtCalc() {
 }
 function qtTotals() {
   const t = qtCalc();
-  $("qt_sub").textContent = rs(t.sub); $("qt_gst").textContent = rs(Math.round(t.gst * 100) / 100); $("qt_total").textContent = rs(Math.round(t.total * 100) / 100);
+  $("qt_subtotal").textContent = rs(t.sub); $("qt_gst").textContent = rs(Math.round(t.gst * 100) / 100); $("qt_total").textContent = rs(Math.round(t.total * 100) / 100);
   const noRate = qt.lines.filter((l) => l.sku && !(Number(l.rate) > 0)).length, noSku = qt.lines.filter((l) => !l.sku).length;
   const below = qt.lines.filter((l) => { const c = qt.info[l.sku]?.last_cost; return c && Number(l.rate) > 0 && Number(l.rate) < c.rate; }).length;
   const one = qt.status === "old" ? 0 : qtLinkAll().length;
@@ -8116,7 +8116,7 @@ async function shvCounts() {
 }
 function shvParams() {
   const p = new URLSearchParams();
-  if ($("sh_q").value.trim()) p.set("q", $("sh_q").value.trim());
+  if ($("shv_q").value.trim()) p.set("q", $("shv_q").value.trim());
   for (const [k, v] of Object.entries(shv.filters)) if (v.trim()) p.set("f_" + k, v.trim());
   if (shv.sort) { p.set("sort", shv.sort); p.set("dir", shv.dir); }
   if (shv.tab === "changes") p.set("kinds", $("sh_added").checked ? "changed,removed,added" : "changed,removed");
@@ -8183,10 +8183,10 @@ $("sh_table").addEventListener("input", (e) => {
     const i = $("sh_table").querySelector(`[data-shf="${k}"]`); if (i) { i.focus(); i.setSelectionRange(pos, pos); }
   }, 350);
 });
-$("sh_q").addEventListener("input", () => { clearTimeout(shvTimer); shvTimer = setTimeout(() => shvLoad(false), 350); });
+$("shv_q").addEventListener("input", () => { clearTimeout(shvTimer); shvTimer = setTimeout(() => shvLoad(false), 350); });
 $("sh_added").addEventListener("change", () => shvLoad(false));
 $("sh_more").addEventListener("click", () => shvLoad(true));
-$("sh_clear").addEventListener("click", () => { $("sh_q").value = ""; shv.filters = {}; shv.sort = ""; shv.dir = ""; shvLoad(false); });
+$("sh_clear").addEventListener("click", () => { $("shv_q").value = ""; shv.filters = {}; shv.sort = ""; shv.dir = ""; shvLoad(false); });
 $("sh_export").addEventListener("click", () => window.open(`/sheets/${shv.tab}/export?${shvParams()}`, "_blank"));
 setInterval(() => { if (!document.hidden && me.role !== "accounts") shvCounts(); }, 5 * 60 * 1000);
 // ---- Price lists (step 4): one rate per client + our SKU. Admins import (preview first), change or remove rates.
