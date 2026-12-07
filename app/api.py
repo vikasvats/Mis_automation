@@ -293,6 +293,123 @@ async def picklist_api(order: str) -> dict:
     return await run_in_threadpool(_picklist, order)
 
 
+# ---------- Return Order + Replacement Order (Sales Order page): see app/returns.py ----------
+class ReturnItemIn(BaseModel):
+    sheet_row: int
+    qty: float
+    reason: str = Field(max_length=20)
+    note: str = Field(default="", max_length=200)
+
+
+class ReturnSaveIn(BaseModel):
+    request_id: str = Field(min_length=30, max_length=40)
+    order_number: str = Field(min_length=1, max_length=60)
+    items: list[ReturnItemIn] = Field(min_length=1, max_length=100)
+    note: str = Field(default="", max_length=300)
+
+
+class ReturnReceiveIn(BaseModel):
+    date: str | None = None
+    party: str = Field(default="", max_length=200)
+
+
+class ReturnCancelIn(BaseModel):
+    note: str = Field(default="", max_length=200)
+
+
+class ReplacementItemIn(BaseModel):
+    sku: str = Field(min_length=1, max_length=40)
+    was_sku: str = Field(default="", max_length=40)
+    qty: float
+    unit_price: float | None = None
+    note: str = Field(default="", max_length=200)
+
+
+class ReplacementSaveIn(BaseModel):
+    request_id: str = Field(min_length=30, max_length=40)
+    order_number: str = Field(min_length=1, max_length=60)
+    return_id: int | None = None
+    items: list[ReplacementItemIn] = Field(min_length=1, max_length=100)
+    date: str | None = None
+    note: str = Field(default="", max_length=300)
+    sheet_client: str = Field(default="", max_length=200)
+
+
+def _returns_call(fn):
+    from app.local_purchase_sheet import LocalPurchaseSheetError, LocalPurchaseSheetNotConfigured
+    from app.returns import ReturnError
+    try:
+        with connect() as conn:
+            return fn(conn)
+    except ReturnError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc))
+    except LocalPurchaseSheetNotConfigured as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+    except LocalPurchaseSheetError as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
+
+
+@app.get("/returns/order")
+def returns_order(order: str) -> dict:
+    """One punched order for a return / replacement: ordered, sent, already returned per item; its returns and replacements."""
+    from app.returns import order_view
+    return _returns_call(lambda conn: order_view(conn, order.strip()[:60]))
+
+
+@app.get("/returns")
+def returns_list(status: str = "", q: str = "", limit: int = 100) -> dict:
+    from app.returns import list_returns
+    return {"returns": _returns_call(lambda conn: list_returns(conn, status, q.strip()[:80], limit))}
+
+
+@app.get("/returns/by-order")
+def returns_by_order(orders: str = "") -> dict:
+    """Per order (comma separated): returns, still in transit, replacements sent (for the Recent orders list)."""
+    from app.returns import by_order
+    return _returns_call(lambda conn: by_order(conn, [o.strip() for o in orders.split(",")[:300]]))
+
+
+@app.post("/returns")
+def returns_save(body: ReturnSaveIn, request: Request) -> dict:
+    """Save a return: "in transit" on the platform; nothing is written to the sheets yet."""
+    from app.returns import save_return
+    return _returns_call(lambda conn: save_return(conn, body.model_dump(), _who(request)))
+
+
+@app.post("/returns/{return_id}/receive")
+def returns_receive(return_id: int, body: ReturnReceiveIn, request: Request) -> dict:
+    """The goods came back: In rows (RETURN-<order>) in In/Out (Manual)1 through the Local Purchase form's script."""
+    from app.local_purchase_sheet import get_local_purchase_sheet
+    from app.returns import receive_return
+    res = _returns_call(lambda conn: receive_return(conn, get_local_purchase_sheet(), return_id, body.model_dump(), _who(request)))
+    if res.get("status") == "ok" and not res.get("already"):
+        _refresh_after_save()
+    return res
+
+
+@app.post("/returns/{return_id}/cancel")
+def returns_cancel(return_id: int, body: ReturnCancelIn, request: Request) -> dict:
+    from app.returns import cancel_return
+    return _returns_call(lambda conn: cancel_return(conn, return_id, body.note, _who(request)))
+
+
+@app.get("/replacements")
+def replacements_list(q: str = "", limit: int = 100) -> dict:
+    from app.returns import list_replacements
+    return {"replacements": _returns_call(lambda conn: list_replacements(conn, q.strip()[:80], limit))}
+
+
+@app.post("/replacements")
+def replacements_save(body: ReplacementSaveIn, request: Request) -> dict:
+    """Send a replacement: Out rows (REPLACE-<order>) in In/Out (Manual)1 through the PICKLIST sheet's script."""
+    from app.picklist_sheet import get_picklist_sheet
+    from app.returns import save_replacement
+    res = _returns_call(lambda conn: save_replacement(conn, get_picklist_sheet(), body.model_dump(), _who(request)))
+    if res.get("status") == "ok" and not res.get("already"):
+        _refresh_after_save()
+    return res
+
+
 # ---------- Accounts: "entered in Tally" for dispatches and local purchases (admin + accounts role) ----------
 class TallyIn(BaseModel):
     kind: str = Field(max_length=10)

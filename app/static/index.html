@@ -768,6 +768,8 @@
     <button data-tab="invoice">Upload document</button>
     <button data-tab="punch">Punch Order</button>
     <button data-tab="pick">Picklist</button>
+    <button data-tab="ret">Return Order</button>
+    <button data-tab="rep">Replacement Order</button>
     <button data-tab="lp" hidden>Local Purchase</button>
     <button data-tab="import" hidden>Import Stock Entry</button>
     <button data-tab="short" hidden>Shortages</button>
@@ -970,6 +972,100 @@
       <div class="card"><table>
         <thead><tr><th></th><th>Order</th><th>Date</th><th>Client</th><th>PO number</th><th>Items</th><th>Delivery</th></tr></thead>
         <tbody id="pk_recent"><tr><td colspan="7" class="hint">Loading…</td></tr></tbody>
+      </table></div>
+    </div>
+  </section>
+
+  <!-- RETURN ORDER (the user's design of 2026-12-07): items of a punched order coming back from the client. Saved =
+       "in transit" (platform only: nothing in the sheets, stock unchanged). "Received" = the In rows go to
+       In/Out (Manual)1 with P.O. NUMBER RETURN-<order no.> (through the Local Purchase form's script). -->
+  <section id="tab-ret" hidden>
+    <div class="bar" style="margin-top:14px">
+      <input id="rt_q" type="text" autocomplete="off" placeholder="Order number (e.g. 766) or PO number"
+             style="margin:0;max-width:440px;padding:10px 12px;font-size:16px">
+      <button id="rt_fetch" class="primary">Fetch order</button>
+      <button id="rt_clear">Clear</button>
+    </div>
+    <div id="rt_msg" class="msg" hidden></div>
+    <div class="card" id="rt_pick" hidden><table>
+      <thead><tr><th>Order</th><th>Date</th><th>Client</th><th>PO number</th><th>Items</th></tr></thead>
+      <tbody id="rt_picks"></tbody></table></div>
+    <div id="rt_head" class="head" hidden></div>
+    <div class="card" id="rt_card" hidden><table>
+      <thead><tr><th title="Tick the items that are coming back">Return</th><th>#</th><th>SKU</th><th>Part No.</th><th>Description</th>
+        <th>Unit price</th><th>Ordered</th><th>Sent</th><th>Returned</th><th>Qty coming back</th><th>Reason · note</th></tr></thead>
+      <tbody id="rt_rows"></tbody></table></div>
+    <div class="bar" id="rt_savebox" hidden style="margin-top:10px">
+      <input id="rt_note" class="po-in" autocomplete="off" maxlength="300" placeholder="Transport / LR no. / note (optional)"
+             style="flex:1 1 300px;max-width:440px;margin:0">
+      <button id="rt_save" class="primary">Save return · In transit</button>
+      <span class="hint" id="rt_sum"></span>
+    </div>
+    <p class="hint" id="rt_help" hidden>Saving puts the return <b>In transit</b>: nothing is written to the sheets and the stock does
+      not change. When the goods reach the store, press <b>Received</b> in the list below: the items then go <b>In</b> to
+      In/Out (Manual)1 with P.O. NUMBER <b>RETURN-&lt;order no.&gt;</b>, and the stock goes up.</p>
+    <div class="panel">
+      <div class="panel-head">
+        <h2>Returns
+          <select id="rt_state" class="po-in" style="width:auto;font-size:14px;font-weight:400">
+            <option value="transit">🚚 In transit</option><option value="received">✓ Received</option>
+            <option value="cancelled">✕ Cancelled</option><option value="">All</option>
+          </select>
+          <input id="rt_lq" class="po-in" autocomplete="off" placeholder="Search order, PO, client, SKU"
+                 style="width:auto;font-size:14px;font-weight:400;margin:0"></h2>
+      </div>
+      <div id="rt_recv" class="rec-box" hidden style="padding:12px;margin:0 0 10px"></div>
+      <div class="card"><table>
+        <thead><tr><th>Saved</th><th>Order</th><th>Client</th><th>Items coming back</th><th>Value</th><th>Status</th><th></th></tr></thead>
+        <tbody id="rt_list"><tr><td colspan="7" class="hint">Loading…</td></tr></tbody>
+      </table></div>
+    </div>
+  </section>
+
+  <!-- REPLACEMENT ORDER: items sent to the client again for a punched order, free against the old order (no new order,
+       nothing in Order_Log). Saved = Out rows in In/Out (Manual)1 with P.O. NUMBER REPLACE-<order no.> (through the
+       PICKLIST sheet's script, like a picklist). The SKU can be changed (the right part instead of the wrong one). -->
+  <section id="tab-rep" hidden>
+    <div class="bar" style="margin-top:14px">
+      <input id="rp_q" type="text" autocomplete="off" placeholder="Order number (e.g. 766) or PO number"
+             style="margin:0;max-width:440px;padding:10px 12px;font-size:16px">
+      <button id="rp_fetch" class="primary">Fetch order</button>
+      <button id="rp_clear">Clear</button>
+    </div>
+    <div id="rp_msg" class="msg" hidden></div>
+    <div class="card" id="rp_pick" hidden><table>
+      <thead><tr><th>Order</th><th>Date</th><th>Client</th><th>PO number</th><th>Items</th></tr></thead>
+      <tbody id="rp_picks"></tbody></table></div>
+    <div id="rp_head" class="head" hidden></div>
+    <div id="rp_form" hidden>
+      <div class="hint" id="rp_from" style="margin:0 0 6px"></div>
+      <div class="card"><table>
+        <thead><tr><th>#</th><th>SKU to send</th><th>Part No. · Description</th><th>Instead of</th><th>Live stock</th>
+          <th>Qty to send</th><th>Unit price</th><th>Note</th><th></th></tr></thead>
+        <tbody id="rp_rows"></tbody></table></div>
+      <div class="bd-find" style="margin-top:8px"><input id="rp_add" class="po-in" autocomplete="off" placeholder="＋ Add an item to send: SKU, part no. or name">
+        <div class="bd-res" id="rp_addres" hidden></div></div>
+      <div class="bar" style="margin-top:10px;align-items:flex-end">
+        <label>Date<br><input id="rp_date" type="date" class="po-in" style="margin:0"></label>
+        <label style="flex:1 1 260px">Client name in In/Out (column K)<br><input id="rp_client" class="po-in" list="rp_clients" autocomplete="off"
+          placeholder="The order's client" style="margin:0"><datalist id="rp_clients"></datalist></label>
+        <label style="flex:2 1 300px">Note<br><input id="rp_note" class="po-in" maxlength="300" autocomplete="off" placeholder="optional" style="margin:0"></label>
+      </div>
+      <div class="sup" id="rp_clienthint" style="color:var(--warn)"></div>
+      <div class="bar" style="margin-top:10px"><button id="rp_save" class="primary">Send replacement · Out rows</button><span class="hint" id="rp_sum"></span></div>
+      <p class="hint">Only items with a quantity are sent. Saving writes one <b>Out</b> row per item to In/Out (Manual)1 (like a picklist),
+        with P.O. NUMBER <b>REPLACE-&lt;order no.&gt;</b>. It is free against the old order: no new order number, nothing in Order_Log,
+        and it does not count as delivering the order.</p>
+    </div>
+    <div class="panel">
+      <div class="panel-head">
+        <h2>Replacements sent
+          <input id="rp_lq" class="po-in" autocomplete="off" placeholder="Search order, PO, client, SKU"
+                 style="width:auto;font-size:14px;font-weight:400;margin:0"></h2>
+      </div>
+      <div class="card"><table>
+        <thead><tr><th>Saved</th><th>Order</th><th>Client</th><th>Items sent</th><th>In/Out rows</th><th>Status</th></tr></thead>
+        <tbody id="rp_list"><tr><td colspan="6" class="hint">Loading…</td></tr></tbody>
       </table></div>
     </div>
   </section>
@@ -1733,13 +1829,14 @@ async function api(url, opts) {
 
 // ---------- tabs ----------
 // The work tabs belong to two pages of the sidebar (the user's split of 2026-12-07):
-//   Sales Order    ("sales"): Multiple search, Single search, Upload document, Punch Order, Picklist. Send to: Punch Order.
+//   Sales Order    ("sales"): Multiple search, Single search, Upload document, Punch Order, Picklist, Return Order,
+//                             Replacement Order. Send to: Punch Order.
 //   Purchase & IMS ("buy"):   the same three search tabs, Local Purchase, Import Stock Entry, Shortages.
 //                             Send to: Local Purchase, Import Stock Entry.
 // The search tabs are the same sections; each page keeps its own Multiple search list and Upload document
 // (swapped with setBulkMode / setInvMode), so switching pages loses nothing.
-const WORK_TABS = ["multi", "single", "invoice", "punch", "pick", "short", "lp", "import"];
-const PAGE_TABS = { sales: ["multi", "single", "invoice", "punch", "pick"], buy: ["multi", "single", "invoice", "lp", "import", "short"] };
+const WORK_TABS = ["multi", "single", "invoice", "punch", "pick", "ret", "rep", "short", "lp", "import"];
+const PAGE_TABS = { sales: ["multi", "single", "invoice", "punch", "pick", "ret", "rep"], buy: ["multi", "single", "invoice", "lp", "import", "short"] };
 const WORK_PAGES = Object.keys(PAGE_TABS);
 const PAGE_TITLE = { sales: "Sales Order", buy: "Purchase & IMS" };
 const DEST_CHOICES = {   // "Send to" of each page (the Quotation page borrows the search tabs: Quotation only)
@@ -1836,7 +1933,8 @@ $("refresh").addEventListener("click", () => navOpen(false));
 // Each cell gets its column name (data-label, from the table head) so the phone layout can show it above the box.
 // The computer layout is unchanged: it only uses the table head.
 const STACK_TBODIES = ["po_rows", "im_rows", "invrows", "bulkrows", "pk_rows", "lp_rows", "lpf_rows", "oe_rows",
-                       "po_recent", "im_recent", "pk_recent", "lph_rows", "us_rows", "bom_all", "bom_rows", "kit_rows", "bom_kits", "qt_rows", "qt_rrows"];   // + the recent-entry lists and Users
+                       "po_recent", "im_recent", "pk_recent", "lph_rows", "us_rows", "bom_all", "bom_rows", "kit_rows", "bom_kits", "qt_rows", "qt_rrows",
+                       "rt_rows", "rt_list", "rp_rows", "rp_list"];   // + the recent-entry lists and Users
 const STACK_FULL = /^(item|searched|on document|description|delivery|client)/i;   // these cells take the card's whole width
 function stackLabels(tbody) {
   const table = tbody.closest("table"), head = table?.tHead?.rows[0];
@@ -1878,6 +1976,8 @@ document.querySelectorAll("#worktabs button").forEach((b) => b.addEventListener(
   if (b.dataset.tab === "single") $("q").focus();
   if (b.dataset.tab === "punch") openPunch();
   if (b.dataset.tab === "pick") openPick();
+  if (b.dataset.tab === "ret") openRet();
+  if (b.dataset.tab === "rep") openRep();
   if (b.dataset.tab === "short") openShort();
   if (b.dataset.tab === "lp") openLp();
   if (b.dataset.tab === "import") openImport();
@@ -3184,6 +3284,10 @@ $("po_recent").addEventListener("click", (e) => {
   if (re) { reenterOrder(+re.dataset.reenter, re); return; }
   const g = e.target.closest("button[data-topick]");
   if (g) { document.querySelector("#worktabs button[data-tab=pick]").click(); $("pk_q").value = g.dataset.topick; loadPick(g.dataset.topick); window.scrollTo(0, 0); return; }
+  const gr = e.target.closest("button[data-toret]");
+  if (gr) { openWorkTab("sales", "ret"); rtLoad(gr.dataset.toret); window.scrollTo(0, 0); return; }
+  const gp = e.target.closest("button[data-torep]");
+  if (gp) { openWorkTab("sales", "rep"); rpLoad(gp.dataset.torep); window.scrollTo(0, 0); return; }
   const b = e.target.closest("button[data-act]");
   if (b) { orderAction(b.dataset.act, +b.dataset.id); return; }
   const tr = e.target.closest("tr.rec");
@@ -3327,6 +3431,14 @@ async function loadRecent() {
     const label = { sent: ["ok", "✓ In Order_Log"], failed: ["bad", "Not saved"], sending: ["dym", "Saving…"], pending: ["dym", "Waiting"], cancelled: ["grey", "Cancelled"] };
     const deliv = new Map();
     try { (await api("/picklist/orders?limit=300&include_cancelled=true")).orders.forEach((x) => deliv.set(x.order_number, x)); } catch { /* shown as – */ }
+    // returns / replacements of these orders (Return Order, Replacement Order)
+    let rrBy = {};
+    try { rrBy = await api("/returns/by-order?orders=" + encodeURIComponent(r.data.orders.map((o) => o.order_number).filter(Boolean).join(","))); } catch { /* not shown */ }
+    const rrChips = (num) => {
+      const c = rrBy[String(num || "").toUpperCase()] || {};
+      return (c.returns ? ` <span class="chip dym" title="Return Order">↩ ${c.returns} return${c.returns === 1 ? "" : "s"}${c.transit ? `, ${c.transit} in transit` : ""}</span>` : "") +
+        (c.replacements ? ` <span class="chip blue" title="Replacement Order">⟳ ${c.replacements} replacement${c.replacements === 1 ? "" : "s"} sent</span>` : "");
+    };
     // renumbered in the sheet: same client + PO under a NEWER number (an older order with the same PO is another order)
     const numOf = (s) => +((String(s || "").match(/(\d+)\s*$/) || [])[1] || 0);
     const byPo = (o) => [...deliv.values()].find((x) => o.po_number && String(x.po_number || "").trim().toUpperCase() === String(o.po_number).trim().toUpperCase()
@@ -3352,7 +3464,10 @@ async function loadRecent() {
       if (x.state === "cancelled") return `<span class="chip grey">✕ Cancelled</span>${x.cancel_reason ? `<div class="sup">${esc(x.cancel_reason)}</div>` : ""}`;
       return `<span class="deliv">${ORDER_STATE[x.state]()} ${orderStateText(x)}</span>` +
         (moved ? `<div class="warn">In Order_Log as <b>${esc(moved)}</b></div>` : "") +
-        (x.state !== "done" ? ` <button data-topick="${esc(x.order_number)}" style="padding:2px 8px;font-size:13px" title="Open this order in the Picklist">Picklist ›</button>` : "");
+        (x.state !== "done" ? ` <button data-topick="${esc(x.order_number)}" style="padding:2px 8px;font-size:13px" title="Open this order in the Picklist">Picklist ›</button>` : "") +
+        (x.state !== "none" ? ` <button data-toret="${esc(x.order_number)}" style="padding:2px 8px;font-size:13px" title="Items of this order are coming back">Return ›</button>` +
+          ` <button data-torep="${esc(x.order_number)}" style="padding:2px 8px;font-size:13px" title="Send the client items again (free, against this order)">Create replacement ›</button>` : "") +
+        rrChips(x.order_number);
     };
     $("po_recent").innerHTML = r.data.orders.length ? r.data.orders.map((o) => {
       const [cls, text] = o.duplicate_po && o.status === "failed" ? ["dym", "Duplicate PO"]
@@ -8104,6 +8219,325 @@ $("aee_body").addEventListener("click", async (e) => {
   } catch (er) { show(er.message, "err"); }
 });
 setTimeout(aeeBadge, 3000);
+
+// ---------- Return Order + Replacement Order (Sales Order page; the user's design of 2026-12-07) ----------
+// Return: tick what comes back, qty, reason -> saved "In transit" (nothing in the sheets). "Received" writes the In rows
+// (RETURN-<order>) to In/Out (Manual)1. Replacement: items sent again, free against the old order -> Out rows
+// (REPLACE-<order>), like a picklist. Both find the order like the Picklist (order no., PO or client).
+let rt = null, rtRid = newId(), rtList = [], rtTimer = null;
+let rp = null, rpRid = newId(), rpLines = [], rpRet = null, rpChange = null, rpList = [], rpTimer = null;
+const rrMsg = (id, text, cls) => { const m = $(id); m.className = "msg" + (cls ? " " + cls : ""); m.innerHTML = text; m.hidden = !text; };
+const rrRows = (r) => r.first_row ? `${r.first_row}${r.rows > 1 ? "–" + (r.first_row + r.rows - 1) : ""}` : "";
+// find the order: one match (or the exact number) opens it, several are listed to click
+async function rrFind(q, box, body, load) {
+  const list = (await api(`/picklist/orders?q=${encodeURIComponent(q)}&limit=20`)).orders;
+  const exact = list.filter((o) => o.order_number.toUpperCase() === q.toUpperCase() || /^\d+$/.test(q) && new RegExp(`(^|\\D)0*${+q}$`).test(o.order_number));
+  box.hidden = true;
+  if (exact.length === 1 || list.length === 1) return load((exact[0] || list[0]).order_number);
+  if (!list.length) return load(/^\d+$/.test(q) ? `AEE/ORD/${q.padStart(3, "0")}` : q);
+  body.innerHTML = list.map((o) => `<tr class="rec" data-order="${esc(o.order_number)}"><td><b>${esc(o.order_number)}</b></td>
+    <td>${fmtDate(o.order_date)}</td><td>${esc(o.customer)}</td><td>${esc(o.po_number)}</td><td class="num">${o.items}</td></tr>`).join("");
+  box.hidden = false;
+  return null;
+}
+// the order's cards (like the Picklist's): order, client, PO, date, and its returns / replacements so far
+function rrHead(o) {
+  const card = (label, v) => `<div><small>${label}</small><b>${v}</b></div>`;
+  const back = o.returns.filter((r) => r.status !== "cancelled"), transit = back.filter((r) => r.status !== "received").length;
+  const sent = o.replacements.filter((r) => r.status === "sent").length;
+  return card("Order", esc(o.order_number)) + card("Client", esc(o.customer)) + card("PO number", esc(o.po_number || "–")) +
+    card("Order date", o.order_date ? fmtDate(o.order_date) : "–") +
+    card("Returns so far", back.length ? `↩ ${back.length}${transit ? ` (${transit} in transit)` : ""}` : "none") +
+    card("Replacements sent", sent ? `⟳ ${sent}` : "none");
+}
+
+// ---- Return Order
+function openRet() { rtLoadList(); if (!rt) setTimeout(() => $("rt_q").focus(), 0); }
+async function rtFetch() {
+  const q = $("rt_q").value.trim();
+  if (!q) { $("rt_q").focus(); return; }
+  try { await rrFind(q, $("rt_pick"), $("rt_picks"), rtLoad); } catch (e) { rrMsg("rt_msg", esc(e.message), "err"); }
+}
+async function rtLoad(order, keepMsg) {   // keepMsg: a "Received" / "cancelled" message stays on screen
+  if (!keepMsg) rrMsg("rt_msg", "");
+  $("rt_fetch").disabled = true;
+  try {
+    const d = await api(`/returns/order?order=${encodeURIComponent(order)}`);
+    if (!rt || rt.order_number !== d.order_number) { rtRid = newId(); $("rt_note").value = ""; }
+    rt = { ...d, sel: {} }; $("rt_q").value = rt.order_number; $("rt_pick").hidden = true;
+  } catch (e) { rt = null; rrMsg("rt_msg", esc(e.message), "err"); }
+  finally { $("rt_fetch").disabled = false; }
+  rtRender();
+}
+const rtLeftSent = (l) => Math.max((+l.sent || 0) - (+l.returned || 0), 0);   // sent (In/Out) and not on a return yet
+function rtRender() {
+  const on = !!rt;
+  for (const id of ["rt_head", "rt_card", "rt_savebox", "rt_help"]) $(id).hidden = !on;
+  if (!on) return;
+  $("rt_head").innerHTML = rrHead(rt);
+  const opts = (v) => `<option value="">choose…</option>` + Object.entries(rt.reasons).map(([k, t]) => `<option value="${k}"${v === k ? " selected" : ""}>${esc(t)}</option>`).join("");
+  $("rt_rows").innerHTML = rt.lines.map((l, i) => {
+    const s = rt.sel[i] || {}, off = l.cancelled || !(l.can_return > 0), dis = s.on ? "" : " disabled";
+    return `<tr${off ? ' class="pk-done"' : ""}><td><input type="checkbox" data-rttick="${i}"${s.on ? " checked" : ""}${off ? " disabled" : ""}></td>
+      <td>${i + 1}</td><td><b>${esc(l.sku)}</b></td><td>${esc(l.part_number)}</td><td>${esc(l.description)}</td>
+      <td class="num">${rs(l.unit_price)}</td><td class="num">${num(l.ordered)}</td><td class="num">${num(l.sent)}</td>
+      <td class="num">${l.returned ? num(l.returned) : ""}</td>
+      <td>${off ? `<span class="hint">${l.cancelled ? "cancelled" : "all on returns"}</span>`
+        : `<input class="po-in num" data-rtqty="${i}" value="${esc(s.qty ?? "")}" inputmode="decimal" style="width:80px;margin:0"${dis}>`}</td>
+      <td>${off ? "" : `<select class="po-in" data-rtreason="${i}" style="width:100%;min-width:180px;margin:0"${dis}>${opts(s.reason)}</select>
+        <input class="po-in" data-rtnote="${i}" value="${esc(s.note || "")}" maxlength="200" style="width:100%;margin:4px 0 0;padding:4px 8px;font-size:13px"
+        placeholder="${s.reason === "other" ? "write the reason" : "note (optional)"}"${dis}${s.on ? "" : " hidden"}>`}</td></tr>`;
+  }).join("");
+  rtSum();
+}
+function rtSum() {
+  const on = Object.entries(rt.sel).filter(([, s]) => s.on);
+  const value = on.reduce((a, [i, s]) => a + (+cleanNum(s.qty) || 0) * (+rt.lines[i].unit_price || 0), 0);
+  $("rt_sum").textContent = on.length ? `${on.length} item${on.length === 1 ? "" : "s"} coming back · ${rs(value)}` : "Tick the items that are coming back.";
+}
+$("rt_fetch").addEventListener("click", rtFetch);
+$("rt_q").addEventListener("keydown", (e) => { if (e.key === "Enter") rtFetch(); });
+$("rt_picks").addEventListener("click", (e) => { const r = e.target.closest("tr[data-order]"); if (r) rtLoad(r.dataset.order); });
+$("rt_clear").addEventListener("click", () => { rt = null; rtRid = newId(); $("rt_q").value = ""; $("rt_note").value = ""; $("rt_pick").hidden = true; rrMsg("rt_msg", ""); rtRender(); $("rt_q").focus(); });
+$("rt_rows").addEventListener("change", (e) => {
+  const t = e.target;
+  if (t.dataset.rttick != null) {
+    const i = +t.dataset.rttick, l = rt.lines[i], s = rt.sel[i] = rt.sel[i] || {};
+    s.on = t.checked;
+    if (s.on && (s.qty == null || s.qty === "")) s.qty = String(rtLeftSent(l) > 0 ? Math.min(rtLeftSent(l), l.can_return) : l.can_return);
+    rtRender();
+    if (s.on) $("rt_rows").querySelector(`[data-rtreason="${i}"]`)?.focus();
+  } else if (t.dataset.rtreason != null) {
+    const s = rt.sel[+t.dataset.rtreason]; s.reason = t.value;
+    const n = $("rt_rows").querySelector(`[data-rtnote="${t.dataset.rtreason}"]`);
+    if (n) { n.placeholder = s.reason === "other" ? "write the reason" : "note (optional)"; if (s.reason === "other") n.focus(); }
+  }
+});
+$("rt_rows").addEventListener("input", (e) => {
+  const t = e.target;
+  if (t.dataset.rtqty != null) { rt.sel[+t.dataset.rtqty].qty = t.value; rtSum(); }
+  if (t.dataset.rtnote != null) rt.sel[+t.dataset.rtnote].note = t.value;
+});
+$("rt_save").addEventListener("click", async () => {
+  if (!rt) return;
+  const items = [], probs = [], over = [];
+  for (const [i, s] of Object.entries(rt.sel)) {
+    if (!s.on) continue;
+    const l = rt.lines[i], q = Number(cleanNum(s.qty));
+    if (!(q > 0)) probs.push(`${l.sku}: type the quantity coming back.`);
+    else if (q > l.can_return) probs.push(`${l.sku}: at most ${num(l.can_return)} can come back.`);
+    if (!s.reason) probs.push(`${l.sku}: choose the reason.`);
+    else if (s.reason === "other" && !(s.note || "").trim()) probs.push(`${l.sku}: write the reason (Other).`);
+    if (q > rtLeftSent(l)) over.push(`${l.sku}: ${num(q)} coming back, In/Out shows ${num(rtLeftSent(l))} sent`);
+    items.push({ sheet_row: l.sheet_row, qty: q, reason: s.reason || "", note: (s.note || "").trim() });
+  }
+  if (!items.length) probs.push("Tick the items that are coming back.");
+  if (probs.length) { rrMsg("rt_msg", probs.map(esc).join("<br>"), "err"); return; }
+  if (over.length && !confirm(`More is coming back than In/Out shows as sent:\n\n${over.join("\n")}\n\nSave the return anyway?`)) return;
+  const btn = $("rt_save"); btn.disabled = true; btn.textContent = "Saving…";
+  try {
+    const d = await api("/returns", jsonPost({ request_id: rtRid, order_number: rt.order_number, items, note: $("rt_note").value.trim() }));
+    const r = d.return;
+    rtRid = newId(); $("rt_note").value = "";
+    await rtLoad(r.order_number);
+    rrMsg("rt_msg", `Saved: the return of <b>${esc(r.order_number)}</b> (${r.items.map((it) => `${esc(it.sku)} × ${num(it.qty)}`).join(", ")}) is
+      <b>In transit</b>. Nothing was written to the sheets yet: when the goods reach the store, press <b>Received</b> in the list below.`, "ok");
+    $("rt_state").value = "transit"; rtLoadList();
+  } catch (e) { rrMsg("rt_msg", esc(e.message), "err"); }
+  finally { btn.disabled = false; btn.textContent = "Save return · In transit"; }
+});
+// the list of returns
+async function rtLoadList() {
+  try {
+    const d = await api(`/returns?status=${$("rt_state").value}&q=${encodeURIComponent($("rt_lq").value.trim())}`);
+    rtList = d.returns; rtRenderList();
+  } catch (e) { $("rt_list").innerHTML = `<tr><td colspan="7" class="hint">Could not load: ${esc(e.message)}</td></tr>`; }
+}
+function rtRenderList() {
+  $("rt_list").innerHTML = rtList.map((r) => {
+    const st = r.status === "received"
+      ? `<span class="chip ok">✓ Received</span><div class="sup">${fmtDate(r.received_date)} · ${esc(r.received_by)} · In/Out rows ${rrRows(r)}</div>`
+      : r.status === "cancelled" ? `<span class="chip grey">✕ Cancelled</span><div class="sup">${esc(r.cancelled_by)}${r.cancel_note ? ": " + esc(r.cancel_note) : ""}</div>`
+      : r.maybe_written ? `<span class="chip bad">No answer from the sheet</span><div class="sup">Press Received again: it can't be written twice.</div>`
+      : `<span class="chip dym">🚚 In transit</span>` + (r.error ? `<div class="sup" style="color:var(--bad)">Last try: ${esc(r.error)}</div>` : "");
+    const acts = (["transit", "receiving"].includes(r.status) ? `<button class="primary" data-rtrecv="${r.id}">Received</button> ` : "") +
+      (r.status === "transit" ? `<button data-rtcancel="${r.id}">Cancel</button> ` : "") +
+      (r.status !== "cancelled" ? `<button data-rtrep="${r.id}" title="Send the client replacement items for this return">Create replacement ›</button>` : "");
+    const items = r.items.map((it) => `<div><b>${esc(it.sku)}</b> × ${num(it.qty)} <span class="hint">${esc(it.reason_text)}${it.note ? ": " + esc(it.note) : ""}</span></div>`).join("");
+    return `<tr><td style="white-space:nowrap">${fmtDate(r.created_at)} ${timeOf(r.created_at)}<div class="sup">${esc(r.created_by)}</div></td>
+      <td><b>${esc(r.order_number)}</b><div class="sup">${esc(r.po_number)}</div></td><td>${esc(r.customer)}</td>
+      <td>${items}${r.note ? `<div class="sup">${esc(r.note)}</div>` : ""}</td><td class="num">${rs(r.value)}</td><td>${st}</td>
+      <td style="white-space:nowrap">${acts}</td></tr>`;
+  }).join("") || `<tr><td colspan="7" class="hint">No returns here.</td></tr>`;
+}
+$("rt_state").addEventListener("input", rtLoadList);
+$("rt_lq").addEventListener("input", () => { clearTimeout(rtTimer); rtTimer = setTimeout(rtLoadList, 300); });
+// Received: the date (and, if needed, the client's name as the Local Purchase form lists it), then the In rows
+function rtRecvOpen(id, parties, party) {
+  const r = rtList.find((x) => x.id === id);
+  if (!r) return;
+  $("rt_recv").dataset.id = id;
+  $("rt_recv").innerHTML = `<b>Received: the return of ${esc(r.order_number)}</b> (${esc(r.customer)})
+    <div class="hint">These go <b>In</b> to In/Out (Manual)1 with P.O. NUMBER <b>${esc(r.ref)}</b>: ${r.items.map((it) => `${esc(it.sku)} × ${num(it.qty)}`).join(", ")}.</div>
+    <div class="bar" style="margin-top:8px;align-items:flex-end">
+      <label>Date received<br><input type="date" id="rt_rdate" class="po-in" style="margin:0" value="${r.received_date || todayISO()}" max="${todayISO()}"${r.maybe_written ? " disabled" : ""}></label>
+      ${parties ? `<label>Client as the Local Purchase form lists it<br><input id="rt_rparty" class="po-in" list="rt_rparties" autocomplete="off" style="margin:0;min-width:280px">
+        <datalist id="rt_rparties">${parties.map((p) => `<option value="${esc(p)}">`).join("")}</datalist></label>` : ""}
+      <button class="primary" id="rt_rgo">Write the In rows</button> <button id="rt_rno">Not now</button>
+    </div>
+    ${parties ? `<div class="warn" style="margin-top:6px">"${esc(party)}" is not in the Local Purchase form's Client / Party Name list: pick the same client
+      from the list (or add the client to that list first).</div>` : ""}
+    ${r.maybe_written ? `<div class="warn" style="margin-top:6px">The last try got no answer: the same rows are sent again with the same date (never written twice).</div>` : ""}`;
+  $("rt_recv").hidden = false;
+  $("rt_recv").scrollIntoView({ block: "nearest" });
+}
+$("rt_recv").addEventListener("click", async (e) => {
+  if (e.target.id === "rt_rno") { $("rt_recv").hidden = true; return; }
+  if (e.target.id !== "rt_rgo") return;
+  const id = +$("rt_recv").dataset.id, btn = e.target, party = $("rt_rparty") ? $("rt_rparty").value.trim() : "";
+  if ($("rt_rparty") && !party) { $("rt_rparty").focus(); return; }
+  btn.disabled = true; btn.textContent = "Writing…";
+  try {
+    const d = await api(`/returns/${id}/receive`, jsonPost({ date: $("rt_rdate").value || null, party }));
+    if (d.status === "party_not_in_list") { rtRecvOpen(id, d.parties, d.party); return; }
+    const r = d.return;
+    $("rt_recv").hidden = true;
+    rrMsg("rt_msg", `Received: <b>${esc(r.order_number)}</b>, ${r.items.length} item${r.items.length === 1 ? "" : "s"} went In to In/Out (Manual)1
+      (rows ${rrRows(r)}, P.O. NUMBER ${esc(r.ref)}). The stock shows it after the next read (a minute).${r.warning ? `<br>${esc(r.warning)}` : ""}`, r.warning ? "warn" : "ok");
+    rtLoadList(); if (rt && rt.order_number === r.order_number) rtLoad(r.order_number, true);
+  } catch (err) { rrMsg("rt_msg", esc(err.message), "err"); $("rt_recv").hidden = true; rtLoadList(); }
+  finally { btn.disabled = false; btn.textContent = "Write the In rows"; }
+});
+$("rt_list").addEventListener("click", async (e) => {
+  const rv = e.target.closest("[data-rtrecv]");
+  if (rv) { rtRecvOpen(+rv.dataset.rtrecv); return; }
+  const rc = e.target.closest("[data-rtcancel]");
+  if (rc) {
+    const r = rtList.find((x) => x.id === +rc.dataset.rtcancel);
+    const note = prompt(`Cancel the return of ${r.order_number}? Nothing was written to the sheets for it.\n\nWhy (optional):`, "");
+    if (note === null) return;
+    try { await api(`/returns/${r.id}/cancel`, jsonPost({ note })); rrMsg("rt_msg", `The return of <b>${esc(r.order_number)}</b> was cancelled.`, "ok"); }
+    catch (err) { rrMsg("rt_msg", esc(err.message), "err"); }
+    rtLoadList(); if (rt && rt.order_number === r.order_number) rtLoad(r.order_number, true);
+    return;
+  }
+  const rr = e.target.closest("[data-rtrep]");
+  if (rr) { const r = rtList.find((x) => x.id === +rr.dataset.rtrep); openWorkTab("sales", "rep"); rpLoad(r.order_number, r); window.scrollTo(0, 0); }
+});
+
+// ---- Replacement Order
+function openRep() { rpLoadList(); if (!rp) setTimeout(() => $("rp_q").focus(), 0); }
+async function rpFetch() {
+  const q = $("rp_q").value.trim();
+  if (!q) { $("rp_q").focus(); return; }
+  try { await rrFind(q, $("rp_pick"), $("rp_picks"), (o) => rpLoad(o)); } catch (e) { rrMsg("rp_msg", esc(e.message), "err"); }
+}
+// from an order: its items, quantity empty (type what goes); from a return: the returned items and quantities
+async function rpLoad(order, ret) {
+  rrMsg("rp_msg", ""); $("rp_fetch").disabled = true;
+  try {
+    rp = await api(`/returns/order?order=${encodeURIComponent(order)}`);
+    $("rp_q").value = rp.order_number; $("rp_pick").hidden = true;
+    rpRid = newId(); rpRet = ret || null; rpChange = null;
+    const info = Object.fromEntries(rp.lines.map((l) => [l.sku.toUpperCase(), l]));
+    rpLines = ret ? ret.items.map((it) => ({ sku: it.sku, was_sku: it.sku, part_number: it.part_number, description: it.description,
+        stock: info[it.sku.toUpperCase()]?.stock, qty: String(it.qty), unit_price: it.unit_price == null ? "" : String(it.unit_price), note: "" }))
+      : rp.lines.filter((l) => !l.cancelled).map((l) => ({ sku: l.sku, was_sku: l.sku, part_number: l.part_number, description: l.description,
+        stock: l.stock, qty: "", unit_price: l.unit_price == null ? "" : String(l.unit_price), note: "" }));
+    $("rp_date").value = todayISO(); $("rp_date").max = todayISO(); $("rp_note").value = ""; $("rp_client").value = ""; $("rp_clienthint").textContent = "";
+  } catch (e) { rp = null; rrMsg("rp_msg", esc(e.message), "err"); }
+  finally { $("rp_fetch").disabled = false; }
+  rpRender();
+}
+function rpRender() {
+  const on = !!rp;
+  $("rp_head").hidden = $("rp_form").hidden = !on;
+  if (!on) return;
+  $("rp_head").innerHTML = rrHead(rp);
+  $("rp_from").innerHTML = rpRet ? `For the return saved ${fmtDate(rpRet.created_at)} (${rpRet.items.map((it) => `${esc(it.sku)} × ${num(it.qty)} ${esc(it.reason_text)}`).join(", ")}):
+      change the SKU with <b>change</b> if the right part is another item.`
+    : "The order's items: type the quantity to send for each item that goes again; <b>change</b> sends another item instead (the right part).";
+  $("rp_rows").innerHTML = rpLines.map((l, i) => `<tr${rpChange === i ? ' style="background:var(--soft)"' : ""}><td>${i + 1}</td>
+    <td style="white-space:nowrap"><b>${esc(l.sku)}</b> <button data-rpchg="${i}" style="padding:1px 8px;font-size:12px" title="Send another item instead">change</button></td>
+    <td>${esc(l.part_number || "")}<div class="hint">${esc(l.description || "")}</div></td>
+    <td>${l.was_sku && l.was_sku !== l.sku ? `<span class="chip dym">instead of ${esc(l.was_sku)}</span>` : ""}</td>
+    <td class="num">${l.stock == null ? "" : num(l.stock)}</td>
+    <td><input class="po-in num" data-rpqty="${i}" value="${esc(l.qty)}" inputmode="decimal" style="width:80px;margin:0"></td>
+    <td><input class="po-in num" data-rpprice="${i}" value="${esc(l.unit_price)}" inputmode="decimal" style="width:100px;margin:0"></td>
+    <td><input class="po-in" data-rpnote="${i}" value="${esc(l.note)}" maxlength="200" style="min-width:140px;margin:0" placeholder="optional"></td>
+    <td><button data-rpdel="${i}" title="Remove this row">✕</button></td></tr>`).join("")
+    || `<tr><td colspan="9" class="hint">No items: add them below.</td></tr>`;
+  rpSum();
+}
+const rpGoing = () => rpLines.filter((l) => String(l.qty).trim() !== "" && Number(cleanNum(l.qty)) > 0);
+function rpSum() { const n = rpGoing().length; $("rp_sum").textContent = n ? `${n} item${n === 1 ? "" : "s"} to send · P.O. NUMBER REPLACE-${rp.order_number}` : "Type the quantity of what goes."; }
+bdFinder($("rp_add"), $("rp_addres"), (p) => {
+  if (rpChange != null && rpLines[rpChange]) {
+    const l = rpLines[rpChange];
+    Object.assign(l, { was_sku: l.was_sku || l.sku, sku: p.sku, part_number: p.part_number, description: p.description || "", stock: p.stock });
+  } else rpLines.push({ sku: p.sku, was_sku: "", part_number: p.part_number, description: p.description || "", stock: p.stock, qty: "1", unit_price: "", note: "" });
+  rpChange = null; $("rp_add").placeholder = "＋ Add an item to send: SKU, part no. or name";
+  rpRender();
+});
+$("rp_rows").addEventListener("click", (e) => {
+  const c = e.target.closest("[data-rpchg]");
+  if (c) { rpChange = +c.dataset.rpchg; $("rp_add").placeholder = `Send instead of ${rpLines[rpChange].sku}: type the SKU, part no. or name`; rpRender(); $("rp_add").focus(); return; }
+  const d = e.target.closest("[data-rpdel]");
+  if (d) { rpLines.splice(+d.dataset.rpdel, 1); rpChange = null; rpRender(); }
+});
+$("rp_rows").addEventListener("input", (e) => {
+  const t = e.target;
+  if (t.dataset.rpqty != null) { rpLines[+t.dataset.rpqty].qty = t.value; rpSum(); }
+  if (t.dataset.rpprice != null) rpLines[+t.dataset.rpprice].unit_price = t.value;
+  if (t.dataset.rpnote != null) rpLines[+t.dataset.rpnote].note = t.value;
+});
+$("rp_fetch").addEventListener("click", rpFetch);
+$("rp_q").addEventListener("keydown", (e) => { if (e.key === "Enter") rpFetch(); });
+$("rp_picks").addEventListener("click", (e) => { const r = e.target.closest("tr[data-order]"); if (r) rpLoad(r.dataset.order); });
+$("rp_clear").addEventListener("click", () => { rp = null; rpRet = null; rpLines = []; rpRid = newId(); $("rp_q").value = ""; $("rp_pick").hidden = true; rrMsg("rp_msg", ""); rpRender(); $("rp_q").focus(); });
+$("rp_save").addEventListener("click", async () => {
+  if (!rp) return;
+  const going = rpGoing(), probs = [];
+  if (!going.length) probs.push("Type the quantity to send for at least one item.");
+  for (const l of going) {
+    const pr = String(l.unit_price).trim();
+    if (pr !== "" && !(Number(cleanNum(pr)) >= 0)) probs.push(`${l.sku}: the unit price is not a number.`);
+  }
+  if (probs.length) { rrMsg("rp_msg", probs.map(esc).join("<br>"), "err"); return; }
+  const items = going.map((l) => ({ sku: l.sku, was_sku: l.was_sku && l.was_sku !== l.sku ? l.was_sku : "", qty: Number(cleanNum(l.qty)),
+    unit_price: String(l.unit_price).trim() === "" ? null : Number(cleanNum(l.unit_price)), note: (l.note || "").trim() }));
+  if (!confirm(`Send this replacement for ${rp.order_number}?\n\n${items.map((it) => `${it.sku} × ${it.qty}${it.was_sku ? ` (instead of ${it.was_sku})` : ""}`).join("\n")}\n\n` +
+      `${items.length} Out row${items.length === 1 ? "" : "s"} go to In/Out (Manual)1 with P.O. NUMBER REPLACE-${rp.order_number}.`)) return;
+  const btn = $("rp_save"); btn.disabled = true; btn.textContent = "Sending…";
+  try {
+    const d = await api("/replacements", jsonPost({ request_id: rpRid, order_number: rp.order_number, return_id: rpRet ? rpRet.id : null, items,
+      date: $("rp_date").value || null, note: $("rp_note").value.trim(), sheet_client: $("rp_client").value.trim() }));
+    if (d.status === "client_not_in_list") {
+      $("rp_clients").innerHTML = (d.clients || []).map((c) => `<option value="${esc(c)}">`).join("");
+      $("rp_clienthint").textContent = `"${d.client}" is not in the client list of column K of In/Out: pick the client's name from the list, then press Send again.`;
+      $("rp_client").focus(); return;
+    }
+    const r = d.replacement;
+    rrMsg("rp_msg", `Sent: replacement for <b>${esc(r.order_number)}</b>, ${r.items.map((it) => `${esc(it.sku)} × ${num(it.qty)}`).join(", ")}: Out rows ${rrRows(r)} of
+      In/Out (Manual)1, P.O. NUMBER ${esc(r.ref)}.${r.warning ? `<br>${esc(r.warning)}` : ""}`, r.warning ? "warn" : "ok");
+    rp = null; rpRet = null; rpLines = []; rpRid = newId(); $("rp_q").value = ""; rpRender(); rpLoadList();
+  } catch (e) {
+    if (/already used for other items/.test(e.message)) rpRid = newId();   // the server asked for a new form
+    rrMsg("rp_msg", esc(e.message), "err"); rpLoadList();
+  } finally { btn.disabled = false; btn.textContent = "Send replacement · Out rows"; }
+});
+async function rpLoadList() {
+  try {
+    rpList = (await api(`/replacements?q=${encodeURIComponent($("rp_lq").value.trim())}`)).replacements;
+    $("rp_list").innerHTML = rpList.map((r) => `<tr><td style="white-space:nowrap">${fmtDate(r.created_at)} ${timeOf(r.created_at)}<div class="sup">${esc(r.created_by)}</div></td>
+      <td><b>${esc(r.order_number)}</b><div class="sup">${esc(r.ref)}</div></td><td>${esc(r.customer)}</td>
+      <td>${r.items.map((it) => `<div><b>${esc(it.sku)}</b> × ${num(it.qty)}${it.was_sku ? ` <span class="hint">instead of ${esc(it.was_sku)}</span>` : ""}</div>`).join("")}${r.note ? `<div class="sup">${esc(r.note)}</div>` : ""}</td>
+      <td>${rrRows(r)}<div class="sup">${fmtDate(r.rep_date)}</div></td>
+      <td>${r.status === "sent" ? `<span class="chip ok">✓ Sent</span>` : `<span class="chip bad">Not sent</span><div class="sup">${esc(r.error || "")}</div>`}</td></tr>`).join("")
+      || `<tr><td colspan="6" class="hint">No replacements yet.</td></tr>`;
+  } catch (e) { $("rp_list").innerHTML = `<tr><td colspan="6" class="hint">Could not load: ${esc(e.message)}</td></tr>`; }
+}
+$("rp_lq").addEventListener("input", () => { clearTimeout(rpTimer); rpTimer = setTimeout(rpLoadList, 300); });
 
 // ---------- Sheets page: the copies of the Google Sheets (view-only) + what changed in them ----------
 let shv = { tab: "orderlog", sort: "", dir: "", filters: {}, rows: [], total: 0, seq: 0, cols: [] }, shvTimer = null;

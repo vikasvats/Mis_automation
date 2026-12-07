@@ -193,6 +193,44 @@ API: `GET /orders/clients`, `POST /orders`, `POST /orders/{id}/send` (Retry / Pu
 **Optional password:** in Apps Script, open **Project Settings → Script Properties** and add `PLATFORM_TOKEN` with a long random value. Put the same value in
 `.env` as `ORDER_SCRIPT_TOKEN`. Without it, anyone who has the web app link can add rows.
 
+## Return Order and Replacement Order
+
+These two tabs come after **Picklist** on the **Sales Order** page. **Recent orders punched here** has **Return ›** and
+**Create replacement ›** buttons on every order that has goods sent. Any staff login can use them. The code is in
+[app/returns.py](app/returns.py).
+
+**Return Order:** goods coming back from the client.
+1. Find the order by order no. or PO number.
+2. Tick the items coming back, type the qty, and choose a reason: Wrong part / SKU, Extra quantity sent,
+   Damaged / defective, Client cancelled / not needed, or Other (with a note).
+3. **Save** puts the return **In transit**. It is saved on the platform only: nothing goes to the sheets and stock
+   doesn't change.
+4. When the goods reach the store, press **Received**. This appends one **In** row per item to In/Out (Manual)1 through the
+   Local Purchase form's script, with P.O. NUMBER `RETURN-AEE/ORD/766`, the client in column K and the order's unit price.
+   The client must be in that form's Client / Party Name list; if it isn't, the page asks you to choose the name from that list.
+
+**Limits:** the qty can't be more than was ordered minus earlier returns. If In/Out shows less was sent, the page asks
+you to confirm. A return can only be cancelled while it is in transit.
+
+**Replacement Order:** goods sent to the client again, free against the old order. It gets no new order number and adds
+nothing to Order_Log.
+1. Start it from an order, or from a return with **Create replacement ›**, which fills in the returned items.
+2. To send another item instead (the right part), press **change**.
+3. **Send** appends one **Out** row per item to In/Out (Manual)1 through the PICKLIST sheet's script, like a picklist, with
+   P.O. NUMBER `REPLACE-AEE/ORD/766`.
+
+**How the dashboard counts these rows:**
+- Out rows whose J starts with `REPLACE-` never count as delivering an order.
+- In and Out rows whose J starts with `RETURN` or `REPLAC` are never a purchase or a "last supplier", whether the platform
+  wrote them or staff typed them, e.g. "RETURN" or "REPLACMENT".
+- The Accounts lists still show them, because they may need a Tally entry.
+
+**Retries are safe:** every save carries a request id, so a retry after a lost answer never writes rows twice.
+
+API: `GET /returns/order?order=`, `GET /returns`, `POST /returns`, `POST /returns/{id}/receive`, `POST /returns/{id}/cancel`,
+`GET /replacements`, `POST /replacements`, `GET /returns/by-order?orders=`.
+The tables `order_returns` and `order_replacements` are created by migration 040: run `python -m app.migrate`.
+
 ## Database backup
 
 [scripts/backup-db.ps1](scripts/backup-db.ps1) dumps the database to `D:\Ims_automations_backups\db`. It keeps the newest 14 and checks

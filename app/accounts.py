@@ -54,7 +54,7 @@ def _sales(conn, since: date) -> list[dict[str, Any]]:
         ORDER BY m.move_date DESC, m.sheet_row""", (since,)).fetchall()
     groups: dict[str, dict[str, Any]] = {}
     for r in rows:
-        if not_a_supplier(r["party"], r["ref"]):
+        if not_a_supplier(r["party"], r["ref"], returns_too=True):
             continue   # stock correction, transfers, kit rows (BOM) ... are not sales
         ref = (r["ref"] or "").strip()
         inv = (r["invoice_no"] or "").strip()

@@ -51,10 +51,19 @@ def kit_row(ref: str | None, party: str | None = None) -> bool:
     return bool(KIT_ROW.match(ref or "") or KIT_ROW.match(party or ""))
 
 
-def not_a_supplier(party: str | None, ref: str | None = None) -> bool:
+# A return or a replacement by its P.O. NUMBER (column J): the platform writes RETURN-AEE/ORD/766 (goods back In) and
+# REPLACE-AEE/ORD/766 (sent again, free); staff type "RETURN", "Return from ...", "REPLACEMENT", "REPLACMENT" ...
+RETURN_OR_REPLACE_REF = re.compile(r"^\s*(RETURN|REPLAC)", re.I)
+PLATFORM_REPLACE_REF = re.compile(r"^\s*REPLACE-", re.I)
+
+
+def not_a_supplier(party: str | None, ref: str | None = None, returns_too: bool = False) -> bool:
     """An In row from this party is not a purchase: no supplier invoice, not a 'last supplier', not 'came in'.
-    Also every kit row (ref or party "BOM" / "REVERSE BOM"). Out rows: not a sale either."""
-    return party_key(party or "") in NOT_SUPPLIERS or bool(NOT_PURCHASE.search(party or "")) or kit_row(ref, party)
+    Also every kit row (ref or party "BOM" / "REVERSE BOM") and every return / replacement (ref RETURN... / REPLAC...:
+    a client's goods coming back are not bought from the client). Out rows: not a sale either.
+    returns_too=True (the Accounts lists): returns / replacements stay listed (they may still need a Tally entry)."""
+    return (party_key(party or "") in NOT_SUPPLIERS or bool(NOT_PURCHASE.search(party or "")) or kit_row(ref, party)
+            or (not returns_too and bool(RETURN_OR_REPLACE_REF.match(ref or ""))))
 
 
 class DashboardError(RuntimeError):
@@ -407,7 +416,9 @@ def _order_lines(conn) -> list[dict[str, Any]]:
     outs = [o for o in conn.execute("""SELECT sku, move_date, qty, ref, party, invoice_no FROM stock_moves
                                        WHERE source = 'manual' AND direction = 'Out' AND qty > 0
                                        ORDER BY move_date NULLS LAST, sheet_row""").fetchall()
-            if not kit_row(o["ref"], o["party"])]   # a kit's child items going Out ("BOM") are not sent to the client
+            # a kit's child items going Out ("BOM") are not sent to the client; a replacement from the platform
+            # (REPLACE-AEE/ORD/766) is shown on its order, it never counts as delivering an order
+            if not kit_row(o["ref"], o["party"]) and not PLATFORM_REPLACE_REF.match(o["ref"] or "")]
     # One invoice = one dispatch: rows of an invoice without a PO number take the PO written on its other rows
     # (only when that invoice carries exactly one PO / enquiry number).
     inv_refs: dict[str, set[str]] = defaultdict(set)

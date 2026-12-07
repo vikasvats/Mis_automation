@@ -477,7 +477,7 @@ def purchases(conn, q: str = "", days: int | None = 90, limit: int = 150) -> lis
     words = [w for w in (q or "").upper().split() if w]
     groups: dict[tuple, dict[str, Any]] = {}
     for r in rows:
-        if not_a_supplier(r["party"], r["ref"]):
+        if not_a_supplier(r["party"], r["ref"], returns_too=True):   # a client's return may still need a Tally entry
             continue
         inv = (r["invoice_no"] or "").strip() or (r["ref"] or "").strip()
         need = not (r["invoice_no"] or "").strip() and (not (r["ref"] or "").strip() or bool(re.match(r"\s*NEED\s*INV", r["ref"], re.I)))
