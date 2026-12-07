@@ -16,7 +16,6 @@ import json
 import logging
 import os
 import re
-from typing import Any
 
 from app.extraction import ExtractionError, _gemini_client, ai_available, gemini_model, reader_mode
 from app.search import bulk_search

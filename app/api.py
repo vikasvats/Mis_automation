@@ -1286,7 +1286,7 @@ async def pricelists_preview(party: str = Form(...), file: UploadFile = File(...
         raise HTTPException(status_code=exc.status_code, detail=str(exc))
 
 
-class PriceRowIn(BaseModel):
+class PriceListRowIn(BaseModel):
     sku: str = Field(max_length=60)
     rate: str | float
     client_part: str = Field(default="", max_length=80)
@@ -1294,7 +1294,7 @@ class PriceRowIn(BaseModel):
 
 class PriceSaveIn(BaseModel):
     party: str = Field(max_length=200)
-    rows: list[PriceRowIn] = Field(max_length=2000)
+    rows: list[PriceListRowIn] = Field(max_length=2000)
     valid_until: str | None = Field(default=None, max_length=20)
     source: str = Field(default="typed", max_length=120)
 

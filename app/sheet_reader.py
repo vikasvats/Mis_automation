@@ -12,7 +12,6 @@ import csv
 import datetime as dt
 import io
 import logging
-import re
 from typing import Any
 
 from app.config import get_settings
