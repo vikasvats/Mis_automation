@@ -194,6 +194,12 @@ API: `GET /orders/clients`, `POST /orders`, `POST /orders/{id}/send` (Retry / Pu
 [scripts/backup-db.ps1](scripts/backup-db.ps1) dumps the database to `D:\Ims_automations_backups\db`. It keeps the newest 14 and checks
 each dump can be read back. The log is in `backup.log` in the same folder. Restore instructions are at the top of the script.
 
+**VPS backups, copied off the server:** [scripts/pull-vps-backup.ps1](scripts/pull-vps-backup.ps1) runs daily from Task Scheduler
+("AEE VPS backup copy", 10:00, or as soon as the PC is on). It downloads the VPS's nightly dumps to
+`D:\Ims_automations_backups\vps-db`, checks each one's SHA-256 against the VPS, keeps the newest 14, and logs to
+`copy.log` there (with a warning when the VPS's newest backup is over 2 days old). It uses the `aee-vps-backup` SSH entry,
+whose key can only list and download the dumps.
+
 ## Connecting the Google Sheet
 
 The import is **read-only** in both modes. It only sends GET requests and can never change the sheet.
