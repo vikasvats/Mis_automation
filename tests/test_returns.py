@@ -34,7 +34,7 @@ def test_order_view(data):
 
 def test_return_in_transit_then_received(data):
     ae1 = rows_of(data)["AE1"]["sheet_row"]
-    base = {"order_number": "AEE/ORD/1", "request_id": rid(), "note": "by VRL, LR 5521"}
+    base = {"order_number": "AEE/ORD/1", "request_id": rid(), "transport": " VRL  Logistics ", "lr_no": "5521", "note": "2 boxes"}
     # checks: nothing is saved
     with pytest.raises(rt.ReturnError, match="choose the reason"):
         rt.save_return(data, {**base, "items": [{"sheet_row": ae1, "qty": 3, "reason": ""}]}, "ramesh")
@@ -53,6 +53,9 @@ def test_return_in_transit_then_received(data):
     assert (r["status"], r["status_text"], r["ref"], r["created_by"]) == ("transit", "In transit", "RETURN-AEE/ORD/1", "ramesh")
     assert r["items"][0] | {} == {**r["items"][0], "sku": "AE1", "qty": 3, "unit_price": 10, "reason_text": "Wrong part / SKU"}
     assert r["value"] == 30
+    assert (r["transport"], r["lr_no"], r["note"]) == ("VRL Logistics", "5521", "2 boxes")
+    assert [x["id"] for x in rt.list_returns(data, q="5521")] == [r["id"]]   # found by the LR number
+    assert [x["id"] for x in rt.list_returns(data, q="vrl")] == [r["id"]]
     again = rt.save_return(data, {**base, "items": [{"sheet_row": ae1, "qty": 3, "reason": "wrong_part"}]}, "ramesh")
     assert again["already"] and again["return"]["id"] == r["id"]            # a double click saves once
     assert rows_of(data)["AE1"]["can_return"] == 7                          # 10 - 3 on a return

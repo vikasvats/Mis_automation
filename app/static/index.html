@@ -996,8 +996,13 @@
         <th>Unit price</th><th>Ordered</th><th>Sent</th><th>Returned</th><th>Qty coming back</th><th>Reason · note</th></tr></thead>
       <tbody id="rt_rows"></tbody></table></div>
     <div class="bar" id="rt_savebox" hidden style="margin-top:10px">
-      <input id="rt_note" class="po-in" autocomplete="off" maxlength="300" placeholder="Transport / LR no. / note (optional)"
-             style="flex:1 1 300px;max-width:440px;margin:0">
+      <input id="rt_transport" class="po-in" autocomplete="off" maxlength="100" list="rt_transports" placeholder="Transport (optional)"
+             title="The courier / lorry company bringing the goods back" style="flex:1 1 170px;max-width:240px;margin:0">
+      <datalist id="rt_transports"></datalist>
+      <input id="rt_lr" class="po-in" autocomplete="off" maxlength="60" placeholder="LR no. (optional)"
+             title="The LR / docket / AWB number" style="flex:1 1 130px;max-width:180px;margin:0">
+      <input id="rt_note" class="po-in" autocomplete="off" maxlength="300" placeholder="Note (optional)"
+             style="flex:1 1 200px;max-width:320px;margin:0">
       <button id="rt_save" class="primary">Save return · In transit</button>
       <span class="hint" id="rt_sum"></span>
     </div>
@@ -8263,7 +8268,7 @@ async function rtLoad(order, keepMsg) {   // keepMsg: a "Received" / "cancelled"
   $("rt_fetch").disabled = true;
   try {
     const d = await api(`/returns/order?order=${encodeURIComponent(order)}`);
-    if (!rt || rt.order_number !== d.order_number) { rtRid = newId(); $("rt_note").value = ""; }
+    if (!rt || rt.order_number !== d.order_number) { rtRid = newId(); rtClearBoxes(); }
     rt = { ...d, sel: {} }; $("rt_q").value = rt.order_number; $("rt_pick").hidden = true;
   } catch (e) { rt = null; rrMsg("rt_msg", esc(e.message), "err"); }
   finally { $("rt_fetch").disabled = false; }
@@ -8298,7 +8303,8 @@ function rtSum() {
 $("rt_fetch").addEventListener("click", rtFetch);
 $("rt_q").addEventListener("keydown", (e) => { if (e.key === "Enter") rtFetch(); });
 $("rt_picks").addEventListener("click", (e) => { const r = e.target.closest("tr[data-order]"); if (r) rtLoad(r.dataset.order); });
-$("rt_clear").addEventListener("click", () => { rt = null; rtRid = newId(); $("rt_q").value = ""; $("rt_note").value = ""; $("rt_pick").hidden = true; rrMsg("rt_msg", ""); rtRender(); $("rt_q").focus(); });
+function rtClearBoxes() { $("rt_transport").value = ""; $("rt_lr").value = ""; $("rt_note").value = ""; }
+$("rt_clear").addEventListener("click", () => { rt = null; rtRid = newId(); $("rt_q").value = ""; rtClearBoxes(); $("rt_pick").hidden = true; rrMsg("rt_msg", ""); rtRender(); $("rt_q").focus(); });
 $("rt_rows").addEventListener("change", (e) => {
   const t = e.target;
   if (t.dataset.rttick != null) {
@@ -8336,9 +8342,10 @@ $("rt_save").addEventListener("click", async () => {
   if (over.length && !confirm(`More is coming back than In/Out shows as sent:\n\n${over.join("\n")}\n\nSave the return anyway?`)) return;
   const btn = $("rt_save"); btn.disabled = true; btn.textContent = "Saving…";
   try {
-    const d = await api("/returns", jsonPost({ request_id: rtRid, order_number: rt.order_number, items, note: $("rt_note").value.trim() }));
+    const d = await api("/returns", jsonPost({ request_id: rtRid, order_number: rt.order_number, items,
+      transport: $("rt_transport").value.trim(), lr_no: $("rt_lr").value.trim(), note: $("rt_note").value.trim() }));
     const r = d.return;
-    rtRid = newId(); $("rt_note").value = "";
+    rtRid = newId(); rtClearBoxes();
     await rtLoad(r.order_number);
     rrMsg("rt_msg", `Saved: the return of <b>${esc(r.order_number)}</b> (${r.items.map((it) => `${esc(it.sku)} × ${num(it.qty)}`).join(", ")}) is
       <b>In transit</b>. Nothing was written to the sheets yet: when the goods reach the store, press <b>Received</b> in the list below.`, "ok");
@@ -8354,6 +8361,11 @@ async function rtLoadList() {
   } catch (e) { $("rt_list").innerHTML = `<tr><td colspan="7" class="hint">Could not load: ${esc(e.message)}</td></tr>`; }
 }
 function rtRenderList() {
+  // the transports used before, offered in the Transport box (typing a new one is fine)
+  const seen = new Map();
+  for (const r of rtList) if (r.transport && !seen.has(r.transport.toLowerCase())) seen.set(r.transport.toLowerCase(), r.transport);
+  for (const t of seen.values()) if (![...$("rt_transports").options].some((o) => o.value.toLowerCase() === t.toLowerCase()))
+    $("rt_transports").insertAdjacentHTML("beforeend", `<option value="${esc(t)}">`);
   $("rt_list").innerHTML = rtList.map((r) => {
     const st = r.status === "received"
       ? `<span class="chip ok">✓ Received</span><div class="sup">${fmtDate(r.received_date)} · ${esc(r.received_by)} · In/Out rows ${rrRows(r)}</div>`
@@ -8367,7 +8379,7 @@ function rtRenderList() {
     const items = r.items.map((it) => `<div><b>${esc(it.sku)}</b> × ${num(it.qty)} <span class="hint">${esc(it.reason_text)}${it.note ? ": " + esc(it.note) : ""}</span></div>`).join("");
     return `<tr><td style="white-space:nowrap">${fmtDate(r.created_at)} ${timeOf(r.created_at)}<div class="sup">${esc(r.created_by)}</div></td>
       <td><b>${esc(r.order_number)}</b><div class="sup">${esc(r.po_number)}</div></td><td>${esc(r.customer)}</td>
-      <td>${items}${r.note ? `<div class="sup">${esc(r.note)}</div>` : ""}</td><td class="num">${rs(r.value)}</td><td>${st}</td>
+      <td>${items}${r.transport || r.lr_no ? `<div class="sup">🚚 ${r.transport ? esc(r.transport) : ""}${r.transport && r.lr_no ? " · " : ""}${r.lr_no ? "LR " + esc(r.lr_no) : ""}</div>` : ""}${r.note ? `<div class="sup">${esc(r.note)}</div>` : ""}</td><td class="num">${rs(r.value)}</td><td>${st}</td>
       <td style="white-space:nowrap">${acts}</td></tr>`;
   }).join("") || `<tr><td colspan="7" class="hint">No returns here.</td></tr>`;
 }

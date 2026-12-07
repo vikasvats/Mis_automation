@@ -204,7 +204,8 @@ These two tabs come after **Picklist** on the **Sales Order** page. **Recent ord
 2. Tick the items coming back, type the qty, and choose a reason: Wrong part / SKU, Extra quantity sent,
    Damaged / defective, Client cancelled / not needed, or Other (with a note).
 3. **Save** puts the return **In transit**. It is saved on the platform only: nothing goes to the sheets and stock
-   doesn't change.
+   doesn't change. Transport, LR no. and Note are three separate (optional) boxes; the Returns list shows them and its
+   search finds a return by any of them.
 4. When the goods reach the store, press **Received**. This appends one **In** row per item to In/Out (Manual)1 through the
    Local Purchase form's script, with P.O. NUMBER `RETURN-AEE/ORD/766`, the client in column K and the order's unit price.
    The client must be in that form's Client / Party Name list; if it isn't, the page asks you to choose the name from that list.

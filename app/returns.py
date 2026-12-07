@@ -137,6 +137,7 @@ def ret_out(r) -> dict[str, Any]:
               "reason_text": REASONS.get(it.get("reason", ""), it.get("reason", ""))} for it in r["items"]]
     return {"id": r["id"], "kind": "return", "order_number": r["order_number"], "customer": r["customer"],
             "po_number": r["po_number"], "ref": return_ref(r["order_number"]), "items": items, "note": r["note"],
+            "transport": r["transport"], "lr_no": r["lr_no"],
             "status": r["status"], "status_text": STATUS_TEXT.get(r["status"], r["status"]),
             "created_by": r["created_by"], "created_at": r["created_at"].isoformat(),
             "received_date": r["received_date"].isoformat() if r["received_date"] else None,
@@ -236,10 +237,11 @@ def _save_return_locked(conn, data, o, by_row, raw, rid: str, user: str) -> dict
         items.append({"sheet_row": row, "sku": ln["sku"].upper(), "part_number": ln["part_number"] or "",
                       "description": ln["description"] or "", "qty": str(q),
                       "unit_price": None if ln["unit_price"] is None else str(ln["unit_price"]), "reason": reason, "note": note})
-    r = conn.execute("""INSERT INTO order_returns (order_number, customer, po_number, items, note, request_id, created_by)
-                        VALUES (%s, %s, %s, %s, %s, %s, %s) ON CONFLICT (request_id) DO NOTHING RETURNING *""",
+    r = conn.execute("""INSERT INTO order_returns (order_number, customer, po_number, items, note, transport, lr_no,
+                                                   request_id, created_by)
+                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) ON CONFLICT (request_id) DO NOTHING RETURNING *""",
                      (num, o["customer"] or "", o["po_number"] or "", json.dumps(items), _text(data.get("note"), 300),
-                      rid, user)).fetchone()
+                      _text(data.get("transport"), 100), _text(data.get("lr_no"), 60), rid, user)).fetchone()
     if r is None:   # the same request saved by another call (of another order) just now
         r = conn.execute("SELECT * FROM order_returns WHERE request_id = %s", (rid,)).fetchone()
         return {"status": "ok", "return": ret_out(r), "already": True}
@@ -340,8 +342,9 @@ def list_returns(conn, status: str = "", q: str = "", limit: int = 100) -> list[
         if status != "transit":
             args.append(status)
     if q.strip():
-        where.append("(order_number ILIKE %s OR po_number ILIKE %s OR customer ILIKE %s OR items::text ILIKE %s)")
-        args += [f"%{q.strip()}%"] * 4
+        where.append("(order_number ILIKE %s OR po_number ILIKE %s OR customer ILIKE %s OR items::text ILIKE %s"
+                     " OR transport ILIKE %s OR lr_no ILIKE %s OR note ILIKE %s)")
+        args += [f"%{q.strip()}%"] * 7
     rows = conn.execute(f"""SELECT * FROM order_returns {"WHERE " + " AND ".join(where) if where else ""}
                             ORDER BY (status IN ('transit', 'receiving')) DESC, id DESC LIMIT %s""",
                         (*args, max(1, min(limit, 300)))).fetchall()
