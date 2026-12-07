@@ -208,6 +208,13 @@ def parse(conn, raw_rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
             continue
         psku, _, pprob, pnote = _resolve(_text(r["parent_code"]), pname, by_sku, by_norm)
         csku, cands, cprob, cnote = _resolve(_text(r["child_code"]), cname, by_sku, by_norm)
+        if not csku and psku in cands:   # the name also matches the BOM product itself: never its own child item
+            cands = [c for c in cands if c != psku]
+            if not cands:
+                cprob = (f"{cname} only matches the BOM product itself ({psku}): write the child item's SKU in the sheet")
+            else:
+                cprob = (f"not clear: {', '.join(cands)} {'has' if len(cands) == 1 else 'have'} part no. {cname}… "
+                         f"(write the SKU with its make in the sheet)")
         qty = _num(r["qty"])
         problems = [p for p in ("parent: " + pprob if pprob else "", cprob, "" if qty and qty > 0 else "no quantity") if p]
         notes = [n for n in ("parent: " + pnote if pnote else "", cnote) if n]

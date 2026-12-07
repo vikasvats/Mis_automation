@@ -4613,13 +4613,15 @@ function bdRender() {
       ${e.locked ? "" : `<button type="button" id="bd_pclear">Change</button>`}</div>` : "";
   $("bd_pfind").hidden = !!p;
   $("bd_n").textContent = e.lines.length ? `(${e.lines.length})` : "";
+  // a BOM product is never offered as its own child item (the sheet's name can match the BOM product itself)
+  const candsOf = (l) => (l.candidates || []).filter((c) => !p || c.sku !== p.sku);
   $("bd_rows").innerHTML = e.lines.map((l, i) => `<tr><td>${i + 1}</td>
     <td>${l.sku ? `<b>${esc(l.sku)}</b>${bomTag(l.sku)}`
-      : !(l.candidates || []).length ? `<span class="chip bad">not in ITEM LIST</span>
-        <div class="sup" style="color:var(--bad)">"${esc(l.name || "")}": remove it (✕) and add the right item below</div>`
-      : `<select class="po-in" data-bdcand="${i}" style="width:auto"><option value="">choose the make…</option>${(l.candidates || []).map((c) =>
-          `<option value="${esc(c.sku)}">${esc(c.sku)} ${esc(c.make || "")}${c.stock != null ? " (stock " + num(c.stock) + ")" : ""}</option>`).join("")}</select>
-        <div class="sup" style="color:var(--warn)">not clear in the sheet: "${esc(l.name || "")}"</div>`}</td>
+      : !candsOf(l).length ? `<span class="chip bad">${(l.candidates || []).length ? "only the BOM product itself" : "not in ITEM LIST"}</span>
+        <div class="sup" style="color:var(--bad)">"${esc(l.name || "")}": remove it (✕) and add the right item below (＋ Add a child item)</div>`
+      : `<select class="po-in" data-bdcand="${i}" style="width:auto"><option value="">choose the make…</option>${candsOf(l).map((c) =>
+          `<option value="${esc(c.sku)}">${esc(c.sku)} ${esc(c.make || c.part_number || "")}${c.stock != null ? " (stock " + num(c.stock) + ")" : ""}</option>`).join("")}</select>
+        <div class="sup" style="color:var(--warn)">not clear in the sheet: "${esc(l.name || "")}". Not listed? Remove it (✕) and add the right item below</div>`}</td>
     <td>${esc(l.part_number || "")}<div class="hint">${esc(l.description || "")}${l.make ? " · " + esc(l.make) : ""}</div></td>
     <td class="num"><input class="po-in num" data-bdqty="${i}" value="${l.qty == null ? "" : esc(String(l.qty))}" inputmode="decimal" style="width:90px"></td>
     <td><input class="po-in" data-bdunit="${i}" value="${esc(l.unit || "")}" list="bd_units" placeholder="Nos" maxlength="20" style="width:80px"></td>

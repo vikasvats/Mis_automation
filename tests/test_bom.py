@@ -140,3 +140,20 @@ def test_can_make_adds_up_a_child_listed_twice_and_uses_exact_decimals(items):
     kit = bom.parents(items)[0]
     assert [c["enough_for"] for c in kit["children"]] == [3, 4, 4]   # 0.3 / 0.1 = 3 (not 2.999 -> 2)
     assert kit["can_make"] == 2                                     # AE3590: 9 in stock, 2 + 2 per kit
+
+
+def test_bom_product_is_never_its_own_child_candidate(items):
+    # the sheet's AE084 "14Y-71-00091.PIVOT.IND.BOM" had a child named "14Y-71-00091.PIVOT.IND": the only item whose
+    # part no. starts with that is AE084 itself, so Change BOM offered only the BOM product (2026-12-07)
+    product(items, "AE084", "14Y-71-00091.PIVOT.IND.BOM", "Complete Pivot Assy", "Indian")
+    product(items, "AE90", "6742-01-4540.KIT.BOM", "Filter kit")   # its child 6742-01-4540 also matches 2 real makes
+    items.commit()
+    rows = [["14Y-71-00091.PIVOT.IND.BOM", "AE084", "14Y-71-00091.PIVOT.IND", "#N/A", "#N/A", 1, None, None],
+            ["14Y-71-00091.PIVOT.IND.BOM", "AE084", "07155-00820", "AE2511", "Nos", 2, None, None],
+            ["6742-01-4540.KIT.BOM", "AE90", "6742-01-4540", "#N/A", "#N/A", 1, None, None]]
+    bom.import_xlsx(items, xlsx(rows), "admin", "self.xlsx")
+    ps = {p["sku"]: p for p in bom.parents(items)}
+    c = ps["AE084"]["children"][0]
+    assert c["sku"] == "" and c["candidates"] == [] and "only matches the BOM product itself (AE084)" in c["problem"]
+    k = ps["AE90"]["children"][0]
+    assert [x["sku"] for x in k["candidates"]] == ["AE10023", "AE12475"] and "AE90" not in k["problem"]
