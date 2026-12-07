@@ -70,6 +70,9 @@ def data(db):
 def test_parsing():
     assert d.parse_date("29/10-2026") is None and d.parse_date("31/10/0226") == date(226, 10, 31)
     assert d.parse_date("2026-11-23T00:00:00") == date(2026, 11, 23) and d.parse_date("31/02/2026") is None
+    # typed with dashes (Sheets keeps it as text): still day first
+    assert d.parse_date("10-04-2026") == date(2026, 4, 10) and d.parse_date(" 3-4-2026 ") == date(2026, 4, 3)
+    assert d.parse_date("31-02-2026") is None and d.parse_date("29-10/2026") is None and d.parse_date("19/112026") is None
     assert str(d.parse_num("1,372")) == "1372" and d.parse_num("abc") is None and d.parse_num("") is None
     assert d.party_key("Big Customer Pvt. Ltd.") == d.party_key("BIG CUSTOMER LTD") == "BIGCUSTOMER"
     rows = d.parse_moves(MANUAL, "manual")

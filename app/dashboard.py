@@ -129,12 +129,13 @@ def _initials(key: str) -> str:
 
 
 def parse_date(v: Any) -> date | None:
-    """dd/mm/yyyy (the sheets' format) or yyyy-mm-dd... (Apps Script); anything else -> None."""
+    """dd/mm/yyyy (the sheets' format), also dd-mm-yyyy (typed with dashes, which Sheets keeps as text), or
+    yyyy-mm-dd... (Apps Script); anything else -> None. Mixed separators ("29/10-2026") are not a date."""
     s = _clean(v)
-    m = re.fullmatch(r"(\d{1,2})/(\d{1,2})/(\d{4})", s)
+    m = re.fullmatch(r"(\d{1,2})([/-])(\d{1,2})\2(\d{4})", s)
     try:
         if m:
-            return date(int(m[3]), int(m[2]), int(m[1]))
+            return date(int(m[4]), int(m[3]), int(m[1]))
         m = re.match(r"(\d{4})-(\d{2})-(\d{2})", s)
         if m:
             return date(int(m[1]), int(m[2]), int(m[3]))
