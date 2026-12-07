@@ -37,11 +37,14 @@
   :root[data-ui="aee"] h1 { font-size:24px; }
   :root[data-ui="aee"] button.primary { background:var(--gradient-primary); border-color:#e9a20a;
     font-family:var(--font-display); font-size:16px; text-transform:uppercase; letter-spacing:.04em; }
-  :root[data-ui="aee"] button.primary:hover { filter:brightness(1.04); box-shadow:0 4px 14px #f5b40e55; }
+  :root[data-ui="aee"] button.primary:hover:not(:disabled) { filter:brightness(1.04); box-shadow:0 4px 14px #f5b40e55; }
   :root[data-ui="aee"] .side .logo { background:var(--gradient-primary); color:#1c140c; font-family:var(--font-display); font-size:14px; }
   :root[data-ui="aee"] .side .brand { position:relative; margin-bottom:10px; }
   :root[data-ui="aee"] .side .brand::after { content:""; position:absolute; left:6px; right:6px; bottom:0; height:5px; border-radius:2px;
     background:repeating-linear-gradient(-45deg, #f5b40e 0 8px, #171310 8px 16px); }
+  /* icon-only sidebar (761-1400px): too narrow for the stripe; phones: the smaller page title of the phone layout */
+  @media (min-width:761px) and (max-width:1400px) { :root[data-ui="aee"] .side .brand::after { display:none; } }
+  @media (max-width:760px) { :root[data-ui="aee"] h1 { font-size:20px; } }
   :root[data-ui="classic"] { --font:system-ui, "Segoe UI", sans-serif;
     --ink:#1d2433; --ink-soft:#3b4a6b; --muted:#5d6577; --line:#e3e6ec; --line-strong:#c6cddb; --bg:#f6f7f9;
     --card:#fff; --field:#fff; --head:#fafbfc; --stripe:#f4f6fa; --soft:#eef1f6; --hover:#f3f6fe; --select:#eef3ff;
