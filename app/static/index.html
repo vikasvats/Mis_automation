@@ -8359,6 +8359,7 @@ function rtRenderList() {
       ? `<span class="chip ok">✓ Received</span><div class="sup">${fmtDate(r.received_date)} · ${esc(r.received_by)} · In/Out rows ${rrRows(r)}</div>`
       : r.status === "cancelled" ? `<span class="chip grey">✕ Cancelled</span><div class="sup">${esc(r.cancelled_by)}${r.cancel_note ? ": " + esc(r.cancel_note) : ""}</div>`
       : r.maybe_written ? `<span class="chip bad">No answer from the sheet</span><div class="sup">Press Received again: it can't be written twice.</div>`
+      : r.in_progress ? `<span class="chip blue">Being received…</span><div class="sup">The In rows are being written. If this stays, press Received again (never written twice).</div>`
       : `<span class="chip dym">🚚 In transit</span>` + (r.error ? `<div class="sup" style="color:var(--bad)">Last try: ${esc(r.error)}</div>` : "");
     const acts = (["transit", "receiving"].includes(r.status) ? `<button class="primary" data-rtrecv="${r.id}">Received</button> ` : "") +
       (r.status === "transit" ? `<button data-rtcancel="${r.id}">Cancel</button> ` : "") +
@@ -8469,7 +8470,7 @@ function rpRender() {
     || `<tr><td colspan="9" class="hint">No items: add them below.</td></tr>`;
   rpSum();
 }
-const rpGoing = () => rpLines.filter((l) => String(l.qty).trim() !== "" && Number(cleanNum(l.qty)) > 0);
+const rpGoing = () => rpLines.filter((l) => String(l.qty).trim() !== "");   // a typed qty goes (a wrong one is reported)
 function rpSum() { const n = rpGoing().length; $("rp_sum").textContent = n ? `${n} item${n === 1 ? "" : "s"} to send · P.O. NUMBER REPLACE-${rp.order_number}` : "Type the quantity of what goes."; }
 bdFinder($("rp_add"), $("rp_addres"), (p) => {
   if (rpChange != null && rpLines[rpChange]) {
@@ -8500,6 +8501,7 @@ $("rp_save").addEventListener("click", async () => {
   const going = rpGoing(), probs = [];
   if (!going.length) probs.push("Type the quantity to send for at least one item.");
   for (const l of going) {
+    if (!(Number(cleanNum(l.qty)) > 0)) probs.push(`${l.sku}: the quantity "${l.qty}" is not a number more than 0 (empty it to not send this item).`);
     const pr = String(l.unit_price).trim();
     if (pr !== "" && !(Number(cleanNum(pr)) >= 0)) probs.push(`${l.sku}: the unit price is not a number.`);
   }

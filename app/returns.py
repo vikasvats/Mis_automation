@@ -142,7 +142,10 @@ def ret_out(r) -> dict[str, Any]:
             "received_date": r["received_date"].isoformat() if r["received_date"] else None,
             "received_by": r["received_by"], "received_at": r["received_at"].isoformat() if r["received_at"] else None,
             "sheet_party": r["sheet_party"], "first_row": r["first_row"], "rows": r["rows"], "warning": r["warning"],
-            "error": r["error"], "maybe_written": bool(r["receive_request_id"]) and r["status"] == "receiving",
+            "error": r["error"],
+            # "Received" sent but no answer (maybe written) / still being written right now (another click)
+            "maybe_written": r["status"] == "receiving" and bool(r["receive_request_id"]) and r["error"] is not None,
+            "in_progress": r["status"] == "receiving" and r["error"] is None,
             "cancelled_by": r["cancelled_by"], "cancel_note": r["cancel_note"],
             "value": _f(sum(Decimal(str(it["qty"])) * Decimal(str(it.get("unit_price") or 0)) for it in r["items"]))}
 
@@ -196,6 +199,17 @@ def save_return(conn, data: dict[str, Any], user: str) -> dict[str, Any]:
         raise ReturnError("Tick at least one item that is coming back.")
     if len(raw) > MAX_ITEMS:
         raise ReturnError(f"Too many items (max {MAX_ITEMS}).")
+    conn.commit()
+    with conn.transaction():   # two returns of one order saved at the same moment: one after the other (the limit holds)
+        conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", ("order-return:" + num.upper(),))
+        return _save_return_locked(conn, data, o, by_row, raw, rid, user)
+
+
+def _save_return_locked(conn, data, o, by_row, raw, rid: str, user: str) -> dict[str, Any]:
+    num = o["order_number"]
+    old = conn.execute("SELECT * FROM order_returns WHERE request_id = %s", (rid,)).fetchone()
+    if old:
+        return {"status": "ok", "return": ret_out(old), "already": True}
     back, seen, items = _returned(conn, num), set(), []
     for it in raw:
         row = it.get("sheet_row")
@@ -223,10 +237,12 @@ def save_return(conn, data: dict[str, Any], user: str) -> dict[str, Any]:
                       "description": ln["description"] or "", "qty": str(q),
                       "unit_price": None if ln["unit_price"] is None else str(ln["unit_price"]), "reason": reason, "note": note})
     r = conn.execute("""INSERT INTO order_returns (order_number, customer, po_number, items, note, request_id, created_by)
-                        VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING *""",
+                        VALUES (%s, %s, %s, %s, %s, %s, %s) ON CONFLICT (request_id) DO NOTHING RETURNING *""",
                      (num, o["customer"] or "", o["po_number"] or "", json.dumps(items), _text(data.get("note"), 300),
                       rid, user)).fetchone()
-    conn.commit()
+    if r is None:   # the same request saved by another call (of another order) just now
+        r = conn.execute("SELECT * FROM order_returns WHERE request_id = %s", (rid,)).fetchone()
+        return {"status": "ok", "return": ret_out(r), "already": True}
     return {"status": "ok", "return": ret_out(r)}
 
 
@@ -256,7 +272,7 @@ def receive_return(conn, sheet, return_id: int, data: dict[str, Any], user: str,
     else:
         rrid = str(uuid.uuid4())
         day = _day(data.get("date"), today, "The date received")
-        want = _text(data.get("party"), 200) or r["customer"]
+        want = _text(data.get("party"), 200) or r["sheet_party"] or r["customer"]   # the name picked at a try before
         parties = sheet.parties()
         party = _party_in(parties, want)
         if not party:
@@ -265,9 +281,11 @@ def receive_return(conn, sheet, return_id: int, data: dict[str, Any], user: str,
              "items": [{"sku": it["sku"], "quantity": float(Decimal(str(it["qty"]))),
                         "unit_price": float(Decimal(str(it.get("unit_price") or 0)))} for it in r["items"]]}
     with conn.transaction():
+        # two "Received" at the same moment: only one may write (the other gets "changed meanwhile")
         n = conn.execute("""UPDATE order_returns SET status = 'receiving', receive_request_id = %s, received_date = %s,
-                            sheet_party = %s, error = NULL WHERE id = %s AND status IN ('transit', 'receiving')""",
-                         (rrid, day, party, return_id)).rowcount
+                            sheet_party = %s, error = NULL WHERE id = %s
+                            AND (status = 'transit' OR (status = 'receiving' AND receive_request_id = %s))""",
+                         (rrid, day, party, return_id, rrid if retry else None)).rowcount
     if not n:
         raise ReturnError("This return changed meanwhile: reload the list.", 409)
     try:
@@ -405,10 +423,14 @@ def save_replacement(conn, sheet, data: dict[str, Any], user: str, today: date |
                             attempts = attempts + 1, updated_at = now() WHERE id = %s""", (*fields, old["id"]))
             pid = old["id"]
         else:
-            pid = conn.execute("""INSERT INTO order_replacements (order_number, customer, po_number, return_id, items,
+            got = conn.execute("""INSERT INTO order_replacements (order_number, customer, po_number, return_id, items,
                                   rep_date, note, sheet_client, status, request_id, attempts, created_by)
-                                  VALUES (%s, %s, %s, %s, %s, %s, %s, %s, 'sending', %s, 1, %s) RETURNING id""",
-                               (*fields, rid, user)).fetchone()["id"]
+                                  VALUES (%s, %s, %s, %s, %s, %s, %s, %s, 'sending', %s, 1, %s)
+                                  ON CONFLICT (request_id) DO NOTHING RETURNING id""", (*fields, rid, user)).fetchone()
+            if got is None:
+                raise ReturnError("This replacement is being sent right now (a second click): wait a moment, then look "
+                                  "at the list below.", 409)
+            pid = got["id"]
     pick = {"client": client, "po_number": replace_ref(num), "date": day.isoformat(),
             "items": [{"sku": it["sku"], "quantity": float(Decimal(it["qty"])),
                        "unit_price": None if it["unit_price"] is None else float(Decimal(it["unit_price"]))} for it in items]}

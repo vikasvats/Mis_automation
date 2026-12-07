@@ -234,3 +234,36 @@ def test_api_return_and_replacement(client, monkeypatch):
     assert c.post("/returns", json={**body, "request_id": rid()}).status_code == 423
     assert c.post("/replacements", json={"request_id": rid(), "order_number": "AEE/ORD/1", "items": [{"sku": "AE2", "qty": 1}]}).status_code == 423
     monkeypatch.setenv("READ_ONLY", "no")
+
+
+def test_received_twice_at_the_same_moment_writes_once(data):
+    ae1 = rows_of(data)["AE1"]["sheet_row"]
+    r = rt.save_return(data, {"order_number": "AEE/ORD/1", "request_id": rid(),
+                              "items": [{"sheet_row": ae1, "qty": 1, "reason": "damaged"}]}, "ramesh")["return"]
+    seen = {}
+
+    class Busy(FakeLPSheet):
+        def save(self, request_id, entry, confirm_duplicate, check_only=False):
+            if not seen:   # while the first is writing, a 2nd person presses Received: shown "Being received", same request
+                seen["view"] = rt.list_returns(data)[0]
+                seen["second"] = rt.receive_return(data, self, r["id"], {"date": "2026-11-20"}, "other", TODAY)
+            return super().save(request_id, entry, confirm_duplicate, check_only)
+    sheet = Busy(parties=("BIG CUSTOMER LTD",))
+    rt.receive_return(data, sheet, r["id"], {"date": "2026-11-22"}, "store", TODAY)
+    assert seen["view"]["in_progress"] and not seen["view"]["maybe_written"]
+    assert len({c[0] for c in sheet.calls}) == 1 and len(sheet.saved) == 1        # one request id: written once
+    assert seen["second"]["return"]["received_date"] == "2026-11-22"                # the first one's date
+
+
+def test_received_keeps_the_party_picked_before(data):
+    ae1 = rows_of(data)["AE1"]["sheet_row"]
+    r = rt.save_return(data, {"order_number": "AEE/ORD/1", "request_id": rid(),
+                              "items": [{"sheet_row": ae1, "qty": 1, "reason": "damaged"}]}, "ramesh")["return"]
+    sheet = FakeLPSheet(parties=("BIG CUSTOMER (P) LTD",))
+    assert rt.receive_return(data, sheet, r["id"], {}, "store", TODAY)["status"] == "party_not_in_list"
+    sheet.fail = LocalPurchaseSheetError("The sheet refused the save: busy")
+    with pytest.raises(rt.ReturnError, match="Nothing was written"):
+        rt.receive_return(data, sheet, r["id"], {"party": "BIG CUSTOMER (P) LTD"}, "store", TODAY)
+    sheet.fail = None
+    got = rt.receive_return(data, sheet, r["id"], {}, "store", TODAY)            # not asked again
+    assert got["status"] == "ok" and sheet.calls[-1][1]["party"] == "BIG CUSTOMER (P) LTD"
