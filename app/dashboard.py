@@ -603,7 +603,7 @@ def decide(conn, order_number: str, skus: list[str], close: bool, note: str = ""
     return len(skus)
 
 
-# --------------------------------------------------------------------------- picklist (Orders & IMS page)
+# --------------------------------------------------------------------------- picklist (Sales Order page)
 def picklist_orders(conn, q: str = "", limit: int = 60, state: str = "",
                     all_lines: list[dict[str, Any]] | None = None, include_cancelled: bool = False) -> list[dict[str, Any]]:
     """Punched orders for the picklist picker, the newest first. q: order number ("684"), PO, enquiry or customer.
@@ -709,7 +709,7 @@ def picklist(conn, order_number: str) -> dict[str, Any]:
             "saved": for_order(conn, first["order_number"])}
 
 
-# --------------------------------------------------------------------------- Shortages (Orders & IMS page)
+# --------------------------------------------------------------------------- Shortages (Purchase & IMS page)
 def shortages(conn) -> dict[str, Any]:
     """Every punched order with items the stock can't cover, the newest order first. Same figures as the Picklist:
     free stock goes to the oldest open orders first; short = still to send - free stock for this order. Items marked

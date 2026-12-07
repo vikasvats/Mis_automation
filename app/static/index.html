@@ -601,7 +601,8 @@
   <nav class="snav">
     <button data-page="dash" title="Dashboard"><span class="ico">&#9638;</span><span class="lbl">Dashboard</span></button>
     <button data-page="board" title="Orders Dashboard"><span class="ico">&#9707;</span><span class="lbl">Orders Dashboard</span></button>
-    <button data-page="work" title="Orders &amp; IMS" class="on"><span class="ico">&#9776;</span><span class="lbl">Orders &amp; IMS</span></button>
+    <button data-page="sales" title="Sales Order: search, punch orders, picklists" class="on"><span class="ico">&#9776;</span><span class="lbl">Sales Order</span></button>
+    <button data-page="buy" title="Purchase &amp; IMS: search, local purchase, import stock entry, shortages"><span class="ico">&#8681;</span><span class="lbl">Purchase &amp; IMS</span></button>
     <button data-page="reorder" title="Reorder: what to buy for stock, local and imported apart" id="nav_reorder"><span class="ico">&#8635;</span><span class="lbl">Reorder</span></button>
     <button data-page="bom" title="BOM: the child items of each kit / assembly" id="nav_bom"><span class="ico">&#10070;</span><span class="lbl">BOM</span></button>
     <button data-page="quote" title="Quotation: make, save and find quotations (rate history, stock, margin)" id="nav_quote"><span class="ico">&#8377;</span><span class="lbl">Quotation <span class="chip dym" id="nav_quote_cnt" hidden title="Waiting for approval"></span></span></button>
@@ -750,19 +751,21 @@
 <main>
   <header>
     <button type="button" class="navbtn" id="navbtn" aria-label="Menu" aria-controls="sidenav" aria-expanded="false">&#9776;</button>
-    <h1 id="pagetitle">Orders &amp; IMS</h1>
+    <h1 id="pagetitle">Sales Order</h1>
   </header>
   <div id="import" class="msg" hidden></div>
 
+  <!-- The tabs of two pages: Sales Order (search, Punch Order, Picklist) and Purchase & IMS (search, Local Purchase,
+       Import Stock Entry, Shortages). The three search tabs are shared; each page keeps its own lists in them. -->
   <nav class="tabs" id="worktabs">
     <button data-tab="multi" class="on">Multiple search</button>
     <button data-tab="single">Single search</button>
     <button data-tab="invoice">Upload document</button>
     <button data-tab="punch">Punch Order</button>
     <button data-tab="pick">Picklist</button>
-    <button data-tab="short">Shortages</button>
-    <button data-tab="lp">Local Purchase</button>
-    <button data-tab="import">Import Stock Entry</button>
+    <button data-tab="lp" hidden>Local Purchase</button>
+    <button data-tab="import" hidden>Import Stock Entry</button>
+    <button data-tab="short" hidden>Shortages</button>
   </nav>
 
   <!-- SHORTAGES: every punched order with items the stock can't cover (read-only; "add" puts items on the to-buy list) -->
@@ -1152,7 +1155,7 @@
       <button data-qtv="multi">Multiple search</button>
       <button data-qtv="invoice">Upload document</button>
     </nav>
-    <!-- Multiple search / Upload document: the same tools as in Orders & IMS, moved here while these tabs are open -->
+    <!-- Multiple search / Upload document: the same tools as on Sales Order / Purchase & IMS, moved here while these tabs are open -->
     <div id="qt_borrow" style="margin-top:12px"></div>
     <div id="qt_newbox" style="margin-top:12px">
     <div class="bar" style="margin:0 0 10px">
@@ -1600,10 +1603,7 @@
     <div class="bar" id="invbar" hidden>
       <label for="invdest" class="hint">Send to</label>
       <select id="invdest" class="po-in" style="width:auto">
-        <option value="punch">Punch Order</option>
-        <option value="import">Import Stock Entry (IMPORT IN)</option>
-        <option value="lp">Local Purchase (In/Out Manual)</option>
-        <option value="quote">Quotation</option>
+        <option value="punch">Punch Order</option><!-- the page's own choices: setDest() -->
       </select>
       <button id="invsend" class="primary" title="Fills the chosen task's form. Nothing is saved until you press its own button there.">Send</button>
       <button id="invcopy">Copy results for Excel</button>
@@ -1654,10 +1654,7 @@
     <div class="bar" id="bulkbar" hidden style="margin-top:12px">
       <label for="bulkdest" class="hint">Send to</label>
       <select id="bulkdest" class="po-in" style="width:auto">
-        <option value="punch">Punch Order</option>
-        <option value="import">Import Stock Entry (IMPORT IN)</option>
-        <option value="lp">Local Purchase (In/Out Manual)</option>
-        <option value="quote">Quotation</option>
+        <option value="punch">Punch Order</option><!-- the page's own choices: setDest() -->
       </select>
       <button id="bulksend" class="primary" title="Fills the chosen task's form. Nothing is saved until you press its own button there.">Send</button>
       <span class="po-total">Products total: <b id="bulktotal">0</b> <span class="hint" id="bulktotal_note"></span></span>
@@ -1730,17 +1727,58 @@ async function api(url, opts) {
 }
 
 // ---------- tabs ----------
-// Two pages in the sidebar: "Dashboard", and "Orders & IMS" with the five work tabs.
+// The work tabs belong to two pages of the sidebar (the user's split of 2026-12-07):
+//   Sales Order    ("sales"): Multiple search, Single search, Upload document, Punch Order, Picklist. Send to: Punch Order.
+//   Purchase & IMS ("buy"):   the same three search tabs, Local Purchase, Import Stock Entry, Shortages.
+//                             Send to: Local Purchase, Import Stock Entry.
+// The search tabs are the same sections; each page keeps its own Multiple search list and Upload document
+// (swapped with setBulkMode / setInvMode), so switching pages loses nothing.
 const WORK_TABS = ["multi", "single", "invoice", "punch", "pick", "short", "lp", "import"];
-let page = "work";
+const PAGE_TABS = { sales: ["multi", "single", "invoice", "punch", "pick"], buy: ["multi", "single", "invoice", "lp", "import", "short"] };
+const WORK_PAGES = Object.keys(PAGE_TABS);
+const PAGE_TITLE = { sales: "Sales Order", buy: "Purchase & IMS" };
+const DEST_CHOICES = {   // "Send to" of each page (the Quotation page borrows the search tabs: Quotation only)
+  sales: [["punch", "Punch Order"]],
+  buy: [["lp", "Local Purchase (In/Out Manual)"], ["import", "Import Stock Entry (IMPORT IN)"]],
+  quote: [["quote", "Quotation"]],
+};
+let page = "sales", workPage = "sales", destCtx = "sales";
+const lastTab = { sales: "multi", buy: "multi" };
+const destStash = {};   // the "Send to" each page had chosen: {bulk, inv}
+// The page a tab belongs to: its own page, or (a search tab) the page now open.
+const pageOfTab = (t) => WORK_PAGES.find((wp) => PAGE_TABS[wp].includes(t) && WORK_PAGES.every((o) => o === wp || !PAGE_TABS[o].includes(t))) || workPage;
+function setDest(ctx) {
+  if (ctx === destCtx && $("bulkdest").options.length === DEST_CHOICES[ctx].length) return;
+  destStash[destCtx] = { bulk: $("bulkdest").value, inv: $("invdest").value };
+  destCtx = ctx;
+  const html = DEST_CHOICES[ctx].map(([v, label]) => `<option value="${v}">${esc(label)}</option>`).join("");
+  for (const [id, key] of [["bulkdest", "bulk"], ["invdest", "inv"]]) {
+    $(id).innerHTML = html;
+    const want = destStash[ctx]?.[key];
+    if (want && DEST_CHOICES[ctx].some(([v]) => v === want)) $(id).value = want;
+  }
+  showNeed("bulkneed", $("bulkdest").value, false);
+  showNeed("invneed", $("invdest").value, true);
+}
+// The search tabs' lists and "Send to" of a context: "sales", "buy" or "quote" (the Quotation page).
+function setSearchContext(ctx) {
+  setDest(ctx);
+  setBulkMode(ctx === "sales" ? "ims" : ctx);
+  setInvMode(ctx);
+}
+function setWorkPage(wp) {
+  workPage = wp;
+  document.querySelectorAll("#worktabs button").forEach((b) => { b.hidden = !PAGE_TABS[wp].includes(b.dataset.tab); });
+  setSearchContext(wp);
+}
 function setPageChrome(p) {
   page = p;
   document.querySelectorAll(".snav button").forEach((x) => x.classList.toggle("on", x.dataset.page === p));
   const title = { dash: "Dashboard", board: "Orders Dashboard", users: "Users", accounts: "Accounts: enter in Tally",
-                  edits: "Edit history", bom: "BOM", quote: "Quotation", sheets: "Sheets", reorder: "Reorder" }[p] || "Orders & IMS";
+                  edits: "Edit history", bom: "BOM", quote: "Quotation", sheets: "Sheets", reorder: "Reorder", ...PAGE_TITLE }[p] || "Sales Order";
   $("pagetitle").textContent = title;
   document.title = title + " · AEE";
-  $("worktabs").hidden = p !== "work";
+  $("worktabs").hidden = !WORK_PAGES.includes(p);
   $("tab-dash").hidden = p !== "dash";
   $("tab-board").hidden = p !== "board";
   $("tab-users").hidden = p !== "users";
@@ -1754,9 +1792,10 @@ function setPageChrome(p) {
   if (p !== "quote" && typeof qtGiveBack === "function") qtGiveBack();
 }
 function showPage(p) {
+  if (p === "work") p = "sales";                                // the one page before the split (old drafts, links)
   if (me.role === "accounts") p = "accounts";                  // the accountant sees the Accounts page only
-  if (p === "users" && $("nav_users").hidden) p = "work";      // only admins have the Users page
-  if (p === "accounts" && $("nav_accounts").hidden) p = "work";
+  if (p === "users" && $("nav_users").hidden) p = "sales";     // only admins have the Users page
+  if (p === "accounts" && $("nav_accounts").hidden) p = "sales";
   if (p === "dash" || p === "board" || p === "users" || p === "accounts" || p === "edits" || p === "bom" || p === "quote" || p === "sheets" || p === "reorder") {
     setPageChrome(p);
     for (const t of WORK_TABS) $("tab-" + t).hidden = true;
@@ -1765,9 +1804,17 @@ function showPage(p) {
     else if (p === "edits") loadEdits(); else if (p === "bom") openBom(); else if (p === "quote") openQuote();
     else if (p === "sheets") shvOpen(); else openAccounts();
   } else {
-    (document.querySelector("#worktabs button.on") || document.querySelector("#worktabs button")).click();
+    openWorkTab(WORK_PAGES.includes(p) ? p : "sales");
   }
 }
+// Open a page of work tabs on a tab (default: the tab last used on that page).
+function openWorkTab(wp, t) {
+  t = t || lastTab[wp];
+  if (!PAGE_TABS[wp].includes(t)) t = PAGE_TABS[wp][0];
+  tabForPage = wp;   // a search tab is on both pages: say which one
+  try { document.querySelector(`#worktabs button[data-tab="${t}"]`).click(); } finally { tabForPage = null; }
+}
+let tabForPage = null;
 document.querySelectorAll(".snav button").forEach((b) => b.addEventListener("click", () => { navOpen(false); showPage(b.dataset.page); }));
 
 // ---------- phones: the sidebar is a menu that slides in (☰ at the top) ----------
@@ -1811,7 +1858,10 @@ for (const id of STACK_TBODIES) {
 }
 
 document.querySelectorAll("#worktabs button").forEach((b) => b.addEventListener("click", () => {
-  setPageChrome("work");
+  const wp = tabForPage || pageOfTab(b.dataset.tab);   // e.g. Send to Local Purchase from Sales Order -> Purchase & IMS
+  setPageChrome(wp);
+  if (wp !== workPage) setWorkPage(wp);
+  lastTab[wp] = b.dataset.tab;
   document.querySelectorAll("#worktabs button").forEach((x) => x.classList.toggle("on", x === b));
   for (const t of WORK_TABS) $("tab-" + t).hidden = b.dataset.tab !== t;
   const tabs = $("worktabs");   // phones: the tab row scrolls sideways; bring the chosen tab to the middle
@@ -2198,10 +2248,10 @@ $("copy").addEventListener("click", async () => {
 // Clear and the saved draft work the same in both modes.
 const GRID_MIN_ROWS = 15;
 let pasteMode = "text";
-// Orders & IMS: 3 columns. The Quotation page's Multiple search (the same section, moved there): 5 columns, and its own
-// list and results (each kept while the other is used).
+// Sales Order ("ims") and Purchase & IMS ("buy"): 3 columns. The Quotation page's Multiple search (the same section,
+// moved there): 4 columns. Each has its own list and results (kept while another is used).
 let bulkMode = "ims";
-const BULK_COLS = { ims: ["Part No. / SKU", "Qty", "Rate"], quote: ["Client Part No", "Description", "Qty", "Rate"] };
+const BULK_COLS = { ims: ["Part No. / SKU", "Qty", "Rate"], buy: ["Part No. / SKU", "Qty", "Rate"], quote: ["Client Part No", "Description", "Qty", "Rate"] };
 const gridN = () => BULK_COLS[bulkMode].length;
 const blankRow = () => Array(gridN()).fill("");
 const bulkStash = {};
@@ -2360,6 +2410,21 @@ async function search() {
 
 // ---------- upload invoice ----------
 let inv = null;  // {document, lines:[{line, invoice, status, results, check, pick}]}
+// Each page has its own Upload document ("sales", "buy", "quote"): the one not shown waits in invStash.
+let invMode = "sales";
+const invStash = {};
+const INV_PARTS = ["invmsg", "invhead", "invbar", "invneed", "invcard", "invtotals"];
+const invMsgState = () => ({ cls: $("invmsg").className, html: $("invmsg").innerHTML, hidden: $("invmsg").hidden });
+function setInvMode(m) {
+  if (m === invMode) return;
+  invStash[invMode] = { inv, bill: $("tot_bill").value, msg: invMsgState() };
+  invMode = m;
+  const st = invStash[m] || { inv: null, bill: "", msg: null };
+  inv = st.inv; $("tot_bill").value = st.bill || "";
+  for (const id of INV_PARTS) $(id).hidden = true;
+  if (inv) renderInvoice();
+  if (st.msg) { $("invmsg").className = st.msg.cls; $("invmsg").innerHTML = st.msg.html; $("invmsg").hidden = st.msg.hidden; }
+}
 const num = (v, d = 2) => v == null ? "" : Number(v).toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: d });
 
 const drop = $("drop");
@@ -2409,13 +2474,17 @@ async function uploadInvoice(file) {
   msg.textContent = `Reading "${file.name}"… (scans and photos read by the AI can take up to a minute)`;
   for (const id of ["invhead", "invbar", "invneed", "invcard", "invtotals"]) $(id).hidden = true;
   const fd = new FormData(); fd.append("file", file); fd.append("reader", $("invreader").value);
+  const mode = invMode;   // another page opened while reading: the result goes to the page it was dropped on
   try {
     const data = await api("/invoices/extract", { method: "POST", body: fd });
-    inv = { ...data, fileName: file.name, lines: data.lines.map((l) => ({ ...l, pick: autoPick(l) })) };
-    msg.hidden = !data.document.warnings.length;
-    msg.innerHTML = data.document.warnings.length ? "<b>Notes:</b> " + data.document.warnings.map(esc).join(" · ") : "";
+    const got = { ...data, fileName: file.name, lines: data.lines.map((l) => ({ ...l, pick: autoPick(l) })) };
+    const notes = data.document.warnings.length ? "<b>Notes:</b> " + data.document.warnings.map(esc).join(" · ") : "";
+    if (mode !== invMode) { invStash[mode] = { inv: got, bill: "", msg: { cls: "msg", html: notes, hidden: !notes } }; return; }
+    inv = got;
+    msg.hidden = !notes; msg.innerHTML = notes;
     renderInvoice();
   } catch (e) {
+    if (mode !== invMode) { invStash[mode] = { ...(invStash[mode] || { inv: null, bill: "" }), msg: { cls: "msg err", html: esc("Could not read the document: " + e.message), hidden: false } }; return; }
     msg.className = "msg err"; msg.textContent = "Could not read the document: " + e.message;
   } finally { $("file").value = ""; }
 }
@@ -5991,7 +6060,7 @@ $("sh_reload").addEventListener("click", () => { shMsg(""); loadShort(); });
   $("bom_upl").hidden = me.role !== "admin";   // the BOM page may have opened before the role was known
   $("nav_accounts").hidden = !["admin", "accounts"].includes(me.role);
   if (me.role === "accounts") {   // the accountant's login: the Accounts page only
-    for (const p of ["dash", "board", "work", "edits", "bom", "quote", "reorder"]) document.querySelector(`.snav [data-page="${p}"]`).hidden = true;
+    for (const p of ["dash", "board", "sales", "buy", "edits", "bom", "quote", "reorder"]) document.querySelector(`.snav [data-page="${p}"]`).hidden = true;
     $("refresh").hidden = true;
     showPage("accounts");
   }
@@ -6770,14 +6839,23 @@ $("lp_new").addEventListener("click", () => openLpForm(false));
 function draftState(compact) {
   const slim = (l) => compact ? { ...l, results: l.pick != null ? [l.results[l.pick]] : [], pick: l.pick != null ? 0 : null } : l;
   const msg = (id) => ({ cls: $(id).className, html: $(id).innerHTML, hidden: $(id).hidden });
+  // Sales Order and Purchase & IMS each keep a Multiple search list and an Upload document (the Quotation page's are not kept)
+  const destOf = (ctx, key) => ctx === destCtx ? $(key === "bulk" ? "bulkdest" : "invdest").value : destStash[ctx]?.[key] || DEST_CHOICES[ctx][0][0];
+  const multiOf = (ctx) => {
+    const m = ctx === "sales" ? "ims" : ctx, here = m === bulkMode;
+    return { text: here ? $("bulk").value : bulkStash[m]?.text || "", lines: (here ? bulk : bulkStash[m]?.bulk || []).map(slim), dest: destOf(ctx, "bulk") };
+  };
+  const invoiceOf = (ctx) => {
+    const st = ctx === invMode ? { inv, msg: msg("invmsg") } : invStash[ctx] || {};
+    return st.inv ? { inv: { ...st.inv, lines: st.inv.lines.map(slim) }, dest: destOf(ctx, "inv"), msg: st.msg } : null;
+  };
   return {
     tab: document.querySelector("#worktabs button.on")?.dataset.tab || "multi",
-    page,
+    page, workPage, lastTab,
     pick: pick ? { order: pick.order_number, view: pickView } : null,
-    multi: bulkMode === "quote" ? { text: bulkStash.ims?.text || "", lines: (bulkStash.ims?.bulk || []).map(slim), dest: "punch" }
-      : { text: $("bulk").value, lines: bulk.map(slim), dest: $("bulkdest").value },
+    multi: multiOf("sales"), multi_buy: multiOf("buy"),
     single: { q: $("q").value },
-    invoice: inv ? { inv: { ...inv, lines: inv.lines.map(slim) }, dest: $("invdest").value, msg: msg("invmsg") } : null,
+    invoice: invoiceOf("sales"), invoice_buy: invoiceOf("buy"),
     punch: po ? {
       po, head: Object.fromEntries(PO_HEAD.map((id) => [id, { v: $(id).value, check: $(id).classList.contains("check") }])),
       fromdoc: msg("po_fromdoc"), result: msg("po_result"),
@@ -6808,20 +6886,25 @@ function restoreDraft() {
   try { s = JSON.parse(localStorage.getItem(DRAFT_KEY) || "null"); } catch { s = null; }
   const setMsg = (id, m) => { if (m) { $(id).className = m.cls; $(id).innerHTML = m.html; $(id).hidden = m.hidden; } };
   try {
-    if (s?.multi) {
-      $("bulk").value = s.multi.text || "";
-      if (s.multi.dest && $("bulkdest").querySelector(`option[value="${s.multi.dest}"]`)) $("bulkdest").value = s.multi.dest;
-      // drafts saved before Qty / Rate boxes existed: keep their pasted qty, rate empty
-      bulk = (s.multi.lines || []).map((l) => ({ ...l, qty: l.qty == null ? "" : String(l.qty), rate: l.rate == null ? "" : String(l.rate) }));
-      renderBulk();
-    }
+    // Sales Order's lists go on screen (the page opened first); Purchase & IMS's wait in the stashes. A draft from
+    // before the split had one list: it goes to Purchase & IMS when it was to be sent to Local Purchase / Import.
+    const toBuy = (x) => !!x && DEST_CHOICES.buy.some(([v]) => v === x.dest);
+    const before = !!s && !("multi_buy" in s);
+    let mSales = s?.multi, mBuy = s?.multi_buy, iSales = s?.invoice, iBuy = s?.invoice_buy;
+    if (before && toBuy(mSales)) { mBuy = mSales; mSales = null; }
+    if (before && toBuy(iSales)) { iBuy = iSales; iSales = null; }
+    // drafts saved before Qty / Rate boxes existed: keep their pasted qty, rate empty
+    const fixLines = (ls) => (ls || []).map((l) => ({ ...l, qty: l.qty == null ? "" : String(l.qty), rate: l.rate == null ? "" : String(l.rate) }));
+    if (mSales) { $("bulk").value = mSales.text || ""; bulk = fixLines(mSales.lines); renderBulk(); }
+    if (mBuy) bulkStash.buy = { text: mBuy.text || "", bulk: fixLines(mBuy.lines) };
+    destStash.buy = { bulk: toBuy(mBuy) ? mBuy.dest : undefined, inv: toBuy(iBuy) ? iBuy.dest : undefined };
     if (s?.single?.q) { $("q").value = s.single.q; search(); }
-    if (s?.invoice?.inv) {
-      inv = s.invoice.inv; renderInvoice();
-      if (s.invoice.dest && $("invdest").querySelector(`option[value="${s.invoice.dest}"]`)) $("invdest").value = s.invoice.dest;
+    if (iSales?.inv) {
+      inv = iSales.inv; renderInvoice();
       showNeed("invneed", $("invdest").value, true);
-      setMsg("invmsg", s.invoice.msg);
+      setMsg("invmsg", iSales.msg);
     }
+    if (iBuy?.inv) invStash.buy = { inv: iBuy.inv, bill: "", msg: iBuy.msg || null };
     if (s?.punch?.po) {
       po = s.punch.po;
       for (const id of PO_HEAD) { const h = s.punch.head?.[id]; if (h) { $(id).value = h.v; $(id).classList.toggle("check", !!h.check); } }
@@ -6873,15 +6956,20 @@ function restoreDraft() {
     if (v && v !== todayISO()) { $(id).classList.add("check"); $(id).title = "This date is not today: check it"; }
   }
   draftReady = true;
-  // the page and tab last used (a draft from before the sidebar may say tab "dash")
-  const tab = document.querySelector(`#worktabs button[data-tab="${s?.tab || "multi"}"]`);
-  if (tab) tab.click(); else $("bulk").focus();
+  // the page and tab last used (a draft from before the sidebar may say tab "dash"; from before the split, page "work")
+  for (const wp of WORK_PAGES) if (PAGE_TABS[wp].includes(s?.lastTab?.[wp])) lastTab[wp] = s.lastTab[wp];
+  const t = s?.tab || "multi";
+  if (WORK_TABS.includes(t)) {
+    const wp = WORK_PAGES.includes(s?.page) ? s.page : WORK_PAGES.includes(s?.workPage) ? s.workPage : pageOfTab(t);
+    openWorkTab(wp, PAGE_TABS[wp].includes(t) ? t : undefined);
+  } else $("bulk").focus();
   if (s?.page === "dash" || s?.tab === "dash") showPage("dash");
   if (s?.page === "board") showPage("board");
   if (s?.page === "edits") showPage("edits");
   if (s?.page === "bom") showPage("bom");
   if (s?.page === "quote") showPage("quote");
   if (s?.page === "sheets") showPage("sheets");
+  if (s?.page === "reorder") showPage("reorder");
   if (s?.page === "users" || s?.page === "accounts") setTimeout(() => showPage(s.page), 800);   // after /auth/me says the role
 }
 // ---------- edits from the platform: Edit order (Order_Log), invoice no. of a NEED INVOICE purchase, Edit history ----------
@@ -8230,24 +8318,23 @@ async function qtLoadAppr() {
   } catch (e) { $("qt_arows").innerHTML = `<tr><td colspan="7" class="hint">Could not load: ${esc(e.message)}</td></tr>`; }
 }
 // ---- tabs: New quotation / Register / Multiple search / Upload document
-// Multiple search and Upload document are the SAME tools as in Orders & IMS: their sections are moved here while one of
-// these tabs is open (and back when another page opens), so nothing is lost when switching.
+// Multiple search and Upload document are the SAME tools as on Sales Order / Purchase & IMS: their sections are moved
+// here while one of these tabs is open (and back when another page opens). The Quotation page has its own list and
+// document in them, and "Send to" is Quotation only; the other pages' work waits meanwhile.
 const QT_HOME = {};
 function qtBorrow(t) {
   const sec = $("tab-" + t);
   if (!QT_HOME[t]) { QT_HOME[t] = document.createComment("home of tab-" + t); sec.parentNode.insertBefore(QT_HOME[t], sec); }
   $("qt_borrow").appendChild(sec); sec.hidden = false;
-  $(t === "multi" ? "bulkdest" : "invdest").value = "quote";
-  if (t === "multi") setBulkMode("quote");
+  setSearchContext("quote");
 }
 function qtGiveBack() {
+  let gave = false;
   for (const t of Object.keys(QT_HOME)) {
     const sec = $("tab-" + t);
-    if (sec.parentNode === $("qt_borrow")) {
-      QT_HOME[t].parentNode.insertBefore(sec, QT_HOME[t]); sec.hidden = true; $(t === "multi" ? "bulkdest" : "invdest").value = "punch";
-      if (t === "multi") setBulkMode("ims");
-    }
+    if (sec.parentNode === $("qt_borrow")) { QT_HOME[t].parentNode.insertBefore(sec, QT_HOME[t]); sec.hidden = true; gave = true; }
   }
+  if (gave) setSearchContext(workPage);
 }
 function qtSetView(v) {
   qtView = v;
