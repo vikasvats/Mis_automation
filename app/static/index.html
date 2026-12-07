@@ -213,6 +213,7 @@
   .wt-label input { width:18px; height:18px; margin:0; }
   .wt-label:has(input:checked) { border-color:var(--accent); background:var(--select); }
   .need { margin:-4px 0 10px; padding:6px 10px; background:var(--hover); border:1px solid var(--line-strong); border-radius:8px; color:var(--ink-soft); }
+  .need:empty { display:none; }   /* a task with nothing extra to ask: no empty box */
   /* Text / Sheet switch and the paste grid of Multiple search */
   .seg { display:inline-flex; border:1px solid var(--line); border-radius:8px; overflow:hidden; }
   .seg button { border:0; border-radius:0; padding:5px 14px; background:var(--card); }
@@ -2012,6 +2013,7 @@ async function runBulk() {
   if (bulk.some((l) => l.manual || l.status === "added") &&
       !confirm("Search again? Products you chose by hand and rows you added below will be replaced by the new search.")) return;
   const btn = $("go"); btn.disabled = true; btn.textContent = "Searching…"; $("bulkmsg").hidden = true;
+  const mode = bulkMode;   // another page opened while searching: the results go to the list they were asked for
   try {
     // AEE Agent: the part no. in each line checked against the item list, what this client wrote before, approved rules
     const ask = lines.map((l) => l.text || (bulkMode === "quote" ? l.cpart || l.cdesc : l.query) || "");
@@ -2023,7 +2025,7 @@ async function runBulk() {
     }
     const body = { lines: lines.map((l) => ({ query: l.query, qty: l.qty || null })) };
     const data = await api("/products/search/bulk", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-    bulk = data.lines.map((l, i) => {
+    const rows = data.lines.map((l, i) => {
       const s = lines[i] || {}, desc = s.by === "desc";
       const row = { ...l, qty: s.qty || "", rate: s.rate || "", rateText: s.rateText || "", manual: false, by: s.by, cpart: s.cpart, cdesc: s.cdesc,
                     via: s.via || null, shown: s.by === "client" ? s.cpart : desc ? s.cdesc : null, split: !!s.split, text: s.text || "",
@@ -2034,15 +2036,17 @@ async function runBulk() {
       return row;
     });
     // Description only: the word search (as Single search; sizes like M20X70 in it don't stop it). Offered, never picked.
-    await Promise.all(bulk.filter((r) => r.by === "desc" && !r.via).slice(0, 100).map(async (r) => {
+    await Promise.all(rows.filter((r) => r.by === "desc" && !r.via).slice(0, 100).map(async (r) => {
       try {
         const d = await api("/products/search?limit=5&q=" + encodeURIComponent(r.cdesc));
         if (d.results?.length) { r.results = d.results; r.status = "did_you_mean"; r.pick = null; }
       } catch { /* keeps what the list search found */ }
     }));
+    if (mode !== bulkMode) { (bulkStash[mode] ||= { text: "", bulk: [] }).bulk = rows; return; }
+    bulk = rows;
     renderBulk();
   } catch (e) {
-    $("bulkmsg").hidden = false; $("bulkmsg").textContent = "Search failed: " + e.message;
+    if (mode === bulkMode) { $("bulkmsg").hidden = false; $("bulkmsg").textContent = "Search failed: " + e.message; }
   } finally { btn.disabled = false; btn.textContent = "SEARCH"; }
 }
 
@@ -3482,6 +3486,8 @@ const TASK_NEEDS = {
            note: "Rates must be your ₹ selling prices." },
   import: { name: "Import Stock Entry", needs: "Party, Invoice No., Invoice Date, E-Way Bill, Date received (today) and Currency.",
             note: "Rates must be the supplier's price in the invoice currency (USD, EUR, ...)." },
+  lp: { name: "Local Purchase", needs: "Party, Invoice Date and Invoice No. (or NEED INVOICE).",
+        note: "Rates must be the ₹ purchase price on the bill." },
 };
 function showNeed(id, dest, hasDoc) {
   const t = TASK_NEEDS[dest];
