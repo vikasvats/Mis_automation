@@ -1047,8 +1047,8 @@
         <div class="bd-res" id="rp_addres" hidden></div></div>
       <div class="bar" style="margin-top:10px;align-items:flex-end">
         <label>Date<br><input id="rp_date" type="date" class="po-in" style="margin:0"></label>
-        <label style="flex:1 1 260px">Client name in In/Out (column K)<br><input id="rp_client" class="po-in" list="rp_clients" autocomplete="off"
-          placeholder="The order's client" style="margin:0"><datalist id="rp_clients"></datalist></label>
+        <label id="rp_clientbox" hidden style="flex:1 1 260px">Client name in In/Out (column K)<br><input id="rp_client" class="po-in" list="rp_clients" autocomplete="off"
+          placeholder="Pick the client from the list" style="margin:0"><datalist id="rp_clients"></datalist></label>
         <label style="flex:2 1 300px">Note<br><input id="rp_note" class="po-in" maxlength="300" autocomplete="off" placeholder="optional" style="margin:0"></label>
       </div>
       <div class="sup" id="rp_clienthint" style="color:var(--warn)"></div>
@@ -8446,6 +8446,7 @@ async function rpLoad(order, ret) {
       : rp.lines.filter((l) => !l.cancelled).map((l) => ({ sku: l.sku, was_sku: l.sku, part_number: l.part_number, description: l.description,
         stock: l.stock, qty: "", unit_price: l.unit_price == null ? "" : String(l.unit_price), note: "" }));
     $("rp_date").value = todayISO(); $("rp_date").max = todayISO(); $("rp_note").value = ""; $("rp_client").value = ""; $("rp_clienthint").textContent = "";
+    $("rp_clientbox").hidden = true;   // the order's client is used; shown only if column K refuses that name
   } catch (e) { rp = null; rrMsg("rp_msg", esc(e.message), "err"); }
   finally { $("rp_fetch").disabled = false; }
   rpRender();
@@ -8462,7 +8463,7 @@ function rpRender() {
     <td style="white-space:nowrap"><b>${esc(l.sku)}</b> <button data-rpchg="${i}" style="padding:1px 8px;font-size:12px" title="Send another item instead">change</button></td>
     <td>${esc(l.part_number || "")}<div class="hint">${esc(l.description || "")}</div></td>
     <td>${l.was_sku && l.was_sku !== l.sku ? `<span class="chip dym">instead of ${esc(l.was_sku)}</span>` : ""}</td>
-    <td class="num">${l.stock == null ? "" : num(l.stock)}</td>
+    <td class="num" data-rpstock="${i}">${l.stock == null ? "" : num(l.stock)}</td>
     <td><input class="po-in num" data-rpqty="${i}" value="${esc(l.qty)}" inputmode="decimal" style="width:80px;margin:0"></td>
     <td><input class="po-in num" data-rpprice="${i}" value="${esc(l.unit_price)}" inputmode="decimal" style="width:100px;margin:0"></td>
     <td><input class="po-in" data-rpnote="${i}" value="${esc(l.note)}" maxlength="200" style="min-width:140px;margin:0" placeholder="optional"></td>
@@ -8471,7 +8472,27 @@ function rpRender() {
   rpSum();
 }
 const rpGoing = () => rpLines.filter((l) => String(l.qty).trim() !== "");   // a typed qty goes (a wrong one is reported)
-function rpSum() { const n = rpGoing().length; $("rp_sum").textContent = n ? `${n} item${n === 1 ? "" : "s"} to send · P.O. NUMBER REPLACE-${rp.order_number}` : "Type the quantity of what goes."; }
+// More than the live stock (the same SKU on several rows counted together): sending it takes the stock below 0.
+// Allowed (like the Picklist: the item may be bought after), but shown in red and asked before sending.
+function rpShort() {
+  const want = {}, out = [];
+  for (const l of rpGoing()) { const q = Number(cleanNum(l.qty)); if (q > 0) want[l.sku] = (want[l.sku] || 0) + q; }
+  for (const [sku, q] of Object.entries(want)) {
+    const l = rpLines.find((x) => x.sku === sku), st = l.stock == null ? null : Number(l.stock);
+    if (st == null || q > st) out.push({ sku, q, st });
+  }
+  return out;
+}
+function rpStockMarks() {
+  const short = Object.fromEntries(rpShort().map((x) => [x.sku, x]));
+  $("rp_rows").querySelectorAll("[data-rpstock]").forEach((td) => {
+    const l = rpLines[+td.dataset.rpstock], x = short[l.sku];
+    td.style.color = x ? "var(--bad)" : ""; td.style.fontWeight = x ? "700" : "";
+    td.title = !x ? "" : x.st == null ? "No stock figure for this item in IMS" : `Only ${num(x.st)} in stock: sending ${num(x.q)} takes it to ${num(x.st - x.q)}`;
+    td.innerHTML = (l.stock == null ? "–" : num(l.stock)) + (x ? `<div class="sup" style="color:var(--bad)">${x.st == null ? "no stock figure" : `short ${num(x.q - x.st)}`}</div>` : "");
+  });
+}
+function rpSum() { rpStockMarks(); const n = rpGoing().length; $("rp_sum").textContent = n ? `${n} item${n === 1 ? "" : "s"} to send · P.O. NUMBER REPLACE-${rp.order_number}` : "Type the quantity of what goes."; }
 bdFinder($("rp_add"), $("rp_addres"), (p) => {
   if (rpChange != null && rpLines[rpChange]) {
     const l = rpLines[rpChange];
@@ -8508,14 +8529,18 @@ $("rp_save").addEventListener("click", async () => {
   if (probs.length) { rrMsg("rp_msg", probs.map(esc).join("<br>"), "err"); return; }
   const items = going.map((l) => ({ sku: l.sku, was_sku: l.was_sku && l.was_sku !== l.sku ? l.was_sku : "", qty: Number(cleanNum(l.qty)),
     unit_price: String(l.unit_price).trim() === "" ? null : Number(cleanNum(l.unit_price)), note: (l.note || "").trim() }));
+  const short = rpShort();
+  const warn = short.length ? `\n\n⚠ NOT ENOUGH STOCK:\n${short.map((x) => x.st == null ? `${x.sku}: sending ${x.q}, no stock figure in IMS`
+    : `${x.sku}: sending ${x.q}, live stock ${x.st} → stock goes to ${x.st - x.q}`).join("\n")}\nSend anyway (the item is bought / arrives after)?` : "";
   if (!confirm(`Send this replacement for ${rp.order_number}?\n\n${items.map((it) => `${it.sku} × ${it.qty}${it.was_sku ? ` (instead of ${it.was_sku})` : ""}`).join("\n")}\n\n` +
-      `${items.length} Out row${items.length === 1 ? "" : "s"} go to In/Out (Manual)1 with P.O. NUMBER REPLACE-${rp.order_number}.`)) return;
+      `${items.length} Out row${items.length === 1 ? "" : "s"} go to In/Out (Manual)1 with P.O. NUMBER REPLACE-${rp.order_number}.` + warn)) return;
   const btn = $("rp_save"); btn.disabled = true; btn.textContent = "Sending…";
   try {
     const d = await api("/replacements", jsonPost({ request_id: rpRid, order_number: rp.order_number, return_id: rpRet ? rpRet.id : null, items,
       date: $("rp_date").value || null, note: $("rp_note").value.trim(), sheet_client: $("rp_client").value.trim() }));
     if (d.status === "client_not_in_list") {
       $("rp_clients").innerHTML = (d.clients || []).map((c) => `<option value="${esc(c)}">`).join("");
+      $("rp_clientbox").hidden = false;
       $("rp_clienthint").textContent = `"${d.client}" is not in the client list of column K of In/Out: pick the client's name from the list, then press Send again.`;
       $("rp_client").focus(); return;
     }
