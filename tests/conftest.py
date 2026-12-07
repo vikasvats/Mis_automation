@@ -5,6 +5,7 @@ import os
 
 os.environ.setdefault("AUTO_SYNC", "off")  # tests never start the background sheet sync
 os.environ["AUTH_REQUIRED"] = "off"        # the feature tests call the API directly; tests/test_auth.py turns it on
+os.environ["READ_ONLY"] = "no"             # the VPS test copy's .env says yes; the tests save (test_auth.py checks yes)
 
 import psycopg  # noqa: E402
 import pytest

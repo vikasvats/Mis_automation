@@ -59,6 +59,10 @@ python -m uvicorn app.api:app --reload    # while developing, in a visible termi
 # (no --reload there: on Windows a hidden server never gets the reload's Ctrl+C and keeps old code)
 ```
 
+**Test copy:** `READ_ONLY=yes` in `.env` makes the server a look-only copy. This is for the VPS before moving day.
+Logging in, viewing, searching, reading documents and refreshing from the sheets still work. Every save is refused
+with a clear message, whether to the Google Sheets or to this platform's own database. The page shows a "TEST COPY" banner.
+
 Open http://localhost:8000/docs to try the endpoints:
 
 | Endpoint | What it does |

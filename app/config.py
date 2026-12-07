@@ -142,6 +142,9 @@ class Settings:
     cookie_secure: str = field(default_factory=lambda: (_env("COOKIE_SECURE", "auto") or "auto").lower())
     # yes: behind Caddy / Nginx on the VPS - take the visitor's IP from X-Forwarded-For (for login limits)
     trust_proxy: bool = field(default_factory=lambda: (_env("TRUST_PROXY") or "").lower() in ("1", "yes", "true", "on"))
+    # yes: a TEST COPY (the VPS before moving day) - logging in, looking and searching work, every save is refused
+    # (to the Google Sheets and to this platform's own database), so nothing is done twice or lost at the move
+    read_only: bool = field(default_factory=lambda: (_env("READ_ONLY") or "").lower() in ("1", "yes", "true", "on"))
     # Optional key for another program (e.g. Supplier Hub) to call the document reader without a login
     service_token: str | None = field(default_factory=lambda: _env("SERVICE_TOKEN"))
 

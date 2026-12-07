@@ -47,6 +47,11 @@ READ_ONLY_POSTS = {"/products/stock", "/products/search/bulk", "/match", "/docum
                    "/invoices/extract", "/parts/suggest", "/purchase/reload", "/quotation/prices",
                    "/quotation/client-parts", "/quotation/link-candidates", "/pricelists/preview",
                    "/products/extract"}
+# READ_ONLY=yes (a test copy): these POSTs still work - the reading ones above, and refreshing from the sheets
+# (Refresh stock & products, Read the BOM sheet), which only copies the sheets into this platform.
+TEST_COPY_POSTS = READ_ONLY_POSTS | {"/sync/now", "/bom/read"}
+READ_ONLY_MSG = ("This is the TEST copy of the platform: saving is switched off until moving day. "
+                 "Nothing was saved. Use the office platform for real work.")
 
 
 def client_ip(request: Request) -> str:
@@ -153,6 +158,9 @@ def install(app: FastAPI) -> None:
         s = get_settings()
         path, method = request.url.path, request.method
         request.state.user = None
+        # READ_ONLY=yes (the test copy): only logging in, reading and searching; every save is refused, whoever asks
+        if s.read_only and method not in SAFE_METHODS and not path.startswith("/auth/") and path not in TEST_COPY_POSTS:
+            return _security_headers(request, JSONResponse({"detail": READ_ONLY_MSG}, 423))
         if not s.auth_required:
             return await call_next(request)
         if path in PUBLIC:
@@ -257,11 +265,12 @@ def install(app: FastAPI) -> None:
 
     @app.get("/auth/me")
     def auth_me(request: Request) -> dict:
-        if not get_settings().auth_required:
-            return {"auth": False}
+        s = get_settings()
+        if not s.auth_required:
+            return {"auth": False, "read_only": s.read_only}
         sess = _sess(request)
         return {"auth": True, "username": sess["username"], "full_name": sess["full_name"], "role": sess["role"],
-                "stage": sess["stage"]}
+                "stage": sess["stage"], "read_only": s.read_only}
 
     @app.post("/auth/password")
     def auth_password(body: PasswordIn, request: Request) -> dict:

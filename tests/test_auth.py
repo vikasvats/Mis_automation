@@ -295,5 +295,34 @@ def test_service_token(client, monkeypatch):
 
 def test_auth_off_for_tests_only(db, monkeypatch):
     monkeypatch.setenv("AUTH_REQUIRED", "off")
-    assert TestClient(api.app).get("/auth/me").json() == {"auth": False}
+    monkeypatch.delenv("READ_ONLY", raising=False)
+    assert TestClient(api.app).get("/auth/me").json() == {"auth": False, "read_only": False}
     assert timedelta(hours=auth.get_settings().session_idle_hours) == timedelta(hours=12)
+
+
+def test_test_copy_refuses_every_save(client, db, monkeypatch):
+    """READ_ONLY=yes (the VPS test copy before moving day): log in, look and search; every save is refused."""
+    c = client
+    make_user(db, c, "tester", "admin")
+    assert c.get("/auth/me").json()["read_only"] is False
+    monkeypatch.setenv("READ_ONLY", "yes")
+    assert c.get("/auth/me").json()["read_only"] is True
+    saves = ["/orders", "/orders/edit", "/orders/clients", "/picklist/save", "/purchase/entries", "/purchase/requests",
+             "/imports", "/edits/purchase-invoice", "/edits/undo", "/quotations", "/pricelists/save", "/bom/kit",
+             "/bom/changes", "/accounts/mark", "/reorder/ordered", "/dashboard/decision", "/aee/learn", "/admin/users",
+             "/admin/users/1/reset-password", "/import"]
+    for path in saves:
+        r = c.post(path, json={})
+        assert r.status_code == 423 and "TEST copy" in r.json()["detail"], path
+    n_users = db.execute("SELECT count(*) AS n FROM users").fetchone()["n"]
+    assert c.post("/admin/users", json={"username": "x", "full_name": "X", "role": "staff"}).status_code == 423
+    assert db.execute("SELECT count(*) AS n FROM users").fetchone()["n"] == n_users
+    # reading still works
+    assert c.get("/shortages").status_code != 423
+    assert c.post("/products/search/bulk", json={"lines": [{"query": "AE1"}]}).status_code == 200
+    assert {"/sync/now", "/bom/read", "/products/stock", "/invoices/extract"} <= auth_web.TEST_COPY_POSTS
+    # refused even without a login (no save can slip through before the login check)
+    c.post("/auth/logout")
+    assert c.post("/orders", json={}).status_code == 423
+    monkeypatch.setenv("READ_ONLY", "no")
+    assert c.post("/orders", json={}).status_code == 401
