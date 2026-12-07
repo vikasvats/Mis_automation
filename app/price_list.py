@@ -295,7 +295,7 @@ def for_party(conn, party: str, skus: list[str]) -> dict[str, dict[str, Any]]:
     if not pk or not skus:
         return {}
     rows = conn.execute("""SELECT sku, rate, valid_until, source, updated_at FROM price_list WHERE party_key = %s AND sku = ANY(%s)
-                           AND (valid_until IS NULL OR valid_until >= current_date)""",
+                           AND (valid_until IS NULL OR valid_until >= (now() AT TIME ZONE 'Asia/Kolkata')::date)""",
                         (pk, [s.upper() for s in skus])).fetchall()
     conn.commit()
     return {r["sku"]: {"rate": _n(r["rate"]), "valid_until": r["valid_until"].isoformat() if r["valid_until"] else None,

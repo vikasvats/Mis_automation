@@ -2621,7 +2621,18 @@ const newId = () => {
 };
 const todayISO = () => { const d = new Date(); return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10); };
 const money = (v) => Number(v || 0).toLocaleString("en-IN", { maximumFractionDigits: 2 });
-const fmtDate = (iso) => iso ? iso.slice(0, 10).split("-").reverse().join("/") : "";
+// dd/mm/yyyy. A saved time with a zone ("...T18:30:00+00:00", the database sends UTC) is shown as THIS computer's
+// (India's) date, else midnight-5:30 AM would show the day before. A plain date ("2026-12-05") is shown as it is.
+const fmtDate = (iso) => {
+  if (!iso) return "";
+  const s = String(iso);
+  if (s.length > 10 && /(Z|[+-]\d\d:?\d\d)$/i.test(s)) {
+    const d = new Date(s);
+    if (!isNaN(d)) return `${String(d.getDate()).padStart(2, "0")}/${String(d.getMonth() + 1).padStart(2, "0")}/${d.getFullYear()}`;
+  }
+  return s.slice(0, 10).split("-").reverse().join("/");
+};
+const timeOf = (iso) => iso ? new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
 const QTY = /^\d+(\.\d{1,3})?$/, PRICE = /^\d+(\.\d{1,2})?$/;
 const PO_HEAD = ["po_customer", "po_number", "po_date", "po_order_date", "po_enquiry"];
 
@@ -4874,7 +4885,7 @@ function renderDash() {
     card(S.pick_short || 0, "bad", "Picklist over stock", "sent with more than the stock: buy", "pick"),
   ].join("");
   $("dt_pick").textContent = num((dash.pick_alerts || []).length);
-  $("dash_pick").innerHTML = (dash.pick_alerts || []).map((a) => `<tr><td>${fmtDate(a.at)} ${clockOf(a.at)}</td>
+  $("dash_pick").innerHTML = (dash.pick_alerts || []).map((a) => `<tr><td>${fmtDate(a.at)} ${timeOf(a.at)}</td>
     <td><b>${esc(a.order_number)}</b></td><td class="wrapc">${esc(a.customer)}</td><td><b>${esc(a.sku)}</b></td>
     <td class="num">${num(a.qty)}</td><td class="num">${a.stock_then == null ? "–" : num(a.stock_then)}</td><td class="num">${stockCell(a.stock_now)}</td>
     <td>${a.short_now ? `<span class="chip bad">short ${a.stock_now == null ? "" : num(-a.stock_now)}</span>` : `<span class="chip ok">ok now</span>`}</td></tr>`).join("")
@@ -5662,7 +5673,7 @@ function renderPickSaved() {
            (o ? `<button data-pkwa="${i}" data-kind="office" title="Send this saved picklist's WhatsApp again (nothing is saved)">📲 Office</button>` : "");
   };
   $("pk_saved").innerHTML = s.length ? `<h2>Picklists saved for this order</h2><div class="card"><table><thead><tr><th>Saved</th><th>Items</th><th>Transport</th><th>In/Out rows</th><th></th><th>WhatsApp again</th></tr></thead><tbody>` +
-    s.map((p, i) => `<tr><td>${fmtDate(p.created_at)} ${clockOf(p.created_at)}</td><td>${p.items.map((i) => `${esc(i.sku)} × ${num(+i.qty)}`).join(", ")}</td>
+    s.map((p, i) => `<tr><td>${fmtDate(p.created_at)} ${timeOf(p.created_at)}</td><td>${p.items.map((i) => `${esc(i.sku)} × ${num(+i.qty)}`).join(", ")}</td>
       <td>${esc([p.transport, p.city].filter(Boolean).join(" · "))}</td>
       <td>${p.status === "sent" ? (p.rows === 1 ? p.first_row : `${p.first_row}–${p.first_row + p.rows - 1}`) : `<span class="chip bad">${esc(p.status)}</span>`}</td>
       <td>${p.over_stock ? `<span class="chip dym">over stock</span>` : ""}</td><td>${waBtns(p, i)}</td></tr>`).join("") + `</tbody></table></div>` : "";

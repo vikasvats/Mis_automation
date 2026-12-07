@@ -342,9 +342,9 @@ def register(conn, q: str = "", status: str = "", days: int | None = None, limit
     where, args = ["true"], []
     q = _txt(q, 80)
     if status == "expired":
-        where.append("q.status IN ('approved', 'sent') AND q.valid_until < current_date")
+        where.append("q.status IN ('approved', 'sent') AND q.valid_until < (now() AT TIME ZONE 'Asia/Kolkata')::date")
     elif status == "open":                   # with the client, no result yet, still valid
-        where.append("q.status IN ('approved', 'sent') AND (q.valid_until IS NULL OR q.valid_until >= current_date)")
+        where.append("q.status IN ('approved', 'sent') AND (q.valid_until IS NULL OR q.valid_until >= (now() AT TIME ZONE 'Asia/Kolkata')::date)")
     elif status:
         where.append("q.status = %s")
         args.append(status)
@@ -618,7 +618,7 @@ def approve(conn, qid: int, user: dict[str, Any] | None, note: str = "", to_pric
         # a rate imported from the client's own list (Excel) and still valid is their contract: a quotation doesn't change it
         contract = {x["sku"] for x in conn.execute(
             """SELECT sku FROM price_list WHERE party_key = %s AND source LIKE 'Excel:%%'
-               AND (valid_until IS NULL OR valid_until >= current_date)""", (party_key(old["party"]),)).fetchall()}
+               AND (valid_until IS NULL OR valid_until >= (now() AT TIME ZONE 'Asia/Kolkata')::date)""", (party_key(old["party"]),)).fetchall()}
         conn.commit()
         kept = [x["sku"] for x in rows if x["sku"].upper() in contract]
         rows = [x for x in rows if x["sku"].upper() not in contract]
@@ -834,8 +834,8 @@ def follow_up(conn, qid: int, user: dict[str, Any] | None, note: str = "") -> di
 
 
 _DUE = f"""q.status = 'sent' AND (coalesce(q.followup_at, q.sent_at) <= now() - interval '{FOLLOWUP_DAYS} days'
-           OR (q.valid_until BETWEEN current_date AND current_date + 2
-               AND (q.followup_at IS NULL OR q.followup_at < current_date)))"""
+           OR (q.valid_until BETWEEN (now() AT TIME ZONE 'Asia/Kolkata')::date AND (now() AT TIME ZONE 'Asia/Kolkata')::date + 2
+               AND (q.followup_at IS NULL OR (q.followup_at AT TIME ZONE 'Asia/Kolkata')::date < (now() AT TIME ZONE 'Asia/Kolkata')::date)))"""
 
 
 def followups(conn, limit: int = 300) -> dict[str, Any]:
