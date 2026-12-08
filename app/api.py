@@ -521,7 +521,8 @@ class OrderDeleteIn(BaseModel):
     request_id: str | None = Field(default=None, min_length=36, max_length=36)   # Delete (not needed for the preview)
     reason: str = Field(default="", max_length=40)
     note: str = Field(default="", max_length=150)
-    out_rows: list[int] = Field(default_factory=list, max_length=300)       # the In/Out rows the page showed
+    out_rows: list[int] = Field(default_factory=list, max_length=300)       # the In/Out rows ticked (they go)
+    shown_out: list[int] | None = Field(default=None, max_length=300)      # every In/Out row the page showed
     confirm_rows: list[int] = Field(default_factory=list, max_length=300)   # the Order_Log rows the page showed
 
 

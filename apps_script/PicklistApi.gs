@@ -41,8 +41,9 @@
  *   POST action=delete_rows -> DELETES whole "Out" rows of In/Out (Manual)1: the Out rows of an order item deleted on
  *                            the platform ("Delete item" / "Delete whole order", the user's decision of 2026-12-08; the
  *                            platform keeps a copy of every deleted row). Every row is checked first: column C must be
- *                            "Out" and B (SKU), E (Qty), J (PO) and K (Client) must still be what the platform expects;
- *                            if ANY row differs, NOTHING is deleted. Rows are deleted from the bottom up.
+ *                            "Out" and B (SKU), D (Date), E (Qty), J (PO) and K (Client) must still be what the platform expects;
+ *                            if ANY row differs, NOTHING is deleted. Rows are deleted from the bottom up. Refused
+ *                            (nothing deleted) when the row under a deleted row has a formula using the row above.
  *                            check_only: true -> everything is checked, nothing is deleted.
  *   GET  ?action=ping / options -> also "features": ["kit", "unkit", "delete"]: what this version can do.
  *
@@ -418,6 +419,8 @@ function PKAPI_deleteRows_(body) {
       });
     });
     if (mismatches.length) return { status: 'changed', mismatches: mismatches.slice(0, 20) };
+    const broken = PKAPI_formulaBelow_(out, numbers, last);
+    if (broken) throw new Error(broken);
     if (checkOnly) return { status: 'ok', check_only: true, rows: numbers.length };
     numbers.sort(function (a, b) { return b - a; });   // from the bottom up: the rows above keep their numbers
     let i = 0;
@@ -612,11 +615,32 @@ function PKAPI_ruleValues_(rule) {
 }
 
 /* ---------- helpers ---------- */
+// Deleting a row breaks a formula in the row under it that uses the row above (a running total: #REF!). The row under
+// every deleted run is looked at; such a formula -> the reason (nothing is deleted), else ''.
+function PKAPI_formulaBelow_(sheet, numbers, last) {
+  const gone = {};
+  numbers.forEach(function (n) { gone[n] = true; });
+  const width = sheet.getLastColumn();
+  for (let k = 0; k < numbers.length; k++) {
+    const below = numbers[k] + 1;
+    if (gone[below] || below > last || width < 1) continue;
+    const f = sheet.getRange(below, 1, 1, width).getFormulasR1C1()[0];
+    for (let c = 0; c < f.length; c++) {
+      if (/R\[-\d+\]/.test(String(f[c] || ''))) {
+        return 'Row ' + below + ' (under row ' + numbers[k] + ') has a formula in column ' + String.fromCharCode(65 + c) +
+          ' that uses the row above: deleting would break it. Nothing was deleted: delete this row by hand.';
+      }
+    }
+  }
+  return '';
+}
+
 function PKAPI_remember_(props, key, value) {
   try {
     props.setProperty(key, JSON.stringify(value));
     const all = props.getProperties();
-    const keys = Object.keys(all).filter(function (k) { return k.indexOf('pick:') === 0; });
+    // every remembered request (picklists, kits, take aparts, deletes): the oldest go, the newest KEEP_REQUESTS stay
+    const keys = Object.keys(all).filter(function (k) { return /^(pick|kit|unkit|del):/.test(k); });
     if (keys.length > PKAPI.KEEP_REQUESTS + 50) {
       const at = function (k) { try { return JSON.parse(all[k]).at || 0; } catch (e) { return 0; } };
       keys.sort(function (a, b) { return at(a) - at(b); });

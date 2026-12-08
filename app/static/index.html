@@ -7677,22 +7677,30 @@ async function oeDelPreview() {
   try {
     const p = await api("/orders/delete/preview", jsonPost({ order_number: oe.data.order_number, rows: d.rows, whole: d.whole }));
     if (oe !== mine || oe.del !== d) return;
-    d.p = p; oeDelRender();
+    d.p = p; d.tick = new Set(p.out_rows.filter((o) => o.sure).map((o) => o.row)); oeDelRender();
   } catch (e) { if (oe === mine) $("oe_delwhat").innerHTML = `<span style="color:var(--bad)">${esc(e.message)}</span>`; }
 }
+// the stock that comes back: the ticked Out rows only
+function oeDelBack(d) {
+  const back = new Map();
+  d.p.out_rows.filter((o) => d.tick.has(o.row)).forEach((o) => back.set(o.sku, (back.get(o.sku) || 0) + (o.qty || 0)));
+  return [...back].map(([sku, q]) => `${sku} +${num(q)}`).join(", ");
+}
 function oeDelRender() {
-  const p = oe.del.p, bad = p.problems.length || !p.can_delete;
+  const d = oe.del, p = d.p, bad = p.problems.length || !p.can_delete;
   const items = p.items.map((i) => `<tr><td class="num">${i.row}</td><td><b>${esc(i.sku)}</b></td><td>${esc(i.description || i.part_number)}</td>
     <td class="num">${num(i.qty)}</td><td class="num">${i.unit_price == null ? "" : "₹" + num(i.unit_price)}</td><td class="sup">${esc(i.status)}</td></tr>`).join("");
-  const outs = p.out_rows.map((o) => `<tr><td class="num">${o.row}</td><td>${esc(o.date)}</td><td><b>${esc(o.sku)}</b></td><td class="num">${num(o.qty)}</td>
-    <td>${esc(o.po)}</td><td>${esc(o.party)}</td><td class="sup">${esc(o.how)}${o.counted !== o.qty ? ` (${num(o.counted)} of it for this order)` : ""}</td></tr>`).join("");
+  const outs = p.out_rows.map((o) => `<tr${o.shared ? ' style="opacity:.6"' : ""}><td><input type="checkbox" data-oedelout="${o.row}"${d.tick.has(o.row) ? " checked" : ""}${o.shared ? " disabled" : ""}
+    title="${o.shared ? "Can't be deleted here: it also counts for another order" : "Ticked: this Out row is deleted"}"></td><td class="num">${o.row}</td><td>${esc(o.date)}</td><td><b>${esc(o.sku)}</b></td><td class="num">${num(o.qty)}</td>
+    <td>${esc(o.po)}</td><td>${esc(o.party)}</td><td class="sup">${esc(o.how)}${o.note ? `<br><span style="color:var(--bad)">${esc(o.note)}</span>` : ""}</td></tr>`).join("");
+  const nt = d.tick.size, back = oeDelBack(d);
   $("oe_delwhat").innerHTML =
     `<div><b>Order_Log: ${p.items.length} row${p.items.length === 1 ? "" : "s"} deleted</b>${!p.whole && !p.remaining ? " (the last item: the order goes)" : ""}</div>
      <table class="oe-delt"><thead><tr><th class="num">Row</th><th>SKU</th><th>Description</th><th class="num">Qty</th><th class="num">Price</th><th></th></tr></thead><tbody>${items}</tbody></table>` +
     (p.out_rows.length
-      ? `<div><b>In/Out (Manual)1: ${p.out_rows.length} Out row${p.out_rows.length === 1 ? "" : "s"} deleted</b> (what was sent for ${p.items.length === 1 ? "this item" : "these items"})</div>
-         <table class="oe-delt"><thead><tr><th class="num">Row</th><th>Date</th><th>SKU</th><th class="num">Qty</th><th>PO</th><th>Client</th><th>Found by</th></tr></thead><tbody>${outs}</tbody></table>
-         <div><b>Stock comes back:</b> ${p.stock_back.map((s) => `${esc(s.sku)} +${num(s.qty)}`).join(", ")}</div>`
+      ? `<div><b>In/Out (Manual)1: ${nt} of ${p.out_rows.length} Out row${p.out_rows.length === 1 ? "" : "s"} deleted</b> (what was sent for ${p.items.length === 1 ? "this item" : "these items"}: only the ticked rows go)</div>
+         <table class="oe-delt"><thead><tr><th></th><th class="num">Row</th><th>Date</th><th>SKU</th><th class="num">Qty</th><th>PO</th><th>Client</th><th>Found by</th></tr></thead><tbody>${outs}</tbody></table>
+         <div>${nt ? `<b>Stock comes back:</b> ${esc(back)}` : "No Out row ticked: In/Out is not changed."}${nt < p.out_rows.length ? ` <span class="hint">Unticked rows stay in In/Out (correct them by hand if they were wrong).</span>` : ""}</div>`
       : `<div>Nothing was sent for ${p.items.length === 1 ? "this item" : "these items"}: no In/Out row is deleted.</div>`) +
     (p.problems.length ? `<div style="color:var(--bad);margin-top:6px"><b>Can't delete:</b><br>${p.problems.map(esc).join("<br>")}</div>` : "") +
     (!p.can_delete ? `<div style="color:var(--bad);margin-top:6px">${esc(p.why_not)}</div>` : "") +
@@ -7700,6 +7708,12 @@ function oeDelRender() {
   $("oe_delgo").disabled = !!bad;
 }
 $("oe_delall").addEventListener("click", () => oeDelOpen([], true));
+$("oe_delwhat").addEventListener("change", (e) => {
+  const c = e.target.closest("input[data-oedelout]"), d = oe?.del;
+  if (!c || !d?.p || oe.busy) return;
+  if (c.checked) d.tick.add(+c.dataset.oedelout); else d.tick.delete(+c.dataset.oedelout);
+  oeDelRender();
+});
 $("oe_rows").addEventListener("click", (e) => {
   const b = e.target.closest("button[data-oedel]");
   if (b) oeDelOpen([+b.dataset.oedel], false);
@@ -7713,24 +7727,27 @@ $("oe_delgo").addEventListener("click", async () => {
   if (reason === "other" && !note) { oeMsg("Write the reason in the note (you chose Other).", "err"); $("oe_delnote").focus(); return; }
   const what = d.whole ? `the WHOLE order ${oe.data.order_number}` : p.items.map((i) => i.sku).join(", ") + ` from ${oe.data.order_number}`;
   if (!confirm(`DELETE ${what}?\n\n• ${p.items.length} row${p.items.length === 1 ? "" : "s"} deleted from Order_Log` +
-      (p.out_rows.length ? `\n• ${p.out_rows.length} Out row${p.out_rows.length === 1 ? "" : "s"} deleted from In/Out (stock comes back: ${p.stock_back.map((s) => `${s.sku} +${num(s.qty)}`).join(", ")})` : "") +
+      (d.tick.size ? `\n• ${d.tick.size} Out row${d.tick.size === 1 ? "" : "s"} deleted from In/Out (stock comes back: ${oeDelBack(d)})` : "") +
+      (p.out_rows.length > d.tick.size ? `\n• ${p.out_rows.length - d.tick.size} Out row${p.out_rows.length - d.tick.size === 1 ? "" : "s"} NOT ticked: left in In/Out` : "") +
       `\n\nThe rows are really deleted from the sheets (no Undo; a copy is kept in Edit history). Delete?`)) return;
   const btn = $("oe_delgo"), mine = oe;
   mine.busy = true; btn.disabled = true; btn.textContent = "Deleting…"; oeMsg("");
   let closeAfter = false;
   try {
     const r = await poFetch("/orders/delete", jsonPost({ order_number: oe.data.order_number, rows: d.rows, whole: d.whole, request_id: d.rid,
-      reason, note, out_rows: p.out_rows.map((o) => o.row), confirm_rows: p.items.map((i) => i.row) }));
+      reason, note, out_rows: [...d.tick], shown_out: p.out_rows.map((o) => o.row), confirm_rows: p.items.map((i) => i.row) }));
     if (oe !== mine) return;
     const det = r.data.detail, code = det && det.code;
     if (r.ok) {
       const msg = r.data.already ? "✓ This was already deleted." : `✓ Deleted: ${r.data.order_rows} row${r.data.order_rows === 1 ? "" : "s"} from Order_Log` +
-        (r.data.out_rows ? `, ${r.data.out_rows} Out row${r.data.out_rows === 1 ? "" : "s"} from In/Out` : "") + ".";
+        (r.data.out_rows ? `, ${r.data.out_rows} Out row${r.data.out_rows === 1 ? "" : "s"} from In/Out` : "") +
+        (r.data.out_left ? ` (${r.data.out_left} unticked Out row${r.data.out_left === 1 ? "" : "s"} left in In/Out)` : "") + ".";
       oeAfterSave();
       if (d.whole || !p.remaining) { closeAfter = true; oeClose(true); alert(`${msg}\n\n${p.items.length === 1 && !d.whole ? "That was the last item: " : ""}Order ${p.order_number} is no longer in Order_Log.`); return; }
       oe.rid = newId(); await oeLoad(); oeMsg(esc(msg), "ok");
     } else {
-      if (code !== "no_answer") d.rid = newId();   // no answer: Delete again with the same id never deletes twice
+      // no answer / half done: Delete again with the same id finishes it and never deletes twice
+      if (code !== "no_answer" && code !== "partial") d.rid = newId();
       if (code === "changed") await oeDelPreview();
       oeMsg(esc(detailText(det) || "HTTP " + r.status), "err");
     }

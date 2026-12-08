@@ -8,12 +8,17 @@ The user's answers:
 
 How:
   1. preview(): the rows that would go: the Order_Log rows of the items, and the In/Out rows the platform counts as
-     their delivery (the same matching as "sent" everywhere: PO number + SKU first, then client + SKU). Nothing goes
-     when an Out row also counts for another order's item, or the item has a return / replacement.
-  2. delete(): the page sends back exactly the rows it showed (anything different: nothing is deleted, look again).
-     First the Out rows (PicklistApi.gs delete_rows), then the Order_Log rows (PlatformApi.gs delete_rows). Both
-     scripts check every row before deleting (if one differs, nothing is deleted) and remember the request id, so
-     pressing Delete again after a lost answer never deletes twice.
+     their delivery (the same matching as "sent" everywhere: PO number + SKU first, then client + SKU). An Out row is
+     ticked at first only when it is surely this order's (found by the PO number or written by its picklist, and
+     counted whole for these items); one found by the client name only, or partly counted, is shown unticked (the user
+     checks it and ticks it); one that also counts for another order's item can't be ticked (it stays). Nothing goes
+     when an item has an open return / a replacement.
+  2. delete(): the page sends back exactly the rows it showed and the ones ticked (anything different: nothing is
+     deleted, look again). The Order_Log rows are checked first (check_only: an old script or a changed row -> nothing
+     at all is deleted), then the ticked Out rows go (PicklistApi.gs delete_rows), then the Order_Log rows
+     (PlatformApi.gs delete_rows). Both scripts check every row before deleting (if one differs, nothing is deleted),
+     refuse when the row under the deleted ones has a formula using the row above (it would break), and remember the
+     request id, so pressing Delete again after a lost answer never deletes twice. No sheet read runs meanwhile.
   3. The platform's copies follow at once (rows deleted, the rows under them move up), and its own records of the
      deleted items go too (the punched order / its lines, the picklist items, a "won't deliver" decision): each one
      copied to deleted_rows first.
@@ -55,6 +60,16 @@ def _targets(rows: list[dict[str, Any]], want: list[int] | None, whole: bool) ->
     return picked
 
 
+def _picklist_rows(conn, num: str) -> dict[int, str]:
+    """{In/Out row: SKU} written by this order's picklists (sent from the platform): surely this order's delivery."""
+    out: dict[int, str] = {}
+    for p in conn.execute("""SELECT first_row, rows, items FROM picklists WHERE upper(order_number) = upper(%s)
+                             AND status = 'sent' AND first_row IS NOT NULL""", (num,)).fetchall():
+        for i, it in enumerate((p["items"] or [])[:p["rows"] or 0]):
+            out[p["first_row"] + i] = str(it.get("sku", ""))
+    return out
+
+
 def preview(conn, order_number: str, want: list[int] | None, whole: bool, user: dict[str, Any] | None,
             today: date | None = None) -> dict[str, Any]:
     """What Delete would remove: the Order_Log rows, the In/Out Out rows of those items, the stock that comes back,
@@ -80,23 +95,36 @@ def preview(conn, order_number: str, want: list[int] | None, whole: bool, user: 
     problems = []
     moves = {m["sheet_row"]: m for m in conn.execute(
         """SELECT * FROM stock_moves WHERE source = 'manual' AND sheet_row = ANY(%s)""", (list(used),)).fetchall()} if used else {}
+    mine = _picklist_rows(conn, num)
     out_rows = []
     for orow in sorted(used):
         m = moves.get(orow)
         if m is None:      # the copy changed meanwhile
             problems.append(f"In/Out row {orow} is no longer in the platform's copy: look again.")
             continue
+        # Which rows are ticked (deleted) at first: only the ones surely this order's delivery. A row found by the
+        # client name only, or partly counted, is shown unticked (the user ticks it after checking); a row that also
+        # counts for another order's item can't be deleted here (it stays; it then counts for that item).
         others = [t for t in takers[orow] if t[0] not in tset]
+        counted = used[orow]["counted"]
+        by_po = used[orow]["how"] == {"po"} or mine.get(orow, "").upper() == str(m["sku"]).upper()
+        whole_row = m["qty"] is not None and counted == m["qty"]
         if others:
             o = others[0]
-            problems.append(f"In/Out row {orow} ({m['sku']} × {_q(m['qty'])}, {m['date_text']}) also counts as sent for "
-                            f"{o[1]} ({o[2]}, Order_Log row {o[0]}): delete or correct that row in In/Out by hand first, "
-                            "or delete that item too.")
+            note = f"stays: it also counts for {o[1]} ({o[2]}, Order_Log row {o[0]})"
+        elif not whole_row:
+            note = f"check: only {_q(counted)} of its {_q(m['qty'])} counts for this order"
+        elif not by_po:
+            note = "check: found by the client name, not the PO number"
+        else:
+            note = ""
         out_rows.append({"row": orow, "sku": m["sku"], "date": m["date_text"], "qty": _n(m["qty"]),
-                         "counted": _n(used[orow]["counted"]), "po": m["ref"], "party": m["party"],
+                         "counted": _n(counted), "po": m["ref"], "party": m["party"],
                          "invoice_no": m["invoice_no"], "unit_price": _n(m["unit_price"]) if m["unit_price"] is not None else None,
                          "for_rows": sorted(used[orow]["for"]),
-                         "how": " / ".join(HOW.get(h, h) for h in sorted(used[orow]["how"]))})
+                         "how": " / ".join(HOW.get(h, h) for h in sorted(used[orow]["how"])) +
+                                (" (this order's picklist)" if orow in mine else ""),
+                         "shared": bool(others), "sure": not others and whole_row and by_po, "note": note})
     # a return or a replacement of an item: those records need the item (cancel the return first)
     skus = {base_sku(r["sku"]) for r in targets}
     for r in conn.execute("""SELECT id, items, status FROM order_returns WHERE upper(order_number) = upper(%s)
@@ -115,7 +143,8 @@ def preview(conn, order_number: str, want: list[int] | None, whole: bool, user: 
     conn.commit()
     back: dict[str, Decimal] = defaultdict(Decimal)
     for o in out_rows:
-        back[o["sku"]] += Decimal(str(o["qty"] or 0))
+        if o["sure"]:
+            back[o["sku"]] += Decimal(str(o["qty"] or 0))
     return {"order_number": num, "customer": first["customer"], "po_number": first["po_number"], "whole": whole,
             "can_delete": ok, "why_not": why_not,
             "items": [{"row": r["sheet_row"], "sku": r["sku"], "part_number": r["part_number"], "description": r["description"],
@@ -138,25 +167,44 @@ def _keep(conn, rid: uuid.UUID, u: dict[str, Any], what: str, row: int | None, r
 BELOW = "(SELECT count(*) FROM unnest(%s::int[]) d WHERE d < {col})"
 
 
-def _close_inout(conn, gone: list[int]) -> None:
+def _close_edits(conn, tab: str, gone: dict[int, int]) -> None:
+    """Edit history (sheet_edits) of this tab follows the deleted rows: a change made earlier on a deleted row can no
+    longer be undone (undone_by = the Delete's entry for that row: no Undo button; it was not "undone"), and the rows
+    under them move up, so Undo of an older change still writes to the right row. gone: {row: the Delete's entry id}.
+    The Delete entries themselves keep the row the deleted row had."""
+    rows = list(gone)
+    for row, eid in gone.items():
+        conn.execute("""UPDATE sheet_edits SET undone_by = %s WHERE tab = %s AND sheet_row = %s AND field <> 'deleted'
+                        AND undone_by IS NULL AND id < %s""", (eid, tab, row, eid))
+    conn.execute("UPDATE sheet_edits SET sheet_row = sheet_row - " + BELOW.format(col="sheet_edits.sheet_row") +
+                 " WHERE tab = %s AND field <> 'deleted' AND sheet_row > %s", (rows, tab, min(rows)))
+
+
+def _close_inout(conn, gone: dict[int, int]) -> None:
     """In/Out (Manual)1 rows deleted: the copy loses them and every row under them moves up (as in the sheet); the
-    platform's records of In/Out rows (picklists, returns, replacements) keep pointing at the right rows."""
-    conn.execute("DELETE FROM stock_moves WHERE source = 'manual' AND sheet_row = ANY(%s)", (gone,))
+    platform's records of In/Out rows (picklists, returns, replacements, local purchases, kits, edit history) keep
+    pointing at the right rows. gone: {row: the Delete's entry id in sheet_edits}."""
+    rows = list(gone)
+    conn.execute("DELETE FROM stock_moves WHERE source = 'manual' AND sheet_row = ANY(%s)", (rows,))
     conn.execute("UPDATE stock_moves SET sheet_row = sheet_row - " + BELOW.format(col="stock_moves.sheet_row") +
-                 " WHERE source = 'manual' AND sheet_row > %s", (gone, min(gone)))
-    for t in ("picklists", "order_returns", "order_replacements"):
-        conn.execute(f"UPDATE {t} SET first_row = first_row - " + BELOW.format(col=f"{t}.first_row") +
-                     " WHERE first_row > %s", (gone, min(gone)))
+                 " WHERE source = 'manual' AND sheet_row > %s", (rows, min(rows)))
+    for t, col in (("picklists", "first_row"), ("order_returns", "first_row"), ("order_replacements", "first_row"),
+                   ("local_purchase_entries", "first_row"), ("bom_kits", "out_first_row")):
+        conn.execute(f"UPDATE {t} SET {col} = {col} - " + BELOW.format(col=f"{t}.{col}") +
+                     f" WHERE {col} > %s", (rows, min(rows)))
+    _close_edits(conn, INOUT_TAB, gone)
 
 
-def _close_orderlog(conn, gone: list[int]) -> None:
-    conn.execute("DELETE FROM order_log_lines WHERE sheet_row = ANY(%s)", (gone,))
+def _close_orderlog(conn, gone: dict[int, int]) -> None:
+    rows = list(gone)
+    conn.execute("DELETE FROM order_log_lines WHERE sheet_row = ANY(%s)", (rows,))
     # sheet_row is the key: moved in two steps (through negative numbers) so two rows never share a number
     conn.execute("UPDATE order_log_lines SET sheet_row = -(sheet_row - " + BELOW.format(col="order_log_lines.sheet_row") +
-                 ") WHERE sheet_row > %s", (gone, min(gone)))
+                 ") WHERE sheet_row > %s", (rows, min(rows)))
     conn.execute("UPDATE order_log_lines SET sheet_row = -sheet_row WHERE sheet_row < 0")
     conn.execute("UPDATE orders SET sheet_first_row = sheet_first_row - " + BELOW.format(col="orders.sheet_first_row") +
-                 " WHERE sheet_first_row > %s", (gone, min(gone)))
+                 " WHERE sheet_first_row > %s", (rows, min(rows)))
+    _close_edits(conn, ORDER_TAB, gone)
 
 
 def _drop_picklist_items(conn, rid, u, num: str, gone: dict[int, str], reason: str) -> None:
@@ -220,10 +268,37 @@ def _summary_out(m: dict[str, Any]) -> str:
             + (f" · ₹{_q(m['unit_price'])}" if m["unit_price"] is not None else ""))
 
 
+LOCK_WAIT_SECONDS = 60
+
+
 def delete(conn, get_order_sheet, get_pick_sheet, body: dict[str, Any], user: dict[str, Any] | None,
            today: date | None = None) -> dict[str, Any]:
-    """body: {request_id, order_number, rows: [Order_Log rows] | whole: true, reason, note, out_rows: [the In/Out rows
-    shown], confirm_rows: [the Order_Log rows shown]}. The Out rows go first, then the Order_Log rows."""
+    """body: {request_id, order_number, rows: [Order_Log rows] | whole: true, reason, note, shown_out: [every In/Out row
+    shown], out_rows: [the In/Out rows ticked: they go], confirm_rows: [the Order_Log rows shown]}.
+
+    No sheet read runs meanwhile (the sync lock is held): the platform's copies are moved up exactly once, by this
+    delete, and never mixed with a fresh read of the sheet."""
+    from app.stock_sync import _run_lock
+    if not _run_lock.acquire(timeout=LOCK_WAIT_SECONDS):
+        raise EditError("The platform is reading the sheets right now. Nothing was deleted: press Delete again in a "
+                        "minute.", 503, {"code": "busy"})
+    try:
+        return _delete(conn, get_order_sheet, get_pick_sheet, body, user, today)
+    finally:
+        _run_lock.release()
+
+
+def _again(exc: EditError) -> EditError:
+    """The sheet's script got the delete but no answer came back: say it in Delete words (same id: never twice)."""
+    if exc.extra.get("code") == "no_answer":
+        return EditError(str(exc).split(". It may or may not be saved")[0] + ". The rows may or may not be deleted: "
+                         "press Delete again (it never deletes anything twice), or reopen in 2 minutes to see.",
+                         exc.status_code, exc.extra)
+    return exc
+
+
+def _delete(conn, get_order_sheet, get_pick_sheet, body: dict[str, Any], user: dict[str, Any] | None,
+            today: date | None) -> dict[str, Any]:
     from app.local_purchase_sheet import LocalPurchaseSheetError
     from app.order_sheet import OrderSheetError, OrderSheetNoAnswer
     from app.picklist_sheet import KitSheetNoAnswer
@@ -251,64 +326,95 @@ def delete(conn, get_order_sheet, get_pick_sheet, body: dict[str, Any], user: di
     if p["problems"]:
         raise EditError("Nothing was deleted: " + " ".join(p["problems"]))
     num = p["order_number"]
+    listed = {o["row"]: o for o in p["out_rows"]}
     # what the user saw is what goes: any difference (a row sent or typed meanwhile) -> nothing is deleted
-    shown_out = sorted(int(x) for x in body.get("out_rows") or [])
+    shown_raw = body.get("shown_out")
+    shown_out = sorted(int(x) for x in (body.get("out_rows") if shown_raw is None else shown_raw) or [])
+    ticked = sorted({int(x) for x in body.get("out_rows") or []})
     shown_ol = sorted(int(x) for x in body.get("confirm_rows") or [])
-    now_out, now_ol = sorted(o["row"] for o in p["out_rows"]), sorted(i["row"] for i in p["items"])
-    if not earlier_out and not earlier_ol and (shown_out != now_out or shown_ol != now_ol):
+    now_ol = sorted(i["row"] for i in p["items"])
+    first_try = not earlier_out and not earlier_ol
+    if first_try and (shown_out != sorted(listed) or shown_ol != now_ol or any(r not in listed for r in ticked)):
         raise EditError("Nothing was deleted: the rows to delete changed since you looked (something was sent or "
                         "changed meanwhile). Look at the list again and press Delete again.", 409, {"code": "changed"})
-    out = {"status": "ok", "order_rows": 0, "out_rows": 0}
+    shared = [r for r in ticked if r in listed and listed[r]["shared"]]
+    if shared:
+        raise EditError(f"Nothing was deleted: In/Out row {shared[0]} also counts as sent for another order: it can't "
+                        "be deleted from here (correct it in In/Out by hand).")
+    todo_out = [r for r in ticked if r in listed] if not out_done else []
+    out = {"status": "ok", "order_rows": 0, "out_rows": 0, "out_left": len([r for r in listed if r not in ticked])}
 
-    # 1) the Out rows in In/Out (Manual)1
+    # the Order_Log rows (checked before any Out row goes: an old script or a changed row -> nothing at all is deleted)
+    rows = {r["sheet_row"]: r for r in _order_rows(conn, num)}
+    gone = [rows[i["row"]] for i in p["items"]]
+    payload_ol = [{"row": r["sheet_row"], "expect": {"B": r["order_number"], "H": r["sku"], "L": _q(r["ordered_qty"])}}
+                  for r in gone]
+    ol_sheet = get_order_sheet()
+    if todo_out:
+        try:
+            chk = ol_sheet.delete_rows(str(rid_ol), payload_ol, check_only=True)
+        except OrderSheetNoAnswer as exc:
+            raise EditError(f"Could not reach Order_Log to check it ({exc}). Nothing was deleted: press Delete again.",
+                            503) from None
+        except OrderSheetError as exc:
+            raise EditError(f"Nothing was deleted: {exc}", 502) from None
+        if chk.get("status") == "changed":
+            why_ = "; ".join(str(m) for m in chk.get("mismatches") or [])
+            raise EditError("Nothing was deleted: Order_Log was changed meanwhile (" + (why_[:300] or "rows moved") +
+                            "). The latest data was read again: look again.", 409, {"code": "changed"})
+        if chk.get("status") != "ok":
+            raise EditError("Nothing was deleted: Order_Log gave an unexpected answer.", 502)
+
+    # 1) the Out rows in In/Out (Manual)1 (only the ticked ones)
     unsure_out = [e["id"] for e in earlier_out if e["status"] in ("pending", "unknown")]
-    if not out_done and not p["out_rows"] and unsure_out:   # deleted after all: the copy (read again since) has no such rows
+    if not out_done and not todo_out and unsure_out:   # deleted after all: the copy (read again since) has no such rows
         _mark(conn, unsure_out, "written", "seen gone from the sheet after a lost answer")
-    elif not out_done and p["out_rows"]:
+    elif todo_out:
         _mark(conn, unsure_out, "failed", "sent again")
         moves = {m["sheet_row"]: m for m in conn.execute(
-            "SELECT * FROM stock_moves WHERE source = 'manual' AND sheet_row = ANY(%s)", (now_out,)).fetchall()}
+            "SELECT * FROM stock_moves WHERE source = 'manual' AND sheet_row = ANY(%s)", (todo_out,)).fetchall()}
         payload, ids = [], []
         with conn.transaction():
-            for row in now_out:
+            for row in todo_out:
                 m = moves[row]
-                payload.append({"row": row, "expect": {"B": m["sku"], "C": m["direction"], "E": m["qty_text"],
-                                                       "J": m["ref"], "K": m["party"]}})
+                payload.append({"row": row, "expect": {"B": m["sku"], "C": m["direction"], "D": m["date_text"],
+                                                       "E": m["qty_text"], "J": m["ref"], "K": m["party"]}})
                 ids.append(_log(conn, rid_out, u, INOUT_TAB, row, "", "deleted", num, m["sku"], _summary_out(m), "",
                                 note=reason))
         sheet = get_pick_sheet()
-        _send(conn, ids, lambda: sheet.delete_rows(str(rid_out), payload), KitSheetNoAnswer, LocalPurchaseSheetError)
+        try:
+            _send(conn, ids, lambda: sheet.delete_rows(str(rid_out), payload), KitSheetNoAnswer, LocalPurchaseSheetError)
+        except EditError as exc:
+            raise _again(exc) from None
         _mark(conn, ids, "written")
         with conn.transaction():
-            for row in now_out:
+            for row in todo_out:
                 _keep(conn, rid, u, INOUT_TAB, row, num, moves[row]["sku"], dict(moves[row]), reason)
-            _drop_picklist_items(conn, rid, u, num, {r: moves[r]["sku"] for r in now_out}, reason)
-            _close_inout(conn, now_out)
-        out["out_rows"] = len(now_out)
+            _drop_picklist_items(conn, rid, u, num, {r: moves[r]["sku"] for r in todo_out}, reason)
+            _close_inout(conn, dict(zip(todo_out, ids)))
+        out["out_rows"] = len(todo_out)
 
     # 2) the Order_Log rows
-    rows = {r["sheet_row"]: r for r in _order_rows(conn, num)}
-    gone = [rows[i["row"]] for i in p["items"]]
     _mark(conn, [e["id"] for e in earlier_ol if e["status"] in ("pending", "unknown")], "failed", "sent again")
-    payload, ids = [], []
+    ids = []
     with conn.transaction():
         for r in gone:
-            payload.append({"row": r["sheet_row"], "expect": {"B": r["order_number"], "H": r["sku"], "L": _q(r["ordered_qty"])}})
             ids.append(_log(conn, rid_ol, u, ORDER_TAB, r["sheet_row"], "", "deleted", num, r["sku"], _summary_ol(r), "",
                             note=reason))
-    sheet = get_order_sheet()
     try:
-        _send(conn, ids, lambda: sheet.delete_rows(str(rid_ol), payload), OrderSheetNoAnswer, OrderSheetError)
+        _send(conn, ids, lambda: ol_sheet.delete_rows(str(rid_ol), payload_ol), OrderSheetNoAnswer, OrderSheetError)
     except EditError as exc:
+        exc = _again(exc)
         if out["out_rows"] or out_done:
+            extra = exc.extra if exc.extra.get("code") == "no_answer" else {**exc.extra, "code": "partial"}
             raise EditError(f"The Out rows were deleted from In/Out, but the Order_Log rows were NOT: {exc} "
-                            "Press Delete again to finish (it never deletes anything twice).", exc.status_code, exc.extra) from None
-        raise
+                            "Press Delete again to finish (it never deletes anything twice).", exc.status_code, extra) from None
+        raise exc from None
     _mark(conn, ids, "written")
     with conn.transaction():
         for r in gone:
             _keep(conn, rid, u, ORDER_TAB, r["sheet_row"], num, r["sku"], dict(r), reason)
-        _close_orderlog(conn, [r["sheet_row"] for r in gone])
+        _close_orderlog(conn, {r["sheet_row"]: i for r, i in zip(gone, ids)})
         _drop_platform_records(conn, rid, u, num, gone, whole or len(gone) == len(rows), reason)
     out["order_rows"] = len(gone)
     return out

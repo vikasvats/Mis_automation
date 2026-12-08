@@ -204,17 +204,27 @@ Who can delete follows the same rule as editing: staff may delete orders dated t
 A reason is required.
 
 **Safety:**
-- **You see the rows first.** The window lists every Order_Log row and every In/Out row that will go, and the stock that comes back.
-  Delete then removes exactly those rows. If anything changed in the meantime, nothing is deleted and the list is shown again.
-- **Some deletes are blocked.** Nothing is deleted when an Out row also counts for another order's item, or when the item has an open
-  return or a replacement.
-- **Both scripts check before deleting.** The two Apps Scripts check every row (order no., SKU, qty / Out, PO, client) before deleting
-  any. The Out rows are deleted first, then the Order_Log rows, each from the bottom up. Pressing Delete again after a lost answer
-  never deletes twice.
+- **You see the rows first.** The window lists every Order_Log row and every In/Out row found for the items, and the stock that comes
+  back. Delete then removes exactly those rows. If anything changed in the meantime, nothing is deleted and the list is shown again.
+- **Only ticked Out rows go.** An Out row starts ticked only when it is surely this order's delivery: found by the PO number, or
+  written by this order's picklist, and counted whole for these items. A row found by the client name only, or only partly
+  counted, is shown unticked with "check: …"; tick it after checking. A row that also counts for another order's item can't be
+  ticked: it stays, and then counts for that other item. Unticked rows stay in In/Out.
+- **Some deletes are blocked.** Nothing is deleted when the item has an open return or a replacement.
+- **Order_Log is checked before anything goes.** The Order_Log rows are checked first (check only). If PlatformApi.gs is old or a row
+  changed, nothing at all is deleted, not even the Out rows.
+- **Both scripts check before deleting.** The two Apps Scripts check every row (order no., SKU, qty / Out, date, PO, client) before
+  deleting any. They also refuse when the row under a deleted row has a formula that uses the row above (a running total would
+  break): delete that row by hand then. The Out rows are deleted first, then the Order_Log rows, each from the bottom up. Pressing
+  Delete again after a lost answer, or after "the Out rows were deleted but the Order_Log rows were NOT", finishes the job and never
+  deletes twice.
+- **No sheet read runs during a Delete.** The platform's sync waits (up to a minute; otherwise Delete says "try again in a minute"),
+  so the copies are moved up exactly once.
 - **A copy is kept.** Each deleted row is saved whole in `deleted_rows`, and Edit history shows who deleted what and why. There is
   **no Undo**: to bring an item back, add it again.
 - **The platform's own records follow.** The punched order and its lines, the picklist items, any "won't deliver" decision, and the row
-  numbers of the rows below all update to match.
+  numbers of the rows below all update to match (picklists, returns, replacements, local purchases, kits, Edit history). An earlier
+  change made on a deleted row loses its Undo button.
 - **Order numbers can be reused.** Deleting the newest order's rows lets the sheet's own numbering give its number again.
 
 **Before Delete works, update both scripts** (in each project: paste the new file, then **Deploy → Manage deployments → Edit →

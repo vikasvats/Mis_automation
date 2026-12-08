@@ -25,7 +25,8 @@
  *   POST action=delete_rows -> DELETES whole rows of Order_Log (the platform's "Delete item" / "Delete whole order",
  *                            the user's decision of 2026-12-08; the platform keeps a copy of every deleted row). Each row
  *                            is checked first (order no. in B, SKU in H, qty in L ...): if ANY row differs, NOTHING is
- *                            deleted. Rows are deleted from the bottom up, under the same lock as a punch.
+ *                            deleted. Rows are deleted from the bottom up, under the same lock as a punch. Refused
+ *                            (nothing deleted) when the row under a deleted row has a formula using the row above.
  *                            check_only: true -> everything is checked, nothing is deleted.
  *   GET  ?action=ping     -> also {"features": ["edit", "add_client", "delete"]}: what this version can do.
  *
@@ -197,6 +198,8 @@ function PAPI_deleteRows_(body) {
       });
     });
     if (mismatches.length) return { status: 'changed', mismatches: mismatches.slice(0, 20) };
+    const broken = PAPI_formulaBelow_(log, numbers, last);
+    if (broken) throw new Error(broken);
     if (checkOnly) return { status: 'ok', check_only: true, rows: numbers.length };
     // 2) delete from the bottom up (the row numbers above stay right); runs of next rows in one go
     numbers.sort(function (a, b) { return b - a; });
@@ -481,6 +484,26 @@ function PAPI_ordersWithPo_(log, poNumber) {
     if (String(r[3]).trim().toUpperCase() === want && r[0]) found[String(r[0])] = true;
   });
   return Object.keys(found);
+}
+
+// Deleting a row breaks a formula in the row under it that uses the row above (a running total: #REF!). The row under
+// every deleted run is looked at; such a formula -> the reason (nothing is deleted), else ''.
+function PAPI_formulaBelow_(sheet, numbers, last) {
+  const gone = {};
+  numbers.forEach(function (n) { gone[n] = true; });
+  const width = sheet.getLastColumn();
+  for (let k = 0; k < numbers.length; k++) {
+    const below = numbers[k] + 1;
+    if (gone[below] || below > last || width < 1) continue;
+    const f = sheet.getRange(below, 1, 1, width).getFormulasR1C1()[0];
+    for (let c = 0; c < f.length; c++) {
+      if (/R\[-\d+\]/.test(String(f[c] || ''))) {
+        return 'Row ' + below + ' (under row ' + numbers[k] + ') has a formula in column ' + String.fromCharCode(65 + c) +
+          ' that uses the row above: deleting would break it. Nothing was deleted: delete this row by hand.';
+      }
+    }
+  }
+  return '';
 }
 
 // Remember a finished punch, so a retry gets the same answer and adds nothing. Called AFTER the rows are

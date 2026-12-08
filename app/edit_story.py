@@ -229,9 +229,10 @@ def actions(conn, q: str = "", kind: str = "", who: str = "", days: int | None =
                 orig_of[str(r["request_id"])] = m.get(r["undo_of"], "")
     undoer = {}
     if undone_ids:
-        for r in conn.execute("""SELECT e.id, e.request_id, e.username, e.at, u.full_name FROM sheet_edits e
+        for r in conn.execute("""SELECT e.id, e.request_id, e.username, e.at, e.field, u.full_name FROM sheet_edits e
                                  LEFT JOIN users u ON u.username = e.username WHERE e.id = ANY(%s)""", (undone_ids,)).fetchall():
-            undoer[r["id"]] = r
+            if r["field"] != "deleted":   # its row was deleted later (Delete item): no Undo, but not "undone" either
+                undoer[r["id"]] = r
     # BOM writes: the saved BOM behind them
     bom_rids = {rid for rid, cs in groups.items() if cs[0]["tab"].startswith("BOM ")}
     want = list(bom_rids | {orig_of[r] for r in bom_rids if orig_of.get(r)})
@@ -251,9 +252,9 @@ def actions(conn, q: str = "", kind: str = "", who: str = "", days: int | None =
                   "unknown" if st & {"unknown"} else "pending" if st & {"pending"} else "saved")
         reason = next((c["reason"] for c in cs if c["reason"]), "")
         written = [c for c in cs if c["status"] == "written" and c["col"]]
-        und = [undoer.get(c["undone_by"]) for c in written if c["undone_by"]]
+        und = [undoer[c["undone_by"]] for c in written if c["undone_by"] in undoer]
         undone = None
-        if written and len(und) == len(written) and und[0]:
+        if written and len(und) == len(written):
             undone = {"username": und[0]["username"], "full_name": und[0]["full_name"] or "", "at": und[0]["at"].astimezone().isoformat()}
         s = _story(conn, cs, ctx)
         out.append({
