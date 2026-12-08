@@ -150,3 +150,23 @@ def test_api(buys, monkeypatch):
     assert "sources" not in c.get("/costing", params={"offset": 1}).json()
     assert len(c.get("/costing/item", params={"key": "AE1"}).json()["purchases"]) == 3
     assert c.get("/costing/item", params={"key": "ZZ"}).status_code == 404
+
+
+def test_no_latest_rupee_rate_shows_the_one_before_and_exact_match_first(buys):
+    # AE2: a newer import with a USD price but no INR yet (and an INR "0" row: not worked out), after a local buy at 650
+    _hist(buys, "IMPORT IN", 3, sku="AE2", sku_written="AE2", part_number="1U3352RC", supplier="HAIQI", invoice_no="P-9",
+          invoice_date=date(2026, 9, 9), received_date=date(2026, 9, 20), currency="USD", unit_price=180)
+    _hist(buys, "IMPORT IN", 4, sku="AE2", sku_written="AE2", part_number="1U3352RC", supplier="HAIQI", invoice_no="P-8",
+          invoice_date=date(2026, 8, 1), currency="USD", unit_price=0, inr_unit=0)
+    # AE10: newer than AE1, so "AE1" would list it first without the exact-match rule
+    _product(buys, "AE10", "X-10")
+    buys.execute("""INSERT INTO stock_moves (source, sheet_row, sku, direction, move_date, qty, ref, party, unit_price)
+                    VALUES ('manual', 99, 'AE10', 'In', '2026-12-01', 1, '', 'TAYAL BROTHERS', 10)""")
+    buys.commit()
+    costing._cache.update(sig=None, items=None)
+    it = next(i for i in costing.search(buys, "AE2")["items"] if i["key"] == "AE2")
+    assert (it["latest"]["price"], it["latest"]["inr"], it["n"]) == (180, None, 2)          # the 0 row is not a purchase
+    assert (it["rate_inr"], it["rate_from_before"], it["rate_date"]) == (650, True, "2026-01-10")
+    a1 = costing.search(buys, "AE1")["items"][0]
+    assert (a1["key"], a1["rate_inr"], a1["rate_from_before"]) == ("AE1", 4500, False)
+    assert [i["key"] for i in costing.search(buys, "ae-1")["items"]][:1] == ["AE1"]

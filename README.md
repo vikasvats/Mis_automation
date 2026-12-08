@@ -248,6 +248,9 @@ login can see it (not the Accounts-only login). It is read only.
 
 - **Imports:** price in the supplier's money (column N) and the money (O), FACTOR, and the landed rupee rate (P = N × FACTOR).
 - **Local purchases:** the unit price. Rows from STOCK CORRECTION, kits, returns etc. are not purchases (`not_a_supplier`).
+- **No ₹ rate on the latest purchase** (IMPORT IN column P still empty, or 0 because the FACTOR is missing): the ₹ rate
+  of the purchase before is shown, marked "rate of <date>". A 0 price or ₹ is never a rate. Search puts the SKU or
+  part number typed exactly first.
 - **No SKU (old registers):** a row is linked by part number only when exactly one item has that part number (a
   missing make suffix like .ETP is allowed; sample pieces never). Otherwise it stays under its part number as
   **no SKU**, with the items that share the part number listed. Nothing is guessed.

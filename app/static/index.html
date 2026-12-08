@@ -8921,7 +8921,9 @@ function csRender() {
     const sku = it.no_sku ? `<span class="chip dym" title="${esc(it.link_note || "")}">no SKU</span>${it.same_part_skus?.length ? `<div class="sup">same part no.: ${it.same_part_skus.map((s) => `<a href="#" data-csq="${esc(s)}">${esc(s)}</a>`).join(", ")}</div>` : ""}`
       : `<b>${esc(it.sku)}</b>${it.in_item_list ? "" : `<div class="sup" title="This SKU is not in the item list now">not in item list</div>`}`;
     const row = `<tr class="rec" data-csi="${i}" style="cursor:pointer"><td>${sku}</td><td>${esc(it.part_number)}</td><td>${esc(it.description)}<div class="hint">${esc(it.make)}</div></td>
-      <td class="num" style="white-space:nowrap"><b>${rs(p.inr)}</b></td><td class="num">${chg}</td>
+      <td class="num" style="white-space:nowrap">${it.rate_from_before
+        ? `<span class="hint" title="The latest purchase (${p.date ? fmtDate(p.date) : "?"}) has no ₹ rate in the sheet yet: this is the rate of the purchase before">${rs(it.rate_inr)}<div class="sup">rate of ${it.rate_date ? fmtDate(it.rate_date) : "?"}</div></span>`
+        : `<b>${rs(it.rate_inr)}</b>`}</td><td class="num">${chg}</td>
       <td style="white-space:nowrap">${p.date ? fmtDate(p.date) : "?"}<div class="sup">${esc(p.fy)} · ${p.kind === "import" ? "Import" : "Local"}</div></td>
       <td>${esc(p.supplier)}<div class="sup">${esc(p.invoice_no)}</div></td><td class="num" style="white-space:nowrap">${p.kind === "import" ? csPrice(p) : ""}</td>
       <td class="num">${p.factor == null ? "" : num(p.factor, 4)}</td>

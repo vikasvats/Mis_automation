@@ -63,10 +63,12 @@ def _sku_order(sku: str) -> tuple:
 # ------------------------------------------------------------------------------------------- the purchases
 def _purchases(conn) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
+    # a 0 is no figure: the sheet shows INR 0 when the FACTOR was never filled in
     for r in conn.execute("""SELECT source, source_row, upper(sku) AS sku, sku_written, link_note, month_label,
                                     invoice_date, received_date, invoice_no, supplier, description, part_number, make,
-                                    quantity, currency, unit_price, factor, inr_unit, weight_kg
-                             FROM import_history WHERE unit_price IS NOT NULL OR inr_unit IS NOT NULL""").fetchall():
+                                    quantity, currency, nullif(unit_price, 0) AS unit_price, nullif(factor, 0) AS factor,
+                                    nullif(inr_unit, 0) AS inr_unit, weight_kg
+                             FROM import_history WHERE unit_price > 0 OR inr_unit > 0""").fetchall():
         d, note, end = r["invoice_date"], None, month_end(r["month_label"]) if r["month_label"] else None
         if d is None:
             d = r["received_date"] or end
@@ -148,6 +150,8 @@ def items(conn) -> list[dict[str, Any]]:
         ps.sort(key=lambda p: (p["date"] or date.min, p["row"]), reverse=True)
         latest = ps[0]
         prev = next((p for p in ps[1:] if p["inr"] is not None), None)
+        # the user's rule: no latest rate -> the past one (marked with its date on the page)
+        rate = latest if latest["inr"] is not None else prev
         pr = prod.get(key) if latest["sku"] else None
         part = (pr and pr["part_number"]) or next((p["part_number"] for p in ps if p["part_number"]), "")
         desc = (pr and pr["description"]) or next((p["description"] for p in ps if p["description"]), "")
@@ -167,6 +171,9 @@ def items(conn) -> list[dict[str, Any]]:
                     "n": len(ps), "kinds": sorted({p["kind"] for p in ps}),
                     "latest": _p_out(latest), "prev_inr": None if prev is None else _n(Decimal(str(prev["inr"]))),
                     "prev_date": prev["date"].isoformat() if prev and prev["date"] else None, "change_pct": change,
+                    "rate_inr": None if rate is None else _n(Decimal(str(rate["inr"]))),
+                    "rate_from_before": rate is not None and rate is not latest,
+                    "rate_date": rate["date"].isoformat() if rate is not None and rate["date"] else None,
                     "_hay": words.lower(), "_norm": _norm(words), "_ps": ps})
     with _lock:
         _cache.update(sig=sig, items=out)
@@ -188,6 +195,11 @@ def search(conn, q: str = "", sort: str = "latest", kind: str = "", offset: int 
         rows = sorted(rows, key=lambda r: (r["description"].upper(), r["part_number"]))
     else:
         rows = sorted(rows, key=lambda r: r["latest"]["date"] or "", reverse=True)
+    whole = _norm(q or "")
+    if whole:   # the SKU or part number typed exactly comes first (AE904 before AE9040, AE9041 ...)
+        exact = lambda r: whole == _norm(r["sku"]) or whole == _norm(r["part_number"]) or \
+            any(whole == _norm(p["part_number"]) for p in r["_ps"])  # noqa: E731
+        rows = sorted(rows, key=lambda r: not exact(r))
     offset, limit = max(0, offset), max(1, min(limit, 500))
     return {"total": len(rows), "offset": offset,
             "items": [{k: v for k, v in r.items() if not k.startswith("_")} for r in rows[offset:offset + limit]]}
