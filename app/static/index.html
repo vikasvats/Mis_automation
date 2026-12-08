@@ -492,6 +492,7 @@
   .oe-t .po-in.chg { border-color:var(--accent-ink); background:var(--select); }
   .oe-t tr.oe-cx td { color:var(--muted); } .oe-t tr.oe-cx .po-in { text-decoration:line-through; }
   .oe-t tr.oe-new td:first-child { color:var(--ok); font-weight:700; }
+  .oe-t .oe-plus { display:block; margin:6px 0 0 auto; padding:0 7px; font-size:15px; line-height:20px; font-weight:700; }
   .ed-card { overflow-x:auto; }
   .oe-note { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-top:10px; }
   .oe-note label { font-weight:600; font-size:13px; } .oe-note input { flex:1; min-width:220px; margin:0; }
@@ -745,7 +746,9 @@
     <p class="hint" id="oe_hint">Only what you change is written. The sheet checks each row first: if someone changed it in the meantime,
       nothing is saved and the latest data is shown. Nothing is deleted: a cancelled item stays in Order_Log with
       "CANCELLED by … on … · reason" in column O. <b>Cancel whole order</b> cancels every item not sent yet (a partly sent
-      item keeps what was sent). Every Save is in Edit history, with Undo (an added item is undone by cancelling it).</p>
+      item keeps what was sent). Every Save is in Edit history, with Undo (an added item is undone by cancelling it).
+      <b>+</b> under a row number adds an item there; Order_Log gets it after the order's last row (rows are never inserted in between,
+      so no other order moves).</p>
     <div class="panel-head" style="margin-top:6px"><h2 style="font-size:15px">Who changed this order</h2></div>
     <div class="card ed-card"><table class="ed-grid"><thead><tr><th>When</th><th>Who</th><th class="num">Row</th><th>SKU</th><th>Changed</th><th>Old value</th><th>New value</th><th>Result</th><th></th></tr></thead>
       <tbody id="oe_hist"></tbody></table></div>
@@ -7328,9 +7331,12 @@ function oeDraw() {
   if (!can) oeMsg(esc(d.why_not) + " You can still see the order and who changed it.", "dup");
   const inp = (l, i, f, cls = "", ph = "") => `<input class="po-in${cls}${oeChanged(l, f) ? " chg" : ""}" data-oei="${i}" data-oef="${f}" ` +
     `value="${esc(l.cur[f])}"${!can || l.cur.cancel ? " disabled" : ""}${ph ? ` placeholder="${ph}"` : ""} autocomplete="off">`;
+  const plus = (after, at) => can ? `<button type="button" class="oe-plus" data-oeplus="${after}" data-oeat="${at}" title="Add an item below this one (in Order_Log it is added after the order's last row)">+</button>` : "";
+  const lineAt = new Set(oe.lines.map((l) => l.row));
+  const addRows = (after) => oe.adds.map((a, j) => (a.after ?? null) === after || (after === null && a.after != null && !lineAt.has(a.after)) ? oeAddHtml(a, j, plus) : "").join("");
   $("oe_rows").innerHTML = oe.lines.map((l, i) => {
     const sentBlock = l.sent > 0 && !l.cancelled;
-    return `<tr class="${l.cur.cancel ? "oe-cx" : ""}"><td class="num">${l.row}</td>
+    return `<tr class="${l.cur.cancel ? "oe-cx" : ""}"><td class="num">${l.row}${plus(l.row, -1)}</td>
       <td class="w-sku">${skuEdit ? inp(l, i, "sku", "", "search SKU") : `<b>${esc(l.cur.sku)}</b>`}</td>
       <td>${inp(l, i, "part_number")}</td><td class="w-desc">${inp(l, i, "description")}</td><td>${inp(l, i, "make")}</td>
       <td class="w-num">${inp(l, i, "qty", " num")}</td><td class="w-num">${inp(l, i, "unit_price", " num")}${oePriceWarn(l.cur.sku, l.cur.unit_price, l.unit_price)}</td>
@@ -7340,8 +7346,24 @@ function oeDraw() {
         ${l.cur.cancel && !l.cancelled ? `<div class="oe-why"><select class="po-in" data-oecr="${i}"><option value="">Why? (choose)</option>${(d.cancel_reasons || []).map((r) =>
           `<option value="${esc(r.key)}"${l.cur.reason === r.key ? " selected" : ""}>${esc(r.label)}</option>`).join("")}</select>
           <input class="po-in" data-oecn="${i}" value="${esc(l.cur.cnote || "")}" placeholder="${l.cur.reason === "other" ? "note (needed)" : "note (optional)"}" maxlength="150" autocomplete="off"></div>` : ""}
-        ${l.status ? `<div class="sup">${esc(l.status)}</div>` : ""}</td></tr>`;
-  }).join("") + oe.adds.map((a, j) => {
+        ${l.status ? `<div class="sup">${esc(l.status)}</div>` : ""}</td></tr>` + addRows(l.row);
+  }).join("") + addRows(null);
+  $("oe_cxall").hidden = !can || !oe.lines.some((l) => !l.cancelled && !(l.sent >= (l.qty || 0) && l.sent > 0));
+  const need = oeNeedNote();
+  $("oe_note").parentElement.classList.toggle("need", !!need);
+  $("oe_note_hint").textContent = need ? `Write why: ${need}.` : "Needed when a rate goes down or an SKU changes. Shown in Edit history.";
+  $("oe_hist").innerHTML = edRowsHtml(d.history, false) || `<tr><td colspan="9" class="hint">Not changed from the platform yet.</td></tr>`;
+  oeCount();
+}
+// the new items in the order they are shown (each under the row its + was pressed on; "+ Add item" at the end):
+// Save adds them to Order_Log in this order, after the order's last row
+function oeAddsShown() {
+  const lineAt = new Set(oe.lines.map((l) => l.row)), out = [];
+  for (const l of oe.lines) for (const a of oe.adds) if (a.after === l.row) out.push(a);
+  for (const a of oe.adds) if (a.after == null || !lineAt.has(a.after)) out.push(a);
+  return out;
+}
+function oeAddHtml(a, j, plus) {
     const sku = a.product?.sku, inf = sku ? oe.info?.[sku.toUpperCase()] : null;
     const dup = sku && !a.keepDup ? oe.lines.find((l) => !l.cancelled && !l.cur.cancel && String(l.sku).toUpperCase() === sku.toUpperCase()) : null;
     const q = looseNum(a.qty);
@@ -7349,7 +7371,7 @@ function oeDraw() {
       : `stock ${num(inf.stock)}${q > inf.stock ? ` · <span style="color:var(--bad)">short</span>` : q > 0 ? ` · <span style="color:var(--ok)">✓ ready</span>` : ""}`}</div>` : "";
     const last = sku ? oeLast(sku) : null, ref = sku ? oeRef(sku) : null;
     const hint = sku ? `<div class="sup">${ref != null ? `price list ₹${num(ref)}` : ""}${ref != null && last ? " · " : ""}${last ? `last to this client ₹${num(last.rate)} (${fmtDate(last.date)})` : ""}</div>` : "";
-    return `<tr class="oe-new${dup ? " oe-dup" : ""}"><td>new</td>
+    return `<tr class="oe-new${dup ? " oe-dup" : ""}"><td>new${plus(a.after ?? "", j)}</td>
       <td class="w-sku"><input class="po-in" data-oeaj="${j}" data-oeaf="find" value="${esc(a.product ? a.product.sku : a.find)}" placeholder="search SKU / part no." autocomplete="off">${st}</td>
       <td>${esc(a.product?.part_number || "")}</td><td class="w-desc">${esc(a.product?.description || "")}${dup ? `<div class="sup" style="color:var(--warn)"><b>${esc(sku)} is already in this order</b> (row ${dup.row}, qty ${num(dup.qty)}).
         <button type="button" data-oeajoin="${j}" style="padding:1px 6px;font-size:12px">Add to that line</button>
@@ -7357,13 +7379,6 @@ function oeDraw() {
       <td class="w-num"><input class="po-in num" data-oeaj="${j}" data-oeaf="qty" value="${esc(a.qty)}" placeholder="qty" autocomplete="off"></td>
       <td class="w-num"><input class="po-in num" data-oeaj="${j}" data-oeaf="price" value="${esc(a.price)}" placeholder="price" autocomplete="off">${hint}${oePriceWarn(sku, a.price, null)}</td>
       <td></td><td><button type="button" data-oearm="${j}" title="Remove this new item" style="padding:2px 8px">✕</button></td></tr>`;
-  }).join("");
-  $("oe_cxall").hidden = !can || !oe.lines.some((l) => !l.cancelled && !(l.sent >= (l.qty || 0) && l.sent > 0));
-  const need = oeNeedNote();
-  $("oe_note").parentElement.classList.toggle("need", !!need);
-  $("oe_note_hint").textContent = need ? `Write why: ${need}.` : "Needed when a rate goes down or an SKU changes. Shown in Edit history.";
-  $("oe_hist").innerHTML = edRowsHtml(d.history, false) || `<tr><td colspan="9" class="hint">Not changed from the platform yet.</td></tr>`;
-  oeCount();
 }
 // a rate below the client's price list: a warning (allowed)
 function oePriceWarn(sku, cur, orig) {
@@ -7433,7 +7448,7 @@ function oeBody() {
     }
     if (Object.keys(x).length > 1) lines.push(x);
   }
-  oe.adds.forEach((a, j) => {
+  oeAddsShown().forEach((a, j) => {
     if (!a.product) { if (oeClean(a.find) || oeClean(a.qty)) errs.push(`New item ${j + 1}: choose the product from the list.`); return; }
     const q = looseNum(a.qty), p = looseNum(a.price);
     if (!(q > 0)) errs.push(`New item ${a.product.sku}: type the qty.`);
@@ -7510,6 +7525,16 @@ $("oe_rows").addEventListener("change", (e) => {
   oeRender();
 });
 $("oe_rows").addEventListener("click", (e) => {
+  const pl = e.target.closest("button[data-oeplus]");
+  if (pl) {   // a new item right below this row (Order_Log still gets it after the order's last row)
+    const after = pl.dataset.oeplus === "" ? null : +pl.dataset.oeplus, at = +pl.dataset.oeat;
+    let k = at >= 0 ? at + 1 : oe.adds.findIndex((a) => a.after === after);
+    if (k < 0) k = oe.adds.length;
+    oe.adds.splice(k, 0, { product: null, find: "", qty: "", price: "", after });
+    oeRender();
+    $("oe_rows").querySelector(`[data-oeaj="${k}"][data-oeaf="find"]`)?.focus();
+    return;
+  }
   const b = e.target.closest("button[data-oearm]");
   if (b) { oe.adds.splice(+b.dataset.oearm, 1); oeRender(); return; }
   const k = e.target.closest("button[data-oeakeep]");
@@ -7529,7 +7554,7 @@ $("oe_rows").addEventListener("keydown", (e) => {
   if ((e.target.dataset.oef === "sku" || e.target.dataset.oeaf === "find") && e.key === "Enter" && !poDrop.hidden) { e.preventDefault(); pickFirst(); }
 });
 $("oe_add").addEventListener("click", () => {
-  oe.adds.push({ product: null, find: "", qty: "", price: "" }); oeRender();
+  oe.adds.push({ product: null, find: "", qty: "", price: "", after: null }); oeRender();
   $("oe_rows").querySelector(`[data-oeaj="${oe.adds.length - 1}"][data-oeaf="find"]`)?.focus();
 });
 for (const id of ["oe_customer", "oe_po"]) $(id).addEventListener("input", oeCount);
