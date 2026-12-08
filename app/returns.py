@@ -158,7 +158,12 @@ def rep_out(r) -> dict[str, Any]:
             "items": items, "rep_date": r["rep_date"].isoformat(), "note": r["note"], "sheet_client": r["sheet_client"],
             "status": r["status"], "first_row": r["first_row"], "rows": r["rows"], "warning": r["warning"],
             "error": r["error"], "created_by": r["created_by"], "created_at": r["created_at"].isoformat(),
-            "sent_at": r["sent_at"].isoformat() if r["sent_at"] else None}
+            "sent_at": r["sent_at"].isoformat() if r["sent_at"] else None,
+            # not "sent", but the Out rows may be in In/Out: the sheet got it and gave no answer, or the save never
+            # finished (still "sending"). Send again = the same request id (never written twice).
+            "request_id": str(r["request_id"]),
+            "maybe_written": r["status"] in ("failed", "sending")
+            and (r["error"] is None or str(r["error"]).startswith("Could not reach"))}
 
 
 # ---------------------------------------------------------------------------------------------------- the order

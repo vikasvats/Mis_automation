@@ -8581,11 +8581,38 @@ async function rpLoadList() {
       <td><b>${esc(r.order_number)}</b><div class="sup">${esc(r.ref)}</div></td><td>${esc(r.customer)}</td>
       <td>${r.items.map((it) => `<div><b>${esc(it.sku)}</b> × ${num(it.qty)}${it.was_sku ? ` <span class="hint">instead of ${esc(it.was_sku)}</span>` : ""}</div>`).join("")}${r.note ? `<div class="sup">${esc(r.note)}</div>` : ""}</td>
       <td>${rrRows(r)}<div class="sup">${fmtDate(r.rep_date)}</div></td>
-      <td>${r.status === "sent" ? `<span class="chip ok">✓ Sent</span>` : `<span class="chip bad">Not sent</span><div class="sup">${esc(r.error || "")}</div>`}</td></tr>`).join("")
+      <td>${r.status === "sent" ? `<span class="chip ok">✓ Sent</span>`
+        : (r.maybe_written ? `<span class="chip bad">No answer from the sheet</span><div class="sup">The Out rows may be in In/Out already.
+            Press <b>Send again</b> (never written twice), not a new replacement.</div>`
+          : `<span class="chip bad">Not sent</span><div class="sup">${esc(r.error || "")}</div>`) +
+          `<button data-rpretry="${r.id}" style="margin-top:4px">Send again</button>`}</td></tr>`).join("")
       || `<tr><td colspan="6" class="hint">No replacements yet.</td></tr>`;
   } catch (e) { $("rp_list").innerHTML = `<tr><td colspan="6" class="hint">Could not load: ${esc(e.message)}</td></tr>`; }
 }
 $("rp_lq").addEventListener("input", () => { clearTimeout(rpTimer); rpTimer = setTimeout(rpLoadList, 300); });
+// Send again: the SAME request (id, items, date, client) - if the first try did reach the sheet, nothing is written twice
+$("rp_list").addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-rpretry]");
+  if (!b) return;
+  const r = rpList.find((x) => x.id === +b.dataset.rpretry);
+  if (!r || !confirm(`Send the replacement for ${r.order_number} again?\n\n${r.items.map((it) => `${it.sku} × ${it.qty}`).join("\n")}\n\n` +
+    "It is the same request as before: if the first try did reach the sheet, nothing is written twice.")) return;
+  b.disabled = true; b.textContent = "Sending…";
+  try {
+    const d = await api("/replacements", jsonPost({ request_id: r.request_id, order_number: r.order_number, return_id: r.return_id,
+      items: r.items.map((it) => ({ sku: it.sku, was_sku: it.was_sku || "", qty: it.qty, unit_price: it.unit_price, note: it.note || "" })),
+      date: r.rep_date, note: r.note || "", sheet_client: r.sheet_client || "" }));
+    if (d.status === "client_not_in_list") {
+      rrMsg("rp_msg", `Not sent: "${esc(d.client)}" is not in the client list of column K of In/Out (nothing was written). Open the order
+        above and send the replacement from the form, picking the client's name from the list.`, "err");
+    } else {
+      const x = d.replacement;
+      rrMsg("rp_msg", `Sent: replacement for <b>${esc(x.order_number)}</b>, ${x.items.map((it) => `${esc(it.sku)} × ${num(it.qty)}`).join(", ")}:
+        Out rows ${rrRows(x)} of In/Out (Manual)1, P.O. NUMBER ${esc(x.ref)}${d.already ? " (it had reached the sheet the first time: nothing new was written)" : ""}.`, "ok");
+    }
+  } catch (err) { rrMsg("rp_msg", esc(err.message), "err"); }
+  rpLoadList();
+});
 
 // ---------- Sheets page: the copies of the Google Sheets (view-only) + what changed in them ----------
 let shv = { tab: "orderlog", sort: "", dir: "", filters: {}, rows: [], total: 0, seq: 0, cols: [] }, shvTimer = null;

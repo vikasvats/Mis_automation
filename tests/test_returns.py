@@ -162,7 +162,8 @@ def test_replacement_client_list_and_retry(data):
     sheet.fail = LocalPurchaseSheetError("Could not reach the PICKLIST sheet: timeout")
     with pytest.raises(rt.ReturnError, match="can't be written twice"):
         rt.save_replacement(data, sheet, {**base, "sheet_client": "BIG CUSTOMER LIMITED"}, "ramesh", TODAY)
-    assert rt.list_replacements(data)[0]["status"] == "failed"
+    v = rt.list_replacements(data)[0]
+    assert (v["status"], v["maybe_written"], v["request_id"]) == ("failed", True, base["request_id"])   # "No answer", not "Not sent"
     with pytest.raises(rt.ReturnError, match="already used for other items") as e:    # same form, other items
         rt.save_replacement(data, sheet, {**base, "items": [{"sku": "AE1", "qty": 2}], "sheet_client": "BIG CUSTOMER LIMITED"},
                             "ramesh", TODAY)
@@ -171,6 +172,7 @@ def test_replacement_client_list_and_retry(data):
     rep = rt.save_replacement(data, sheet, {**base, "sheet_client": "big customer limited"}, "ramesh", TODAY)["replacement"]
     assert rep["status"] == "sent" and rep["sheet_client"] == "BIG CUSTOMER LIMITED"
     assert [c[0] for c in sheet.calls] == [base["request_id"], base["request_id"]]    # the retry = the same request
+    assert rt.list_replacements(data)[0]["maybe_written"] is False
     clear_options_cache()
 
 
@@ -274,3 +276,24 @@ def test_received_keeps_the_party_picked_before(data):
     sheet.fail = None
     got = rt.receive_return(data, sheet, r["id"], {}, "store", TODAY)            # not asked again
     assert got["status"] == "ok" and sheet.calls[-1][1]["party"] == "BIG CUSTOMER (P) LTD"
+
+
+def test_replacement_send_again_from_the_list(data):
+    """No answer from the sheet: the list's "Send again" sends the stored request (same id, items, date, client)."""
+    sheet = FakePickSheet()
+    base = {"order_number": "AEE/ORD/1", "request_id": rid(), "date": "2026-11-23", "note": "urgent",
+            "items": [{"sku": "AE2", "was_sku": "AE1", "qty": 1.5, "unit_price": 12.5, "note": "right one"}]}
+    sheet.fail = LocalPurchaseSheetError("Could not reach the PICKLIST sheet: timeout")
+    with pytest.raises(rt.ReturnError, match="can't be written twice"):
+        rt.save_replacement(data, sheet, base, "ramesh", TODAY)
+    v = rt.list_replacements(data)[0]
+    assert v["maybe_written"] and v["status"] == "failed"
+    sheet.fail = None
+    again = {"request_id": v["request_id"], "order_number": v["order_number"], "return_id": v["return_id"],
+             "items": [{"sku": it["sku"], "was_sku": it["was_sku"], "qty": float(it["qty"]), "unit_price": it["unit_price"],
+                        "note": it["note"]} for it in v["items"]],
+             "date": v["rep_date"], "note": v["note"], "sheet_client": v["sheet_client"]}
+    rep = rt.save_replacement(data, sheet, again, "store", TODAY)["replacement"]
+    assert rep["id"] == v["id"] and rep["status"] == "sent" and not rep["maybe_written"]
+    assert [c[0] for c in sheet.calls] == [base["request_id"], base["request_id"]]   # the same request both times
+    assert len(rt.list_replacements(data)) == 1
