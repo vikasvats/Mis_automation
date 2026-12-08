@@ -412,6 +412,29 @@ def replacements_save(body: ReplacementSaveIn, request: Request) -> dict:
     return res
 
 
+# ---------- Costing (Quotation page): what was paid for each item, every year (read only; any staff) ----------
+@app.get("/costing")
+def costing_list(q: str = "", sort: str = "latest", kind: str = "", offset: int = 0, limit: int = 100) -> dict:
+    """Every item with a purchase (imports and local purchases, all years): its latest rate, newest first."""
+    from app import costing
+    with connect() as conn:
+        out = costing.search(conn, q.strip()[:120], sort, kind, offset, limit)
+        if offset == 0:
+            out["sources"] = costing.sources(conn)
+        return out
+
+
+@app.get("/costing/item")
+def costing_item(key: str) -> dict:
+    """One item's purchases, newest first."""
+    from app import costing
+    with connect() as conn:
+        d = costing.history(conn, key.strip()[:120])
+    if d["item"] is None:
+        raise HTTPException(status_code=404, detail="No purchase of this item was found.")
+    return d
+
+
 # ---------- Accounts: "entered in Tally" for dispatches and local purchases (admin + accounts role) ----------
 class TallyIn(BaseModel):
     kind: str = Field(max_length=10)

@@ -5,6 +5,10 @@ export and never written.
     python -m app.import_history register --dry-run     # report only, nothing saved
     python -m app.import_history register --save        # save (keeps a frozen CSV copy first)
     python -m app.import_history import-in --dry-run | --save
+    python -m app.import_history fy2324 | fy2425 | fy2526-import-in --dry-run | --save   # older years (frozen)
+
+The current IMPORT IN copy is also refreshed by itself whenever the stock refresh reads the IMPORT IN tab
+(refresh_current, from the same rows: no second download).
 
 Rules (the user's, 2026-11-21):
   * every cell is kept exactly as written (`raw`); cleaned values sit next to it; an unreadable value stays
@@ -54,6 +58,26 @@ SOURCES = {
                  "supplier": "Supplier name", "description": "Description", "part_number": "Part No", "make": "Make",
                  "quantity": "QTY", "currency": "(Euro/USD/SGD)", "unit_price": "UNIT PRICE", "weight": "Weight",
                  "factor": "FACTOR", "inr_unit": "INR"}),
+    # the same register, older years (no SKU written then: linked by part number only). Column A is the month.
+    "fy2324": Source(
+        name="FY2023-24 register", sheet_id="1_EKHQVUKTaRX90N50zOvm-vzrijCpgP2H75r361GE5Q", gid="153262047", frozen=True,
+        columns={"month": "F", "invoice_date": "Invoice Date", "invoice_no": "Invoice NO", "supplier": "Supplier name",
+                 "description": "Description", "part_number": "Part No", "make": "Model No", "quantity": "QTY",
+                 "currency": "(Euro/USD)", "unit_price": "UNIT PRICE", "weight": "Weight", "factor": "FACTOR",
+                 "inr_unit": "INR"}),
+    "fy2425": Source(
+        name="FY2024-25 register", sheet_id="1_EKHQVUKTaRX90N50zOvm-vzrijCpgP2H75r361GE5Q", gid="932042151", frozen=True,
+        columns={"month": "Month", "invoice_date": "Invoice Date", "invoice_no": "Invoice NO", "supplier": "Supplier name",
+                 "description": "Description", "part_number": "Part No", "make": "Model No", "quantity": "QTY",
+                 "currency": "(Euro/USD)", "unit_price": "UNIT PRICE", "weight": "Weight", "factor": "FACTOR",
+                 "inr_unit": "INR"}),
+    # the FY 2025-26 IMS file's IMPORT IN (Nov 2025 - Mar 2026; the year is closed)
+    "fy2526-import-in": Source(
+        name="FY2025-26 IMPORT IN", sheet_id="1oXHTrk9R9EqK0zc9MT8innZVsGp7LKEcI1gR1DmwZV4", gid="1289813831", frozen=True,
+        columns={"sku": "SKU", "received_date": "Date", "quantity": "Quantity", "invoice_date": "Invoice Date",
+                 "invoice_no": "Invoice No.", "part_number": "Part No.", "description": "Description", "make": "Make",
+                 "location": "Location", "supplier": "Party Name", "unit_price": "Unit Price", "currency": "Currency",
+                 "inr_unit": "INR-RS", "factor": "FACTOR", "boe_no": "BOE NO.", "weight": "WEIGHT"}),
     "import-in": Source(
         name="IMPORT IN", sheet_id="18aogx3t0PRD8bcfPuE9OG8spj8V-LJX5Orcbt7MkWo0", gid="1289813831", frozen=False,
         columns={"sku": "SKU", "received_date": "Date", "quantity": "Quantity", "invoice_date": "Invoice Date",
@@ -87,7 +111,7 @@ def clean_number(text: str, label: str, problems: list[str]) -> Decimal | None:
     s = (text or "").strip()
     if not s:
         return None
-    t = _UNIT_WORDS.sub("", s).replace("$", "").replace("€", "").replace("₹", "").replace(",", "").replace(" ", "")
+    t = _UNIT_WORDS.sub("", s).strip("'\"`").replace("$", "").replace("€", "").replace("₹", "").replace(",", "").replace(" ", "")
     if _NUM.fullmatch(t):
         try:
             return Decimal(t)
@@ -110,28 +134,78 @@ def month_end(label: str) -> date | None:
     return date(y, mo, calendar.monthrange(y, mo)[1])
 
 
-def clean_date(text: str, label: str, problems: list[str], month_label: str | None = None) -> date | None:
-    """Day first, as written in India: 04-03-2025, 10/02/2025, 10/02/25. Checked against the Month column."""
+def clean_date(text: str, label: str, problems: list[str], month_label: str | None = None,
+               received: date | None = None) -> date | None:
+    """Day first, as written in India: 04-03-2025, 10/02/2025, 10/02/25. Checked against the Month column.
+    A "/" date that reads both ways (or only month first, 01/15/2026) is decided by the Month column, or by the
+    date received (an invoice is dated on or before the goods came in, at most ~7 months before); never guessed."""
     s = (text or "").strip()
     if not s:
         return None
-    m = re.fullmatch(r"(\d{1,2})[-/.](\d{1,2})[-/.](\d{2}|\d{4})", s) or None
+    m = re.fullmatch(r"(\d{1,2})([-/.])(\d{1,2})[-/.](\d{2}|\d{4})", s) or None
     iso = re.fullmatch(r"(\d{4})-(\d{2})-(\d{2})(?:[ T].*)?", s)
+    end = month_end(month_label) if month_label else None
     try:
         if iso:
             d = date(int(iso[1]), int(iso[2]), int(iso[3]))
         elif m:
-            y = int(m[3]) + (2000 if len(m[3]) == 2 else 0)
-            d = date(y, int(m[2]), int(m[1]))
+            y = int(m[4]) + (2000 if len(m[4]) == 2 else 0)
+            day_first, month_first = _date_or_none(y, int(m[3]), int(m[1])), _date_or_none(y, int(m[1]), int(m[3]))
+            if end and m[2] == "/" and month_first and month_first != day_first:
+                # The old registers write "/" dates both ways (3/26/2024 next to 17/03/2025; "-" is always day first).
+                # The Month column decides: an invoice is dated in its month or up to 2 months before. Never guessed.
+                fit = [x for x in (day_first, month_first) if x and 0 <= _months_before(end, x) <= 2]
+                same = [x for x in fit if _months_before(end, x) == 0]
+                pick = same if len(same) == 1 else fit if len(fit) == 1 else [] if day_first else [month_first]
+                if not pick:
+                    problems.append(f'{label} "{s}" could be {day_first:%d %b %Y} or {month_first:%d %b %Y} '
+                                    f'(month "{month_label}"): check it')
+                    return None
+                d = pick[0]
+            elif received and m[2] == "/" and month_first and month_first != day_first:
+                fit = [x for x in (day_first, month_first) if x and 0 <= (received - x).days <= 210]
+                d = fit[0] if len(fit) == 1 else day_first or month_first
+                if not fit:
+                    problems.append(f'{label} "{s}" is after the date received {received:%d/%m/%Y}: check it')
+            elif day_first:
+                d = day_first
+            else:
+                raise ValueError
         else:
             raise ValueError
     except ValueError:
         problems.append(f'{label} "{s}" is not a date')
         return None
-    end = month_end(month_label) if month_label else None
     if end and d > end:
         problems.append(f'{label} {d.isoformat()} is after its month "{month_label}": check the date')
     return d
+
+
+_CURRENCY = {"$": "USD", "US$": "USD", "USD$": "USD", "US": "USD", "DOLLAR": "USD", "EURO": "EUR", "EUROS": "EUR",
+             "€": "EUR", "SGD$": "SGD", "S$": "SGD", "RS": "INR", "₹": "INR"}
+
+
+def clean_currency(text: str, problems: list[str]) -> str | None:
+    """'USD' / '$' / 'US$' -> USD, 'Euro' -> EUR. A number or anything else in the column: None + a problem."""
+    s = re.sub(r"\s+", "", (text or "")).upper()
+    if not s:
+        return None
+    s = _CURRENCY.get(s, s)
+    if re.fullmatch(r"[A-Z]{3}", s):
+        return s
+    problems.append(f'Currency "{text.strip()}" is not a currency')
+    return None
+
+
+def _date_or_none(y: int, mo: int, d: int) -> date | None:
+    try:
+        return date(y, mo, d)
+    except ValueError:
+        return None
+
+
+def _months_before(end: date, d: date) -> int:
+    return (end.year * 12 + end.month) - (d.year * 12 + d.month)
 
 
 def clean_text(text: str) -> str | None:
@@ -195,7 +269,10 @@ class Parsed:
 
 
 def parse(src: Source, text: str, index: ProductIndex) -> Parsed:
-    table = list(csv.reader(io.StringIO(text)))
+    return parse_table(src, list(csv.reader(io.StringIO(text))), index)
+
+
+def parse_table(src: Source, table: list[list[str]], index: ProductIndex) -> Parsed:
     out = Parsed()
     if not table:
         return out
@@ -215,13 +292,13 @@ def parse(src: Source, text: str, index: ProductIndex) -> Parsed:
         row = {
             "source": src.name, "source_row": line_no, "raw": raw,
             "sku_written": clean_text(get("sku")), "month_label": month,
-            "invoice_date": clean_date(get("invoice_date"), "Invoice Date", problems, month),
-            "received_date": clean_date(get("received_date"), "Date", problems),
+            "received_date": (received := clean_date(get("received_date"), "Date", problems)),
+            "invoice_date": clean_date(get("invoice_date"), "Invoice Date", problems, month, received),
             "invoice_no": clean_text(get("invoice_no")), "supplier": clean_text(get("supplier")),
             "description": clean_text(get("description")), "part_number": clean_text(get("part_number")),
             "make": clean_text(get("make")), "location": clean_text(get("location")), "boe_no": clean_text(get("boe_no")),
             "quantity": clean_number(get("quantity"), "Qty", problems),
-            "currency": (clean_text(get("currency")) or "").upper() or None,
+            "currency": clean_currency(get("currency"), problems),
             "unit_price": clean_number(get("unit_price"), "Unit Price", problems),
             "weight_kg": clean_number(get("weight"), "Weight", problems),
             "factor": clean_number(get("factor"), "Factor", problems),
@@ -280,6 +357,29 @@ def save(conn, src: Source, parsed: Parsed) -> int:
                 f"INSERT INTO import_history ({', '.join(COLUMNS)}) VALUES ({', '.join('%s' for _ in COLUMNS)})",
                 [[Jsonb(r[c]) if c == "raw" else r[c] for c in COLUMNS] for r in parsed.rows])
     return len(parsed.rows)
+
+
+_current_sig: int | None = None
+
+
+def refresh_current(conn, table: list[list[str]]) -> int | None:
+    """The current IMPORT IN copy (foreign price, currency, factor, INR...) from the rows the stock refresh just read.
+    Only when the tab changed; a sheet that comes back with less than half the rows never replaces the copy.
+    Returns the rows saved, or None when nothing was done."""
+    global _current_sig
+    sig = hash(tuple(tuple(r) for r in table))
+    if sig == _current_sig:
+        return None
+    src = SOURCES["import-in"]
+    parsed = parse_table(src, table, ProductIndex(conn))
+    old = conn.execute("SELECT count(*) AS n FROM import_history WHERE source = %s", (src.name,)).fetchone()["n"]
+    conn.commit()
+    if parsed.missing_headers or (old > 20 and len(parsed.rows) < old // 2):
+        return None
+    n = save(conn, src, parsed)
+    conn.commit()
+    _current_sig = sig
+    return n
 
 
 def keep_copy(src: Source, text: str) -> Path:

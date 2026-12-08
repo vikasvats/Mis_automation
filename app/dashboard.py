@@ -308,8 +308,9 @@ def sync_moves(conn, manual: list[list[str]] | None = None, imported: list[list[
     from app.stock_sync import _status
     _status(conn, "moves", last_try_at=datetime.now().astimezone())
     try:
+        imported = imported if imported is not None else fetch_tab(IMPORT_GID)
         moves = parse_moves(manual if manual is not None else fetch_tab(MANUAL_GID), "manual")
-        moves += parse_moves(imported if imported is not None else fetch_tab(IMPORT_GID), "import")
+        moves += parse_moves(imported, "import")
         _guard(conn, "moves", len(moves))
 
         def changes(c) -> None:
@@ -323,6 +324,12 @@ def sync_moves(conn, manual: list[list[str]] | None = None, imported: list[list[
         _status(conn, "moves", message=f"Not updated: {exc}")
         raise
     _status(conn, "moves", last_ok_at=datetime.now().astimezone(), rows=len(moves), message=f"{len(moves)} rows")
+    try:   # Costing: the full IMPORT IN copy (foreign price, currency, factor) from the same rows
+        from app import import_history
+        import_history.refresh_current(conn, imported)
+    except Exception as exc:  # noqa: BLE001  (the stock copy is saved already; this one waits for the next read)
+        conn.rollback()
+        log.warning("IMPORT IN history copy not refreshed: %s", exc)
     return {"rows": len(moves)}
 
 

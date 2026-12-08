@@ -1260,6 +1260,7 @@
       <button data-qtv="plist">Price lists</button>
       <button data-qtv="multi">Multiple search</button>
       <button data-qtv="invoice">Upload document</button>
+      <button data-qtv="cost">Costing</button>
     </nav>
     <!-- Multiple search / Upload document: the same tools as on Sales Order / Purchase & IMS, moved here while these tabs are open -->
     <div id="qt_borrow" style="margin-top:12px"></div>
@@ -1377,6 +1378,29 @@
       <div class="card" style="overflow-x:auto;margin-top:6px"><table>
         <thead><tr><th>Quote no.</th><th>Client</th><th>Sent</th><th>Valid until</th><th class="num">Total</th><th>Last follow-up</th><th></th></tr></thead>
         <tbody id="qt_frows"></tbody></table></div>
+    </div>
+    <div id="qt_costbox" hidden style="margin-top:12px">
+      <div class="bar" style="margin:0 0 8px">
+        <input id="cs_q" class="po-in" autocomplete="off" placeholder="Find SKU, part no., description or supplier" style="flex:1 1 320px;max-width:460px;margin:0">
+        <select id="cs_kind" class="po-in" style="width:auto;margin:0" title="Where the latest purchase came from">
+          <option value="">Imports + local purchases</option><option value="import">Latest is an import</option><option value="local">Latest is a local purchase</option></select>
+        <select id="cs_sort" class="po-in" style="width:auto;margin:0">
+          <option value="latest">Newest purchase first</option><option value="sku">By SKU</option><option value="item">By description</option></select>
+        <span style="flex:1"></span>
+        <button id="cs_newtab" title="Open Costing in a new browser tab">Open in new tab ↗</button>
+      </div>
+      <div class="hint" id="cs_src" style="margin:0 0 8px"></div>
+      <div class="card" style="overflow:auto;padding:0"><table>
+        <thead><tr><th>SKU</th><th>Part No.</th><th>Description</th>
+          <th class="num" title="Landed rupee rate per piece (IMPORT IN column P); local purchases: the unit price">₹ rate</th>
+          <th class="num" title="The ₹ rate against the purchase before">vs before</th><th>Latest purchase</th><th>Supplier</th>
+          <th class="num" title="In the supplier's money (IMPORT IN column N, O)">Price</th><th class="num" title="IMPORT IN FACTOR">Factor</th>
+          <th class="num">Buys</th></tr></thead>
+        <tbody id="cs_rows"></tbody></table></div>
+      <div class="bar" style="margin-top:8px"><button id="cs_more" hidden>Show more</button><span class="hint" id="cs_count"></span></div>
+      <p class="hint">The latest rate is the newest purchase of the item, whatever the year; click a row for every purchase.
+        Imports: the price in the supplier's money × FACTOR = the landed ₹ rate. Local purchases: the unit price in In/Out (Manual)1.
+        <b>no SKU</b>: an old import written without SKU whose part number belongs to several items (or none): it stays under its part number.</p>
     </div>
     <div id="qt_plbox" hidden style="margin-top:12px">
       <div class="bar" style="margin:0 0 8px">
@@ -7104,6 +7128,7 @@ function restoreDraft() {
   if (s?.page === "sheets") showPage("sheets");
   if (s?.page === "reorder") showPage("reorder");
   if (s?.page === "users" || s?.page === "accounts") setTimeout(() => showPage(s.page), 800);   // after /auth/me says the role
+  if (location.hash === "#costing") { showPage("quote"); qtSetView("cost"); }   // "Open in new tab" on Costing
 }
 // ---------- edits from the platform: Edit order (Order_Log), invoice no. of a NEED INVOICE purchase, Edit history ----------
 // Google Sheets stay the master: each Save goes to the sheet's own script, which checks every row first (nothing is
@@ -8862,14 +8887,82 @@ function qtSetView(v) {
   qtView = v;
   $("qt_tabs").querySelectorAll("button").forEach((b) => b.classList.toggle("on", b.dataset.qtv === v));
   $("qt_newbox").hidden = v !== "new"; $("qt_regbox").hidden = v !== "reg"; $("qt_apprlist").hidden = v !== "appr"; $("qt_fupbox").hidden = v !== "fup"; $("qt_plbox").hidden = v !== "plist";
+  $("qt_costbox").hidden = v !== "cost";
+  if (v !== "cost" && location.hash === "#costing") history.replaceState(null, "", location.pathname + location.search);
   qtGiveBack();
   if (v === "multi" || v === "invoice") qtBorrow(v);
   if (v === "reg") qtLoadReg();
   if (v === "appr") qtLoadAppr();
   if (v === "fup") qtLoadFup();
   if (v === "plist") plOpen();
+  if (v === "cost") csOpen();
 }
 $("qt_tabs").addEventListener("click", (e) => { const b = e.target.closest("button[data-qtv]"); if (b) qtSetView(b.dataset.qtv); });
+// ---- Costing: what was paid for each item, every year (imports + local purchases); read only
+let cs = { items: [], total: 0, seq: 0, open: null, hist: {} }, csTimer = null;
+function csOpen() { if (!cs.items.length) csLoad(false); setTimeout(() => $("cs_q").focus(), 0); }
+async function csLoad(more) {
+  const my = ++cs.seq, offset = more ? cs.items.length : 0;
+  $("cs_count").textContent = "Loading…";
+  try {
+    const d = await api(`/costing?q=${encodeURIComponent($("cs_q").value.trim())}&kind=${$("cs_kind").value}&sort=${$("cs_sort").value}&offset=${offset}&limit=100`);
+    if (my !== cs.seq) return;
+    cs.items = more ? cs.items.concat(d.items) : d.items; cs.total = d.total;
+    if (!more) cs.open = null;
+    if (d.sources) $("cs_src").innerHTML = "Data: " + d.sources.map((s) => `${esc(s.source)} <b>${num(s.rows, 0)}</b> (${s.from ? fmtDate(s.from) : "?"} – ${s.to ? fmtDate(s.to) : "?"})`).join(" · ");
+    csRender();
+  } catch (e) { if (my === cs.seq) { $("cs_rows").innerHTML = `<tr><td colspan="10" class="hint">Could not load: ${esc(e.message)}</td></tr>`; $("cs_count").textContent = ""; } }
+}
+const csPrice = (p) => p.price == null ? "" : `${num(p.price, 4)} <span class="hint">${esc(p.currency || "")}</span>`;
+function csRender() {
+  $("cs_rows").innerHTML = cs.items.map((it, i) => {
+    const p = it.latest, ch = it.change_pct;
+    const chg = ch == null ? "" : `<span style="color:${ch > 0 ? "var(--bad)" : ch < 0 ? "var(--ok)" : "inherit"}" title="before: ${rs(it.prev_inr)} on ${it.prev_date ? fmtDate(it.prev_date) : "?"}">${ch > 0 ? "+" : ""}${num(ch, 1)}%</span>`;
+    const sku = it.no_sku ? `<span class="chip dym" title="${esc(it.link_note || "")}">no SKU</span>${it.same_part_skus?.length ? `<div class="sup">same part no.: ${it.same_part_skus.map((s) => `<a href="#" data-csq="${esc(s)}">${esc(s)}</a>`).join(", ")}</div>` : ""}`
+      : `<b>${esc(it.sku)}</b>${it.in_item_list ? "" : `<div class="sup" title="This SKU is not in the item list now">not in item list</div>`}`;
+    const row = `<tr class="rec" data-csi="${i}" style="cursor:pointer"><td>${sku}</td><td>${esc(it.part_number)}</td><td>${esc(it.description)}<div class="hint">${esc(it.make)}</div></td>
+      <td class="num" style="white-space:nowrap"><b>${rs(p.inr)}</b></td><td class="num">${chg}</td>
+      <td style="white-space:nowrap">${p.date ? fmtDate(p.date) : "?"}<div class="sup">${esc(p.fy)} · ${p.kind === "import" ? "Import" : "Local"}</div></td>
+      <td>${esc(p.supplier)}<div class="sup">${esc(p.invoice_no)}</div></td><td class="num" style="white-space:nowrap">${p.kind === "import" ? csPrice(p) : ""}</td>
+      <td class="num">${p.factor == null ? "" : num(p.factor, 4)}</td>
+      <td class="num">${it.n} ${cs.open === i ? "▴" : "▾"}</td></tr>`;
+    return row + (cs.open === i ? `<tr><td colspan="10" style="background:var(--soft);padding:8px 10px">${csHist(it)}</td></tr>` : "");
+  }).join("") || `<tr><td colspan="10" class="hint">No purchase found.</td></tr>`;
+  $("cs_count").textContent = cs.total ? `${num(cs.items.length, 0)} of ${num(cs.total, 0)} items` : "";
+  $("cs_more").hidden = cs.items.length >= cs.total;
+}
+function csHist(it) {
+  const h = cs.hist[it.key];
+  if (!h) return `<span class="hint">Loading…</span>`;
+  if (h.error) return `<span class="hint">Could not load: ${esc(h.error)}</span>`;
+  return `<table style="font-size:13px"><thead><tr><th>Date</th><th>Year</th><th>From</th><th>Supplier</th><th>Invoice</th><th>Part No.</th>
+      <th class="num">Qty</th><th class="num">Price</th><th class="num">Factor</th><th class="num">₹ rate</th><th class="num">Weight</th></tr></thead><tbody>` +
+    h.purchases.map((p) => `<tr><td style="white-space:nowrap">${p.date ? fmtDate(p.date) : "?"}${p.received && p.received !== p.date && p.kind === "import" ? `<div class="sup">came in ${fmtDate(p.received)}</div>` : ""}</td>
+      <td>${esc(p.fy)}</td><td>${p.kind === "import" ? "Import" : "Local"}<div class="sup">${esc(p.source)} row ${p.row}</div></td>
+      <td>${esc(p.supplier)}</td><td>${esc(p.invoice_no)}</td><td>${esc(p.part_number)}</td><td class="num">${num(p.qty, 3)}</td>
+      <td class="num">${p.kind === "import" ? csPrice(p) : ""}</td><td class="num">${p.factor == null ? "" : num(p.factor, 4)}</td>
+      <td class="num"><b>${rs(p.inr)}</b></td><td class="num">${p.weight == null ? "" : num(p.weight, 3) + " kg"}</td></tr>` +
+      (p.note || p.link_note ? `<tr><td></td><td colspan="10" class="sup" style="color:var(--warn)">${esc([p.note, p.link_note].filter(Boolean).join(" · "))}</td></tr>` : "")).join("") +
+    `</tbody></table>`;
+}
+$("cs_rows").addEventListener("click", async (e) => {
+  const a = e.target.closest("[data-csq]");
+  if (a) { e.preventDefault(); $("cs_q").value = a.dataset.csq; csLoad(false); return; }
+  const tr = e.target.closest("tr[data-csi]");
+  if (!tr) return;
+  const i = +tr.dataset.csi, it = cs.items[i];
+  cs.open = cs.open === i ? null : i; csRender();
+  if (cs.open === i && !cs.hist[it.key]) {
+    try { cs.hist[it.key] = await api(`/costing/item?key=${encodeURIComponent(it.key)}`); } catch (err) { cs.hist[it.key] = { error: err.message }; }
+    if (cs.open === i) csRender();
+  }
+});
+$("cs_q").addEventListener("input", () => { clearTimeout(csTimer); csTimer = setTimeout(() => csLoad(false), 300); });
+$("cs_kind").addEventListener("change", () => csLoad(false));
+$("cs_sort").addEventListener("change", () => csLoad(false));
+$("cs_more").addEventListener("click", () => csLoad(true));
+$("cs_newtab").addEventListener("click", () => window.open(location.pathname + "#costing", "_blank", "noopener"));
+
 // ---- Register
 let qtRegSeq = 0, qtRegTimer = null;
 async function qtLoadReg() {

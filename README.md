@@ -232,6 +232,37 @@ API: `GET /returns/order?order=`, `GET /returns`, `POST /returns`, `POST /return
 `GET /replacements`, `POST /replacements`, `GET /returns/by-order?orders=`.
 The tables `order_returns` and `order_replacements` are created by migration 040: run `python -m app.migrate`.
 
+## Costing (Quotation page)
+
+The **Costing** tab (after Upload document; **Open in new tab ↗** opens `/#costing`) lists every item that was ever bought,
+with its **latest rate**: the newest purchase, whatever the year. Click a row for every purchase of the item. Any staff
+login can see it (not the Accounts-only login). It is read only.
+
+| Source | Period | Kept as |
+|---|---|---|
+| Import register (sheet `1_EKHQ…`), tabs FY23-24, FY24-25, FY25-26 | Feb 2023 – Oct 2025 | `import_history`, read once |
+| FY 2025-26 IMS file (`1oXHTrk9…`), IMPORT IN | Nov 2025 – Mar 2026 | `import_history`, read once |
+| FY 2025-26 IMS file, In/Out (Manual)1: In rows with a unit price | Jul 2025 – Mar 2026 | `past_stock_moves`, read once |
+| Current IMPORT IN | Apr 2026 – today | `import_history`, refreshed with the stock |
+| Current In/Out (Manual)1: In rows with a unit price | Apr 2026 – today | `stock_moves` (the stock copy) |
+
+- **Imports:** price in the supplier's money (column N) and the money (O), FACTOR, and the landed rupee rate (P = N × FACTOR).
+- **Local purchases:** the unit price. Rows from STOCK CORRECTION, kits, returns etc. are not purchases (`not_a_supplier`).
+- **No SKU (old registers):** a row is linked by part number only when exactly one item has that part number (a
+  missing make suffix like .ETP is allowed; sample pieces never). Otherwise it stays under its part number as
+  **no SKU**, with the items that share the part number listed. Nothing is guessed.
+- **Dates:** "-" dates are day first. "/" dates are written both ways in the old registers, so the Month column
+  decides (an invoice is in its month or up to 2 months before); in IMPORT IN the date received decides. A date that
+  still reads two ways is left empty and noted. A typing slip (12/12/2024 in the month "Jan-24") is placed by its month.
+
+Reading a closed year again (each keeps a CSV copy in `Ims_automations_backups/history` first):
+
+    python -m app.import_history fy2324 --save              # also fy2425, fy2526-import-in (--dry-run to look first)
+    python -m app.costing load-fy2526 --save                 # the FY 2025-26 In/Out (Manual)1 local purchases
+
+API: `GET /costing?q=&sort=latest|sku|item&kind=import|local&offset=&limit=`, `GET /costing/item?key=`.
+Migration 042 creates `past_stock_moves`.
+
 ## Database backup
 
 [scripts/backup-db.ps1](scripts/backup-db.ps1) dumps the database to `D:\Ims_automations_backups\db`. It keeps the newest 14 and checks
