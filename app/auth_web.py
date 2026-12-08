@@ -46,7 +46,7 @@ ACCOUNTS_PATHS = {"/", "/auth/me", "/auth/logout", "/auth/password", "/auth/logo
 READ_ONLY_POSTS = {"/products/stock", "/products/search/bulk", "/match", "/documents/extract-text",
                    "/invoices/extract", "/parts/suggest", "/purchase/reload", "/quotation/prices",
                    "/quotation/client-parts", "/quotation/link-candidates", "/pricelists/preview",
-                   "/products/extract"}
+                   "/products/extract", "/orders/delete/preview"}
 # READ_ONLY=yes (a test copy): these POSTs still work - the reading ones above, and refreshing from the sheets
 # (Refresh stock & products, Read the BOM sheet), which only copies the sheets into this platform.
 TEST_COPY_POSTS = READ_ONLY_POSTS | {"/sync/now", "/bom/read"}

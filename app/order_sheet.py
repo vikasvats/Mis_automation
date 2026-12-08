@@ -38,6 +38,11 @@ OLD_SCRIPT = ("The Order sheet's script (PlatformApi.gs) must be updated first (
               "same link).")
 
 
+OLD_SCRIPT_DELETE = ("The Order sheet's script (PlatformApi.gs) must be updated before items can be deleted: paste the new "
+                     "PlatformApi.gs and deploy a New version (Manage deployments > Edit > New version, same link). "
+                     "Nothing was deleted.")
+
+
 class OrderSheet:
     def __init__(self, url: str, token: str | None = None, timeout: tuple[float, float] = (10, 90)):
         self.url = url
@@ -94,7 +99,7 @@ class OrderSheet:
             start = int(data["next"])
         raise OrderSheetError("Order_Log is too long to read.")
 
-    def _post(self, body: dict[str, Any]) -> dict[str, Any]:
+    def _post(self, body: dict[str, Any], old: str = OLD_SCRIPT) -> dict[str, Any]:
         if self.token:
             body = {**body, "token": self.token}
         try:
@@ -103,8 +108,14 @@ class OrderSheet:
             raise OrderSheetNoAnswer(f"Could not reach the Order sheet: {exc}") from None
         except OrderSheetError as exc:
             if "unknown action" in str(exc).lower():
-                raise OrderSheetError(OLD_SCRIPT) from None
+                raise OrderSheetError(old) from None
             raise
+
+    def delete_rows(self, request_id: str, rows: list[dict[str, Any]], check_only: bool = False) -> dict[str, Any]:
+        """Delete whole Order_Log rows: [{row, expect: {B, H, L}}]. Every row is checked first.
+        {"status": "ok", "rows"} or {"status": "changed", "mismatches"} (nothing deleted)."""
+        return self._post({"action": "delete_rows", "request_id": request_id, "rows": rows, "check_only": bool(check_only)},
+                          OLD_SCRIPT_DELETE)
 
     def edit(self, request_id: str, rows: list[dict[str, Any]]) -> dict[str, Any]:
         """Change cells of Order_Log rows: [{row, expect: {B, H, <col>: old}, set: {<col>: new}}]. Every row is checked

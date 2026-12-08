@@ -514,6 +514,17 @@ class OrderEditIn(BaseModel):
     cancel_order: OrderCancelIn | None = None              # cancel the whole order (alone, nothing else in the Save)
 
 
+class OrderDeleteIn(BaseModel):
+    order_number: str = Field(min_length=1, max_length=60)
+    rows: list[int] = Field(default_factory=list, max_length=300)    # the Order_Log rows of the items (not with whole)
+    whole: bool = False                                              # the whole order
+    request_id: str | None = Field(default=None, min_length=36, max_length=36)   # Delete (not needed for the preview)
+    reason: str = Field(default="", max_length=40)
+    note: str = Field(default="", max_length=150)
+    out_rows: list[int] = Field(default_factory=list, max_length=300)       # the In/Out rows the page showed
+    confirm_rows: list[int] = Field(default_factory=list, max_length=300)   # the Order_Log rows the page showed
+
+
 class InvoiceFillIn(BaseModel):
     request_id: str = Field(min_length=36, max_length=36)
     rows: list[int] = Field(min_length=1, max_length=300)
@@ -599,6 +610,39 @@ def order_edit_save(body: OrderEditIn, request: Request) -> dict:
     data = body.model_dump()
     return _edit_call(lambda conn: edit_order(conn, sheet, body.order_number.strip(), data, _user_of(request)),
                       _refresh_order_log, _sync_order_log)
+
+
+@app.post("/orders/delete/preview")
+def order_delete_preview(body: OrderDeleteIn, request: Request) -> dict:
+    """What Delete item / Delete whole order would remove: the Order_Log rows, the items' Out rows in In/Out and the
+    stock that comes back; problems = why it can't (nothing is deleted then). Read only."""
+    from app.order_delete import preview
+    from app.sheet_edit import EditError
+    try:
+        with connect() as conn:
+            return preview(conn, body.order_number.strip(), body.rows, body.whole, _user_of(request))
+    except EditError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc))
+
+
+@app.post("/orders/delete")
+def order_delete(body: OrderDeleteIn, request: Request) -> dict:
+    """Delete items / the whole order (the user's decision of 2026-12-08): the Out rows in In/Out first, then the
+    Order_Log rows, each checked by the sheet's script first. A copy of every row is kept; Edit history shows it."""
+    from app.order_delete import delete
+    from app.picklist_sheet import get_picklist_sheet
+    if not body.request_id:
+        raise HTTPException(status_code=422, detail="Missing request_id.")
+
+    def pick_sheet():
+        from app.local_purchase_sheet import LocalPurchaseSheetNotConfigured
+        from app.sheet_edit import EditError
+        try:
+            return get_picklist_sheet()
+        except LocalPurchaseSheetNotConfigured as exc:
+            raise EditError(str(exc), 503) from None
+    return _edit_call(lambda conn: delete(conn, _order_sheet_or_503, pick_sheet, body.model_dump(), _user_of(request)),
+                      _refresh_after_save, lambda conn: (_sync_moves(conn), _sync_order_log(conn)))
 
 
 @app.post("/edits/purchase-invoice")

@@ -193,6 +193,39 @@ API: `GET /orders/clients`, `POST /orders`, `POST /orders/{id}/send` (Retry / Pu
 **Optional password:** in Apps Script, open **Project Settings → Script Properties** and add `PLATFORM_TOKEN` with a long random value. Put the same value in
 `.env` as `ORDER_SCRIPT_TOKEN`. Without it, anyone who has the web app link can add rows.
 
+## Delete item / Delete whole order (Edit order window)
+
+This was the user's decision of 2026-12-08. **🗑 delete** on an item, or **🗑 Delete whole order**, really deletes rows from the sheets:
+- **Order_Log:** the item's row (or every row of the order).
+- **In/Out (Manual)1:** the item's **Out rows**, so the stock goes back up by their quantity. These are the rows the platform counts as
+  the item's delivery: first matched by PO number + SKU, then by client name + SKU.
+
+Who can delete follows the same rule as editing: staff may delete orders dated today or yesterday, and an admin may delete any order.
+A reason is required.
+
+**Safety:**
+- **You see the rows first.** The window lists every Order_Log row and every In/Out row that will go, and the stock that comes back.
+  Delete then removes exactly those rows. If anything changed in the meantime, nothing is deleted and the list is shown again.
+- **Some deletes are blocked.** Nothing is deleted when an Out row also counts for another order's item, or when the item has an open
+  return or a replacement.
+- **Both scripts check before deleting.** The two Apps Scripts check every row (order no., SKU, qty / Out, PO, client) before deleting
+  any. The Out rows are deleted first, then the Order_Log rows, each from the bottom up. Pressing Delete again after a lost answer
+  never deletes twice.
+- **A copy is kept.** Each deleted row is saved whole in `deleted_rows`, and Edit history shows who deleted what and why. There is
+  **no Undo**: to bring an item back, add it again.
+- **The platform's own records follow.** The punched order and its lines, the picklist items, any "won't deliver" decision, and the row
+  numbers of the rows below all update to match.
+- **Order numbers can be reused.** Deleting the newest order's rows lets the sheet's own numbering give its number again.
+
+**Before Delete works, update both scripts** (in each project: paste the new file, then **Deploy → Manage deployments → Edit →
+Version: New version**, which keeps the same link):
+- `apps_script/PlatformApi.gs`, in the Order Mgmt System sheet (`delete_rows` for Order_Log).
+- `apps_script/PicklistApi.gs`, in the PICKLIST sheet (`delete_rows` for In/Out (Manual)1).
+
+Until then, Delete says which script is old and deletes nothing.
+
+`POST /orders/delete/preview` (read only) and `POST /orders/delete`.
+
 ## Return Order and Replacement Order
 
 These two tabs come after **Picklist** on the **Sales Order** page. **Recent orders punched here** has **Return ›** and

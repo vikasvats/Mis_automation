@@ -54,6 +54,23 @@ class PicklistSheet(LocalPurchaseSheet):
             raise KitSheetNoAnswer(f"Could not reach the PICKLIST sheet: {exc}") from None
 
 
+    def delete_rows(self, request_id: str, rows: list[dict[str, Any]], check_only: bool = False) -> dict[str, Any]:
+        """Delete whole Out rows of In/Out (Manual)1: [{row, expect: {B, C: "Out", E, J, K}}]. Every row is checked
+        first. {"status": "ok", "rows"} or {"status": "changed", "mismatches"} (nothing deleted)."""
+        body = {"action": "delete_rows", "request_id": request_id, "rows": rows, "check_only": bool(check_only),
+                **({"token": self.token} if self.token else {})}
+        try:
+            return self._answer(requests.post(self.url, json=body, timeout=self.timeout))
+        except requests.RequestException as exc:
+            raise KitSheetNoAnswer(f"Could not reach the PICKLIST sheet: {exc}") from None
+        except LocalPurchaseSheetError as exc:
+            if "unknown action" in str(exc).lower():
+                raise LocalPurchaseSheetError(
+                    "The PICKLIST sheet's script (PicklistApi.gs) must be updated before Out rows can be deleted: paste "
+                    "the new PicklistApi.gs and deploy a New version (same link). Nothing was deleted.") from None
+            raise
+
+
 class KitSheetNoAnswer(LocalPurchaseSheetError):
     """Sent, but no clear answer came back: the kit may or may not be in the sheet (a retry with the same id is safe)."""
 

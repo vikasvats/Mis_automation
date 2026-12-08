@@ -18,11 +18,16 @@
  *                            decision of 2026-11-26). Each row is checked first: it must still have the values the
  *                            platform expects (order no., SKU, the old value of every cell to change); if ANY row
  *                            differs, NOTHING is written and the answer says which. Only columns D E G H I J K L M O,
- *                            never a formula, never a row deleted: an item is cancelled with "CANCELLED ..." in the
- *                            Status column O (created when first needed).
+ *                            never a formula: an item is cancelled with "CANCELLED ..." in the Status column O (created
+ *                            when first needed). Rows are deleted only by delete_rows below.
  *   POST action=add_items -> APPENDS rows for an EXISTING order (order no., dates, client, PO, enquiry copied from
  *                            one of its rows, checked first).
- *   GET  ?action=ping     -> also {"features": ["edit", "add_client"]}: what this version can do.
+ *   POST action=delete_rows -> DELETES whole rows of Order_Log (the platform's "Delete item" / "Delete whole order",
+ *                            the user's decision of 2026-12-08; the platform keeps a copy of every deleted row). Each row
+ *                            is checked first (order no. in B, SKU in H, qty in L ...): if ANY row differs, NOTHING is
+ *                            deleted. Rows are deleted from the bottom up, under the same lock as a punch.
+ *                            check_only: true -> everything is checked, nothing is deleted.
+ *   GET  ?action=ping     -> also {"features": ["edit", "add_client", "delete"]}: what this version can do.
  *
  * NOTE: reading / adding clients opens the PICKLIST spreadsheet (another file): after "New version", Google asks
  * once to allow it (Review permissions -> your account -> Allow).
@@ -59,7 +64,7 @@ function doGet(e) {
   return PAPI_respond_(function () {
     const p = (e && e.parameter) || {};
     PAPI_checkToken_(p.token);
-    if (p.action === 'ping') return { status: 'ok', features: ['edit', 'add_client'] };
+    if (p.action === 'ping') return { status: 'ok', features: ['edit', 'add_client', 'delete'] };
     if (p.action === 'clients') return { status: 'ok', clients: PAPI_clientNames_() };
     if (p.action === 'order_log') return PAPI_orderLog_(p);
     throw new Error('Unknown action.');
@@ -79,6 +84,7 @@ function doPost(e) {
     if (body.action === 'edit') return PAPI_edit_(body);
     if (body.action === 'add_items') return PAPI_addItems_(body);
     if (body.action === 'add_client') return PAPI_addClient_(body);
+    if (body.action === 'delete_rows') return PAPI_deleteRows_(body);
     throw new Error('Unknown action.');
   });
 }
@@ -146,6 +152,63 @@ function PAPI_edit_(body) {
       throw new Error('The sheet refused the change: ' + ((err && err.message) || err) + ' Nothing was kept.');
     }
     const result = { status: 'ok', cells: plan.length, rows: rows.length };
+    PAPI_remember_(props, requestId, result);
+    return result;
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/* ---------- delete_rows: delete checked rows of Order_Log (the user's decision of 2026-12-08) ---------- */
+// body: {request_id, rows: [{row, expect: {B: "AEE/ORD/771", H: "AE1", L: 4}}], check_only}
+// Answer: {status: "ok", rows} | {status: "changed", mismatches: [...]} (nothing deleted)
+function PAPI_deleteRows_(body) {
+  const requestId = String(body.request_id || '');
+  if (!/^[0-9a-fA-F-]{36}$/.test(requestId)) throw new Error('Missing request_id.');
+  const checkOnly = body.check_only === true;
+  const rows = body.rows;
+  if (!Array.isArray(rows) || !rows.length) throw new Error('Nothing to delete.');
+  if (rows.length > PAPI_MAX_EDIT_ROWS) throw new Error('Too many rows in one delete.');
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(PAPI_LOCK_WAIT_MS)) throw new Error('The sheet is busy (someone is punching an order). Please retry in a moment.');
+  try {
+    const props = PropertiesService.getScriptProperties();
+    const seen = props.getProperty('req:' + requestId);
+    if (seen && !checkOnly) return JSON.parse(seen).result;   // already deleted: same answer, nothing deleted again
+    const log = SpreadsheetApp.getActive().getSheetByName(PAPI_LOG_SHEET);
+    if (!log) throw new Error('Sheet "' + PAPI_LOG_SHEET + '" not found.');
+    const last = log.getLastRow();
+    const mismatches = [], numbers = [];
+    // 1) check EVERY row before anything is deleted
+    rows.forEach(function (r) {
+      const row = parseInt(r.row, 10);
+      if (!(row >= 2 && row <= last)) throw new Error('Row ' + r.row + ' is not a row of Order_Log.');
+      if (numbers.indexOf(row) >= 0) throw new Error('Row ' + row + ' is twice in this delete.');
+      numbers.push(row);
+      const expect = r.expect || {};
+      if (!expect.B || !expect.H) throw new Error('Row ' + row + ': the order number and SKU to check are missing.');
+      const width = Math.max.apply(null, Object.keys(expect).map(PAPI_colIndex_));
+      const have = Math.min(width, log.getMaxColumns());
+      const shown = log.getRange(row, 1, 1, have).getDisplayValues()[0];
+      Object.keys(expect).forEach(function (c) {
+        const i = PAPI_colIndex_(c) - 1;
+        const now = i < have ? shown[i] : '';
+        if (!PAPI_same_(now, expect[c])) mismatches.push('row ' + row + ' column ' + c + ': the sheet has "' + now + '", expected "' + expect[c] + '"');
+      });
+    });
+    if (mismatches.length) return { status: 'changed', mismatches: mismatches.slice(0, 20) };
+    if (checkOnly) return { status: 'ok', check_only: true, rows: numbers.length };
+    // 2) delete from the bottom up (the row numbers above stay right); runs of next rows in one go
+    numbers.sort(function (a, b) { return b - a; });
+    let i = 0;
+    while (i < numbers.length) {
+      let j = i;
+      while (j + 1 < numbers.length && numbers[j + 1] === numbers[j] - 1) j++;
+      log.deleteRows(numbers[j], j - i + 1);
+      i = j + 1;
+    }
+    SpreadsheetApp.flush();
+    const result = { status: 'ok', rows: numbers.length };
     PAPI_remember_(props, requestId, result);
     return result;
   } finally {

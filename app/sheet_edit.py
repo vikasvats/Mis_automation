@@ -5,7 +5,8 @@ Rules:
   * Google Sheets stay the master. The platform changes them only through the sheets' own scripts (PlatformApi.gs,
     LocalPurchaseApi.gs). Those check every row first: if the sheet no longer has the values the platform expects
     (someone changed it meanwhile, rows moved), NOTHING is written and the order is read again.
-  * Nothing is ever deleted: an item is cancelled with "CANCELLED by X on dd/mm/yyyy" in Order_Log column O.
+  * Cancel keeps the item: "CANCELLED by X on dd/mm/yyyy" in Order_Log column O. Rows are really deleted only by
+    Delete item / Delete whole order (app/order_delete.py, the user's decision of 2026-12-08; a copy is kept).
   * Staff may change orders dated today or yesterday; admins may change any order. Only an admin changes an item's SKU.
   * The invoice no. of a NEED INVOICE purchase may be typed by anyone logged in (staff, accounts, admin).
   * Every changed cell is kept in sheet_edits (who, when, old value, new value). A Save can be undone: the old
@@ -35,7 +36,8 @@ TEXT_MAX = {"customer": 200, "po_number": 80, "description": 300, "part_number":
 LABELS = {"customer": "Client", "po_number": "PO number", "description": "Description", "sku": "SKU",
           "part_number": "Part no.", "make": "Make", "qty": "Qty", "quoted_qty": "Quoted qty", "unit_price": "Unit price",
           "status": "Status",
-          "added": "Item added", "supplier_invoice": "Invoice no.", "purchase_price": "Purchase price", "bom": "BOM"}
+          "added": "Item added", "supplier_invoice": "Invoice no.", "purchase_price": "Purchase price", "bom": "BOM",
+          "deleted": "Row deleted"}
 MAX_PRICE = Decimal(100_000_000)
 # Why an item / a whole order is cancelled (the user's list, 2026-12-05). "item_removed" is for one item only.
 CANCEL_REASONS = {"mistake": "Punched by mistake / punched twice", "client_cancelled": "Client cancelled the PO",

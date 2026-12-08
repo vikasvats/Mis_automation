@@ -420,7 +420,7 @@ def _order_lines(conn) -> list[dict[str, Any]]:
     the order date. Each Out quantity is used once, the oldest order first."""
     lines = conn.execute("""SELECT * FROM order_log_lines WHERE ordered_qty > 0
                             ORDER BY order_date NULLS LAST, sheet_row""").fetchall()
-    outs = [o for o in conn.execute("""SELECT sku, move_date, qty, ref, party, invoice_no FROM stock_moves
+    outs = [o for o in conn.execute("""SELECT sheet_row, sku, move_date, qty, ref, party, invoice_no FROM stock_moves
                                        WHERE source = 'manual' AND direction = 'Out' AND qty > 0
                                        ORDER BY move_date NULLS LAST, sheet_row""").fetchall()
             # a kit's child items going Out ("BOM") are not sent to the client; a replacement from the platform
@@ -436,7 +436,7 @@ def _order_lines(conn) -> list[dict[str, Any]]:
     by_digits: dict[tuple, list[tuple[str, dict]]] = defaultdict(list)   # PO typed a little differently
     by_cust: dict[tuple, list[dict]] = defaultdict(list)
     for o in outs:
-        e = {"date": o["move_date"], "left": o["qty"]}
+        e = {"date": o["move_date"], "left": o["qty"], "row": o["sheet_row"], "qty": o["qty"]}
         refs = inv_refs.get(norm(o["invoice_no"]), set())
         ref = ref_key(o["ref"]) or (next(iter(refs)) if len(refs) == 1 else "")
         if ref:
@@ -444,8 +444,9 @@ def _order_lines(conn) -> list[dict[str, Any]]:
             by_digits[(re.sub(r"\D", "", ref), base_sku(o["sku"]))].append((party_key(o["party"]), e))
         by_cust[(party_key(o["party"]), base_sku(o["sku"]))].append(e)
 
-    def take(pool, need, on_or_after=None, sends=None):
-        """Use Out quantity from this pool (oldest first). sends: the line's dispatches, {date: qty}, added to."""
+    def take(pool, need, on_or_after=None, sends=None, takes=None, how=""):
+        """Use Out quantity from this pool (oldest first). sends: the line's dispatches, {date: qty}, added to.
+        takes: the line's Out rows, [(In/Out row, qty used, how it was matched)] (Delete order uses them)."""
         got, last = Decimal(0), None
         for e in pool:
             if need - got <= 0:
@@ -457,18 +458,22 @@ def _order_lines(conn) -> list[dict[str, Any]]:
             got += q
             if sends is not None:
                 sends[e["date"]] = sends.get(e["date"], Decimal(0)) + q
+            if takes is not None:
+                takes.append((e["row"], q, how))
             if e["date"] and (last is None or e["date"] > last):
                 last = e["date"]
         return got, last
 
-    every = [{**ln, "sent": Decimal(0), "last_sent": None, "sends": {}, "cancelled": is_cancelled(ln)} for ln in lines]
+    every = [{**ln, "sent": Decimal(0), "last_sent": None, "sends": {}, "takes": [], "cancelled": is_cancelled(ln)}
+             for ln in lines]
     res = [ln for ln in every if not ln["cancelled"]]   # a cancelled item takes no Out rows
     for ln in res:  # pass 1: PO number (or enquiry number) + SKU
         for ref in (ln["po_number"], ln.get("enquiry_number")):
             need = ln["ordered_qty"] - ln["sent"]
             # a short PO ("75") could be another customer's PO too: those are matched by customer below instead
             if need > 0 and len(ref_key(ref)) >= 5:
-                got, last = take(by_po.get((ref_key(ref), base_sku(ln["sku"])), []), need, sends=ln["sends"])
+                got, last = take(by_po.get((ref_key(ref), base_sku(ln["sku"])), []), need, sends=ln["sends"],
+                                 takes=ln["takes"], how="po")
                 ln["sent"] += got
                 ln["last_sent"] = max(filter(None, [ln["last_sent"], last]), default=None)
     for ln in res:  # pass 1b: same digits of the PO ("04150-PITHM-26-27" = "04150-PITHM-PO-26-27"), same customer
@@ -477,14 +482,14 @@ def _order_lines(conn) -> list[dict[str, Any]]:
         if need > 0 and len(digits) >= 4:
             ck = party_key(ln["customer"])
             pool = [e for pk, e in by_digits.get((digits, base_sku(ln["sku"])), []) if similar_party(ck, pk)]
-            got, last = take(pool, need, sends=ln["sends"])
+            got, last = take(pool, need, sends=ln["sends"], takes=ln["takes"], how="po")
             ln["sent"] += got
             ln["last_sent"] = max(filter(None, [ln["last_sent"], last]), default=None)
     for ln in res:  # pass 2: customer + SKU, on or after the order date
         need = ln["ordered_qty"] - ln["sent"]
         if need > 0 and ln["order_date"]:
             got, last = take(by_cust.get((party_key(ln["customer"]), base_sku(ln["sku"])), []), need, ln["order_date"],
-                             sends=ln["sends"])
+                             sends=ln["sends"], takes=ln["takes"], how="client")
             ln["sent"] += got
             ln["last_sent"] = max(filter(None, [ln["last_sent"], last]), default=None)
     # pass 3: a near-identical customer name (typed a little differently), same SKU, on or after the order date
@@ -497,7 +502,7 @@ def _order_lines(conn) -> list[dict[str, Any]]:
             ck = party_key(ln["customer"])
             for pk, pool in by_sku.get(base_sku(ln["sku"]), []):
                 if pk != ck and similar_party(ck, pk):
-                    got, last = take(pool, need, ln["order_date"], sends=ln["sends"])
+                    got, last = take(pool, need, ln["order_date"], sends=ln["sends"], takes=ln["takes"], how="client")
                     need -= got
                     ln["sent"] += got
                     ln["last_sent"] = max(filter(None, [ln["last_sent"], last]), default=None)
@@ -509,7 +514,8 @@ def _order_lines(conn) -> list[dict[str, Any]]:
             ck = party_key(ln["customer"])
             for pk, pool in by_sku.get(base_sku(ln["sku"]), []):
                 if need > 0 and similar_party(ck, pk):
-                    got, last = take(pool, need, ln["order_date"] - timedelta(days=EARLY_DAYS), sends=ln["sends"])
+                    got, last = take(pool, need, ln["order_date"] - timedelta(days=EARLY_DAYS), sends=ln["sends"],
+                                     takes=ln["takes"], how="client")
                     need -= got
                     ln["sent"] += got
                     ln["last_sent"] = max(filter(None, [ln["last_sent"], last]), default=None)

@@ -38,7 +38,13 @@
  *                            SKU: first the PARENT "Out", then one "In" row per CHILD item put back:
  *                              A Timestamp, B SKU, C Out / In, D Date, E Qty, J "REVERSE BOM", K Party (only if given).
  *                            Same checks and undo as "kit". check_only works the same.
- *   GET  ?action=ping / options -> also "features": ["kit", "unkit"]: this version can make kits and take them apart.
+ *   POST action=delete_rows -> DELETES whole "Out" rows of In/Out (Manual)1: the Out rows of an order item deleted on
+ *                            the platform ("Delete item" / "Delete whole order", the user's decision of 2026-12-08; the
+ *                            platform keeps a copy of every deleted row). Every row is checked first: column C must be
+ *                            "Out" and B (SKU), E (Qty), J (PO) and K (Client) must still be what the platform expects;
+ *                            if ANY row differs, NOTHING is deleted. Rows are deleted from the bottom up.
+ *                            check_only: true -> everything is checked, nothing is deleted.
+ *   GET  ?action=ping / options -> also "features": ["kit", "unkit", "delete"]: what this version can do.
  *
  * Safety:
  *   - Same script lock as the sheet's own buttons in this project, so two saves never mix.
@@ -70,7 +76,7 @@ function doGet(e) {
   return PKAPI_respond_(function () {
     const p = (e && e.parameter) || {};
     PKAPI_checkToken_(p.token);
-    if (p.action === 'ping') return { status: 'ok', features: ['kit', 'unkit'] };
+    if (p.action === 'ping') return { status: 'ok', features: ['kit', 'unkit', 'delete'] };
     if (p.action === 'options') {
       // customer_reqs: CUSTOMER REQ. dropdown (B2); clients: the names column K of In/Out (Manual)1 accepts
       let clients = null;
@@ -79,7 +85,7 @@ function doGet(e) {
         if (dest) clients = PKAPI_clientList_(dest, PKAPI_rowAfterLastSku_(dest));
       } catch (err) { clients = null; }
       // k_checked: this version checks column K before writing (the platform only saves through such a version)
-      return { status: 'ok', customer_reqs: PKAPI_dropdown_('B2'), clients: clients, k_checked: true, features: ['kit', 'unkit'] };
+      return { status: 'ok', customer_reqs: PKAPI_dropdown_('B2'), clients: clients, k_checked: true, features: ['kit', 'unkit', 'delete'] };
     }
     throw new Error('Unknown action.');
   });
@@ -97,6 +103,7 @@ function doPost(e) {
     if (body.action === 'save') return PKAPI_save_(body);
     if (body.action === 'kit') return PKAPI_kit_(body);
     if (body.action === 'unkit') return PKAPI_unkit_(body);
+    if (body.action === 'delete_rows') return PKAPI_deleteRows_(body);
     throw new Error('Unknown action.');
   });
 }
@@ -371,6 +378,71 @@ function PKAPI_unkit_(body) {
   } finally {
     lock.releaseLock();
   }
+}
+
+/* ---------- delete_rows: delete checked "Out" rows of In/Out (Manual)1 (the user's decision of 2026-12-08) ---------- */
+// body: {request_id, rows: [{row, expect: {B: "AE1", C: "Out", E: 4, J: "PO-1", K: "CLIENT"}}], check_only}
+function PKAPI_deleteRows_(body) {
+  const requestId = String(body.request_id || '');
+  if (!/^[0-9a-fA-F-]{36}$/.test(requestId)) throw new Error('Missing request_id.');
+  const checkOnly = body.check_only === true;
+  const rows = body.rows;
+  if (!Array.isArray(rows) || !rows.length) throw new Error('Nothing to delete.');
+  if (rows.length > PKAPI.MAX_ITEMS) throw new Error('Too many rows in one delete.');
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(PKAPI.LOCK_WAIT_MS)) throw new Error('Another save is in progress. Please retry in a moment.');
+  try {
+    const props = PropertiesService.getScriptProperties();
+    const key = 'del:' + requestId;
+    const seen = props.getProperty(key);
+    if (seen && !checkOnly) return JSON.parse(seen).result;   // already deleted: same answer, nothing deleted again
+    const out = SpreadsheetApp.openById(PKAPI.IMS_ID).getSheetByName(PKAPI.TAB);
+    if (!out) throw new Error('Tab "' + PKAPI.TAB + '" was not found.');
+    PKAPI_checkHeads_(out, PKAPI.TAB, PKAPI.OUT_HEAD);
+    const last = out.getLastRow();
+    const mismatches = [], numbers = [];
+    rows.forEach(function (r) {
+      const row = parseInt(r.row, 10);
+      if (!(row >= PKAPI.FIRST_DATA_ROW && row <= last)) throw new Error('Row ' + r.row + ' is not a row of ' + PKAPI.TAB + '.');
+      if (numbers.indexOf(row) >= 0) throw new Error('Row ' + row + ' is twice in this delete.');
+      numbers.push(row);
+      const expect = r.expect || {};
+      if (!expect.B || PKAPI_key_(expect.C) !== 'OUT') throw new Error('Row ' + row + ': only Out rows are deleted from the platform.');
+      const shown = out.getRange(row, 1, 1, PKAPI.COL.price).getDisplayValues()[0];
+      Object.keys(expect).forEach(function (c) {
+        const i = String(c).toUpperCase().charCodeAt(0) - 65;
+        if (!(i >= 0 && i < PKAPI.COL.price)) throw new Error('Bad column "' + c + '".');
+        if (!PKAPI_same_(shown[i], expect[c])) {
+          mismatches.push('row ' + row + ' column ' + c + ': the sheet has "' + shown[i] + '", expected "' + expect[c] + '"');
+        }
+      });
+    });
+    if (mismatches.length) return { status: 'changed', mismatches: mismatches.slice(0, 20) };
+    if (checkOnly) return { status: 'ok', check_only: true, rows: numbers.length };
+    numbers.sort(function (a, b) { return b - a; });   // from the bottom up: the rows above keep their numbers
+    let i = 0;
+    while (i < numbers.length) {
+      let j = i;
+      while (j + 1 < numbers.length && numbers[j + 1] === numbers[j] - 1) j++;
+      out.deleteRows(numbers[j], j - i + 1);
+      i = j + 1;
+    }
+    SpreadsheetApp.flush();
+    const result = { status: 'ok', rows: numbers.length };
+    PKAPI_remember_(props, key, { at: Date.now(), result: result });
+    return result;
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+// Same value? Spaces and capitals don't count; numbers compare as numbers ("1,250.00" = 1250).
+function PKAPI_same_(a, b) {
+  const x = PKAPI_key_(a), y = PKAPI_key_(b);
+  if (x === y) return true;
+  const n = function (v) { const t = v.replace(/[,₹\s]/g, ''); return /^-?\d+(\.\d+)?$/.test(t) ? Number(t) : null; };
+  const nx = n(x), ny = n(y);
+  return nx !== null && ny !== null && Math.abs(nx - ny) < 1e-9;
 }
 
 function PKAPI_checkKit_(o) {

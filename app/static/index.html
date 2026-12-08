@@ -498,6 +498,8 @@
   .oe-note label { font-weight:600; font-size:13px; } .oe-note input { flex:1; min-width:220px; margin:0; }
   .oe-note.need input { border-color:var(--warn); background:var(--warn-bg); }
   .oe-cx-box { margin-top:10px; border:2px solid var(--bad); }
+  .oe-t .oe-del { display:block; margin-top:4px; padding:1px 6px; font-size:12px; color:var(--bad); }
+  .oe-delt { font-size:13px; margin:4px 0 8px; } .oe-delt td, .oe-delt th { padding:3px 8px; }
   .oe-cx-form { display:grid; grid-template-columns:auto minmax(0,1fr); gap:8px 10px; align-items:center; max-width:560px; }
   .oe-cx-form .po-in { margin:0; }
   .oe-why { display:flex; flex-direction:column; gap:4px; margin-top:4px; } .oe-why .po-in { margin:0; font-size:13px; padding:4px 6px; }
@@ -729,7 +731,8 @@
       <tbody id="oe_rows"></tbody>
     </table></div>
     <div class="bar" style="margin:10px 0 0"><button type="button" id="oe_add">+ Add item</button>
-      <button type="button" id="oe_cxall" title="Cancel every item not sent yet (asks why)">✕ Cancel whole order</button><span class="hint" id="oe_changes"></span>
+      <button type="button" id="oe_cxall" title="Cancel every item not sent yet (asks why)">✕ Cancel whole order</button>
+      <button type="button" id="oe_delall" style="color:var(--bad)" title="Delete every row of this order from Order_Log, and their Out rows from In/Out (shows what goes, asks first)">🗑 Delete whole order</button><span class="hint" id="oe_changes"></span>
       <span style="flex:1"></span><button type="button" id="oe_close">Close</button><button type="button" class="primary" id="oe_save">Save to Order_Log</button></div>
     <div class="oe-note"><label for="oe_note">Note (why)</label>
       <input id="oe_note" class="po-in" autocomplete="off" maxlength="300" placeholder="e.g. client revised the PO by mail">
@@ -743,12 +746,22 @@
       <div class="bar" style="margin:10px 0 0;justify-content:flex-end"><button type="button" id="oe_cxback">Back</button>
         <button type="button" class="primary" id="oe_cxgo" style="background:var(--bad);border-color:var(--bad)">Cancel the order</button></div>
     </div>
+    <!-- Delete item / whole order (the user's decision of 2026-12-08): rows really deleted, a copy kept -->
+    <div class="card oe-cx-box" id="oe_delbox" hidden style="padding:10px 14px">
+      <b style="font-size:15px" id="oe_deltitle">Delete</b>
+      <div id="oe_delwhat" style="margin:6px 0"></div>
+      <div class="oe-cx-form"><label for="oe_delreason">Why</label><select id="oe_delreason" class="po-in"></select>
+        <label for="oe_delnote">Note</label><input id="oe_delnote" class="po-in" autocomplete="off" maxlength="150" placeholder="optional (needed for Other)"></div>
+      <div class="bar" style="margin:10px 0 0;justify-content:flex-end"><button type="button" id="oe_delback">Back</button>
+        <button type="button" class="primary" id="oe_delgo" style="background:var(--bad);border-color:var(--bad)">Delete</button></div>
+    </div>
     <p class="hint" id="oe_hint">Only what you change is written. The sheet checks each row first: if someone changed it in the meantime,
-      nothing is saved and the latest data is shown. Nothing is deleted: a cancelled item stays in Order_Log with
+      nothing is saved and the latest data is shown. Cancel keeps the row: a cancelled item stays in Order_Log with
       "CANCELLED by … on … · reason" in column O. <b>Cancel whole order</b> cancels every item not sent yet (a partly sent
       item keeps what was sent). Every Save is in Edit history, with Undo (an added item is undone by cancelling it).
       <b>+</b> under a row number adds an item there; Order_Log gets it after the order's last row (rows are never inserted in between,
-      so no other order moves).</p>
+      so no other order moves). <b>🗑 delete</b> really deletes the item's row from Order_Log and its Out rows from In/Out
+      (the stock comes back); you see the rows before anything goes, and a copy of each is kept in Edit history (no Undo).</p>
     <div class="panel-head" style="margin-top:6px"><h2 style="font-size:15px">Who changed this order</h2></div>
     <div class="card ed-card"><table class="ed-grid"><thead><tr><th>When</th><th>Who</th><th class="num">Row</th><th>SKU</th><th>Changed</th><th>Old value</th><th>New value</th><th>Result</th><th></th></tr></thead>
       <tbody id="oe_hist"></tbody></table></div>
@@ -7292,7 +7305,7 @@ async function oeLoad() {
     oe.lines = d.lines.map((l) => ({ ...l, cur: { sku: l.sku, part_number: l.part_number, description: l.description, make: l.make,
       qty: l.qty == null ? "" : String(l.qty), unit_price: l.unit_price == null ? "" : String(l.unit_price), cancel: l.cancelled } }));
     $("oe_customer").value = d.customer; $("oe_po").value = d.po_number;
-    $("oe_note").value = ""; $("oe_cxbox").hidden = true;
+    $("oe_note").value = ""; $("oe_cxbox").hidden = true; $("oe_delbox").hidden = true;
     oe.info = oe.info || {};
     oeRender();
     oeInfo(d.lines.map((l) => l.sku));
@@ -7327,7 +7340,7 @@ function oeDraw() {
   $("oe_title").textContent = "Edit order " + d.order_number;
   $("oe_sub").innerHTML = `${fmtDate(d.order_date)}${d.enquiry_number ? " · " + esc(d.enquiry_number) : ""} · ${d.lines.length} item${d.lines.length === 1 ? "" : "s"} in Order_Log`;
   for (const id of ["oe_customer", "oe_po"]) $(id).disabled = !can;
-  $("oe_add").hidden = $("oe_save").hidden = !can;
+  $("oe_add").hidden = $("oe_save").hidden = $("oe_delall").hidden = !can;
   if (!can) oeMsg(esc(d.why_not) + " You can still see the order and who changed it.", "dup");
   const inp = (l, i, f, cls = "", ph = "") => `<input class="po-in${cls}${oeChanged(l, f) ? " chg" : ""}" data-oei="${i}" data-oef="${f}" ` +
     `value="${esc(l.cur[f])}"${!can || l.cur.cancel ? " disabled" : ""}${ph ? ` placeholder="${ph}"` : ""} autocomplete="off">`;
@@ -7343,6 +7356,7 @@ function oeDraw() {
       <td class="num">${l.sent ? num(l.sent) : ""}</td>
       <td><label title="${sentBlock ? `${num(l.sent)} already sent: change the qty to ${num(l.sent)} instead` : "Cancel this item: it stays in Order_Log marked CANCELLED, and is not sent or bought"}">
         <input type="checkbox" data-oecx="${i}"${l.cur.cancel ? " checked" : ""}${!can || sentBlock ? " disabled" : ""}> cancel</label>
+        ${can ? `<button type="button" class="oe-del" data-oedel="${l.row}" title="Delete this item: its row goes from Order_Log, and its Out rows from In/Out (shows what goes, asks first)">🗑 delete</button>` : ""}
         ${l.cur.cancel && !l.cancelled ? `<div class="oe-why"><select class="po-in" data-oecr="${i}"><option value="">Why? (choose)</option>${(d.cancel_reasons || []).map((r) =>
           `<option value="${esc(r.key)}"${l.cur.reason === r.key ? " selected" : ""}>${esc(r.label)}</option>`).join("")}</select>
           <input class="po-in" data-oecn="${i}" value="${esc(l.cur.cnote || "")}" placeholder="${l.cur.reason === "other" ? "note (needed)" : "note (optional)"}" maxlength="150" autocomplete="off"></div>` : ""}
@@ -7641,6 +7655,87 @@ $("oe_cxgo").addEventListener("click", async () => {
     }
   } catch (e) { if (oe === mine) oeMsg(esc(e.message), "err"); }
   finally { mine.busy = false; btn.disabled = false; btn.textContent = "Cancel the order"; }
+});
+// ---- Delete item / whole order (the user's decision of 2026-12-08): the rows are really deleted from Order_Log, and the
+// items' Out rows from In/Out (the stock comes back). The rows are shown first; exactly those go (or nothing). A copy is kept.
+async function oeDelOpen(rows, whole) {
+  if (!oe?.data || oe.busy) return;
+  if (oeBody().n && !confirm("Your other changes are not saved yet. Delete instead (they are dropped)?")) return;
+  $("oe_cxbox").hidden = true;
+  oe.del = { rows, whole, rid: newId(), p: null };
+  $("oe_deltitle").textContent = whole ? `Delete the whole order ${oe.data.order_number}` : "Delete this item";
+  $("oe_delwhat").innerHTML = `<span class="hint">Checking what would be deleted…</span>`;
+  $("oe_delreason").innerHTML = `<option value="">Why? (choose)</option>` + (oe.data.cancel_reasons || []).filter((r) => !whole || r.whole_order)
+    .map((r) => `<option value="${esc(r.key)}">${esc(r.label)}</option>`).join("");
+  $("oe_delnote").value = ""; $("oe_delgo").disabled = true;
+  $("oe_delbox").hidden = false; $("oe_delbox").scrollIntoView({ block: "nearest" });
+  await oeDelPreview();
+}
+async function oeDelPreview() {
+  const mine = oe, d = oe?.del;
+  if (!d) return;
+  try {
+    const p = await api("/orders/delete/preview", jsonPost({ order_number: oe.data.order_number, rows: d.rows, whole: d.whole }));
+    if (oe !== mine || oe.del !== d) return;
+    d.p = p; oeDelRender();
+  } catch (e) { if (oe === mine) $("oe_delwhat").innerHTML = `<span style="color:var(--bad)">${esc(e.message)}</span>`; }
+}
+function oeDelRender() {
+  const p = oe.del.p, bad = p.problems.length || !p.can_delete;
+  const items = p.items.map((i) => `<tr><td class="num">${i.row}</td><td><b>${esc(i.sku)}</b></td><td>${esc(i.description || i.part_number)}</td>
+    <td class="num">${num(i.qty)}</td><td class="num">${i.unit_price == null ? "" : "₹" + num(i.unit_price)}</td><td class="sup">${esc(i.status)}</td></tr>`).join("");
+  const outs = p.out_rows.map((o) => `<tr><td class="num">${o.row}</td><td>${esc(o.date)}</td><td><b>${esc(o.sku)}</b></td><td class="num">${num(o.qty)}</td>
+    <td>${esc(o.po)}</td><td>${esc(o.party)}</td><td class="sup">${esc(o.how)}${o.counted !== o.qty ? ` (${num(o.counted)} of it for this order)` : ""}</td></tr>`).join("");
+  $("oe_delwhat").innerHTML =
+    `<div><b>Order_Log: ${p.items.length} row${p.items.length === 1 ? "" : "s"} deleted</b>${!p.whole && !p.remaining ? " (the last item: the order goes)" : ""}</div>
+     <table class="oe-delt"><thead><tr><th class="num">Row</th><th>SKU</th><th>Description</th><th class="num">Qty</th><th class="num">Price</th><th></th></tr></thead><tbody>${items}</tbody></table>` +
+    (p.out_rows.length
+      ? `<div><b>In/Out (Manual)1: ${p.out_rows.length} Out row${p.out_rows.length === 1 ? "" : "s"} deleted</b> (what was sent for ${p.items.length === 1 ? "this item" : "these items"})</div>
+         <table class="oe-delt"><thead><tr><th class="num">Row</th><th>Date</th><th>SKU</th><th class="num">Qty</th><th>PO</th><th>Client</th><th>Found by</th></tr></thead><tbody>${outs}</tbody></table>
+         <div><b>Stock comes back:</b> ${p.stock_back.map((s) => `${esc(s.sku)} +${num(s.qty)}`).join(", ")}</div>`
+      : `<div>Nothing was sent for ${p.items.length === 1 ? "this item" : "these items"}: no In/Out row is deleted.</div>`) +
+    (p.problems.length ? `<div style="color:var(--bad);margin-top:6px"><b>Can't delete:</b><br>${p.problems.map(esc).join("<br>")}</div>` : "") +
+    (!p.can_delete ? `<div style="color:var(--bad);margin-top:6px">${esc(p.why_not)}</div>` : "") +
+    `<div class="hint" style="margin-top:6px">The rows are really deleted from the sheets (the rows under them move up). A copy of each is kept: Edit history shows what was deleted, by whom and why. There is no Undo.</div>`;
+  $("oe_delgo").disabled = !!bad;
+}
+$("oe_delall").addEventListener("click", () => oeDelOpen([], true));
+$("oe_rows").addEventListener("click", (e) => {
+  const b = e.target.closest("button[data-oedel]");
+  if (b) oeDelOpen([+b.dataset.oedel], false);
+});
+$("oe_delback").addEventListener("click", () => { $("oe_delbox").hidden = true; if (oe) oe.del = null; });
+$("oe_delgo").addEventListener("click", async () => {
+  const d = oe?.del;
+  if (!d?.p || oe.busy) return;
+  const reason = $("oe_delreason").value, note = oeClean($("oe_delnote").value), p = d.p;
+  if (!reason) { oeMsg("Choose why it is deleted.", "err"); $("oe_delreason").focus(); return; }
+  if (reason === "other" && !note) { oeMsg("Write the reason in the note (you chose Other).", "err"); $("oe_delnote").focus(); return; }
+  const what = d.whole ? `the WHOLE order ${oe.data.order_number}` : p.items.map((i) => i.sku).join(", ") + ` from ${oe.data.order_number}`;
+  if (!confirm(`DELETE ${what}?\n\n• ${p.items.length} row${p.items.length === 1 ? "" : "s"} deleted from Order_Log` +
+      (p.out_rows.length ? `\n• ${p.out_rows.length} Out row${p.out_rows.length === 1 ? "" : "s"} deleted from In/Out (stock comes back: ${p.stock_back.map((s) => `${s.sku} +${num(s.qty)}`).join(", ")})` : "") +
+      `\n\nThe rows are really deleted from the sheets (no Undo; a copy is kept in Edit history). Delete?`)) return;
+  const btn = $("oe_delgo"), mine = oe;
+  mine.busy = true; btn.disabled = true; btn.textContent = "Deleting…"; oeMsg("");
+  let closeAfter = false;
+  try {
+    const r = await poFetch("/orders/delete", jsonPost({ order_number: oe.data.order_number, rows: d.rows, whole: d.whole, request_id: d.rid,
+      reason, note, out_rows: p.out_rows.map((o) => o.row), confirm_rows: p.items.map((i) => i.row) }));
+    if (oe !== mine) return;
+    const det = r.data.detail, code = det && det.code;
+    if (r.ok) {
+      const msg = r.data.already ? "✓ This was already deleted." : `✓ Deleted: ${r.data.order_rows} row${r.data.order_rows === 1 ? "" : "s"} from Order_Log` +
+        (r.data.out_rows ? `, ${r.data.out_rows} Out row${r.data.out_rows === 1 ? "" : "s"} from In/Out` : "") + ".";
+      oeAfterSave();
+      if (d.whole || !p.remaining) { closeAfter = true; oeClose(true); alert(`${msg}\n\n${p.items.length === 1 && !d.whole ? "That was the last item: " : ""}Order ${p.order_number} is no longer in Order_Log.`); return; }
+      oe.rid = newId(); await oeLoad(); oeMsg(esc(msg), "ok");
+    } else {
+      if (code !== "no_answer") d.rid = newId();   // no answer: Delete again with the same id never deletes twice
+      if (code === "changed") await oeDelPreview();
+      oeMsg(esc(detailText(det) || "HTTP " + r.status), "err");
+    }
+  } catch (e) { if (oe === mine) oeMsg(esc(e.message), "err"); }
+  finally { mine.busy = false; if (!closeAfter) { btn.disabled = !d.p || !!d.p.problems.length; btn.textContent = "Delete"; } }
 });
 // "Edit" buttons anywhere (Picklist, Orders Dashboard, Punch Order, Edit history) and Undo buttons
 document.addEventListener("click", async (e) => {
