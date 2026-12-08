@@ -8373,13 +8373,16 @@ function rtRenderList() {
       : r.maybe_written ? `<span class="chip bad">No answer from the sheet</span><div class="sup">Press Received again: it can't be written twice.</div>`
       : r.in_progress ? `<span class="chip blue">Being received…</span><div class="sup">The In rows are being written. If this stays, press Received again (never written twice).</div>`
       : `<span class="chip dym">🚚 In transit</span>` + (r.error ? `<div class="sup" style="color:var(--bad)">Last try: ${esc(r.error)}</div>` : "");
+    const repd = r.replacements_sent ? `<div style="margin-top:4px"><span class="chip ok">⟳ Replacement sent${r.replacements_sent > 1 ? ` ×${r.replacements_sent}` : ""}</span></div>` : "";
     const acts = (["transit", "receiving"].includes(r.status) ? `<button class="primary" data-rtrecv="${r.id}">Received</button> ` : "") +
       (r.status === "transit" ? `<button data-rtcancel="${r.id}">Cancel</button> ` : "") +
-      (r.status !== "cancelled" ? `<button data-rtrep="${r.id}" title="Send the client replacement items for this return">Create replacement ›</button>` : "");
+      (r.status !== "cancelled" ? (r.replacements_sent
+        ? `<button data-rtrep="${r.id}" title="A replacement was already sent for this return: this sends ANOTHER one">Another replacement ›</button>`
+        : `<button data-rtrep="${r.id}" title="Send the client replacement items for this return">Create replacement ›</button>`) : "");
     const items = r.items.map((it) => `<div><b>${esc(it.sku)}</b> × ${num(it.qty)} <span class="hint">${esc(it.reason_text)}${it.note ? ": " + esc(it.note) : ""}</span></div>`).join("");
     return `<tr><td style="white-space:nowrap">${fmtDate(r.created_at)} ${timeOf(r.created_at)}<div class="sup">${esc(r.created_by)}</div></td>
       <td><b>${esc(r.order_number)}</b><div class="sup">${esc(r.po_number)}</div></td><td>${esc(r.customer)}</td>
-      <td>${items}${r.transport || r.lr_no ? `<div class="sup">🚚 ${r.transport ? esc(r.transport) : ""}${r.transport && r.lr_no ? " · " : ""}${r.lr_no ? "LR " + esc(r.lr_no) : ""}</div>` : ""}${r.note ? `<div class="sup">${esc(r.note)}</div>` : ""}</td><td class="num">${rs(r.value)}</td><td>${st}</td>
+      <td>${items}${r.transport || r.lr_no ? `<div class="sup">🚚 ${r.transport ? esc(r.transport) : ""}${r.transport && r.lr_no ? " · " : ""}${r.lr_no ? "LR " + esc(r.lr_no) : ""}</div>` : ""}${r.note ? `<div class="sup">${esc(r.note)}</div>` : ""}</td><td class="num">${rs(r.value)}</td><td>${st}${repd}</td>
       <td style="white-space:nowrap">${acts}</td></tr>`;
   }).join("") || `<tr><td colspan="7" class="hint">No returns here.</td></tr>`;
 }
@@ -8463,13 +8466,17 @@ async function rpLoad(order, ret) {
   finally { $("rp_fetch").disabled = false; }
   rpRender();
 }
+// the replacements already sent for the return this one is made from
+const rpSentFor = () => rp && rpRet ? rp.replacements.filter((x) => x.status === "sent" && x.return_id === rpRet.id) : [];
 function rpRender() {
   const on = !!rp;
   $("rp_head").hidden = $("rp_form").hidden = !on;
   if (!on) return;
   $("rp_head").innerHTML = rrHead(rp);
   $("rp_from").innerHTML = rpRet ? `For the return saved ${fmtDate(rpRet.created_at)} (${rpRet.items.map((it) => `${esc(it.sku)} × ${num(it.qty)} ${esc(it.reason_text)}`).join(", ")}):
-      change the SKU with <b>change</b> if the right part is another item.`
+      change the SKU with <b>change</b> if the right part is another item.` + (rpSentFor().length ? `<div class="warn" style="margin-top:6px">⚠ A replacement
+      for this return was ALREADY SENT: ${rpSentFor().map((x) => `${fmtDate(x.rep_date)}, ${x.items.map((it) => `${esc(it.sku)} × ${num(it.qty)}`).join(", ")}
+      (Out rows ${rrRows(x)})`).join("; ")}. Send this only if the client needs more.</div>` : "")
     : "The order's items: type the quantity to send for each item that goes again; <b>change</b> sends another item instead (the right part).";
   $("rp_rows").innerHTML = rpLines.map((l, i) => `<tr${rpChange === i ? ' style="background:var(--soft)"' : ""}><td>${i + 1}</td>
     <td style="white-space:nowrap"><b>${esc(l.sku)}</b> <button data-rpchg="${i}" style="padding:1px 8px;font-size:12px" title="Send another item instead">change</button></td>
@@ -8541,11 +8548,13 @@ $("rp_save").addEventListener("click", async () => {
   if (probs.length) { rrMsg("rp_msg", probs.map(esc).join("<br>"), "err"); return; }
   const items = going.map((l) => ({ sku: l.sku, was_sku: l.was_sku && l.was_sku !== l.sku ? l.was_sku : "", qty: Number(cleanNum(l.qty)),
     unit_price: String(l.unit_price).trim() === "" ? null : Number(cleanNum(l.unit_price)), note: (l.note || "").trim() }));
+  const before = rpSentFor();
+  const twice = before.length ? `⚠ A REPLACEMENT FOR THIS RETURN WAS ALREADY SENT (${before.map((x) => `${fmtDate(x.rep_date)}: ${x.items.map((it) => `${it.sku} × ${it.qty}`).join(", ")}`).join("; ")}).\nThis sends the items AGAIN.\n\n` : "";
   const short = rpShort();
   const warn = short.length ? `\n\n⚠ NOT ENOUGH STOCK:\n${short.map((x) => x.st == null ? `${x.sku}: sending ${x.q}, no stock figure in IMS`
     : `${x.sku}: sending ${x.q}, live stock ${x.st} → stock goes to ${x.st - x.q}`).join("\n")}\nSend anyway (the item is bought / arrives after)?` : "";
-  if (!confirm(`Send this replacement for ${rp.order_number}?\n\n${items.map((it) => `${it.sku} × ${it.qty}${it.was_sku ? ` (instead of ${it.was_sku})` : ""}`).join("\n")}\n\n` +
-      `${items.length} Out row${items.length === 1 ? "" : "s"} go to In/Out (Manual)1 with P.O. NUMBER REPLACE-${rp.order_number}.` + warn)) return;
+  if (!confirm(twice + `Send this replacement for ${rp.order_number}?\n\n${items.map((it) => `${it.sku} × ${it.qty}${it.was_sku ? ` (instead of ${it.was_sku})` : ""}`).join("\n")}\n\n` +
+      `${items.length} Out row${items.length === 1 ? " goes" : "s go"} to In/Out (Manual)1 with P.O. NUMBER REPLACE-${rp.order_number}.` + warn)) return;
   const btn = $("rp_save"); btn.disabled = true; btn.textContent = "Sending…";
   try {
     const d = await api("/replacements", jsonPost({ request_id: rpRid, order_number: rp.order_number, return_id: rpRet ? rpRet.id : null, items,

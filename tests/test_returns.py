@@ -126,6 +126,7 @@ def test_replacement_out_rows(data):
     ae1 = rows_of(data)["AE1"]["sheet_row"]
     ret = rt.save_return(data, {"order_number": "AEE/ORD/1", "request_id": rid(),
                                 "items": [{"sheet_row": ae1, "qty": 2, "reason": "wrong_part"}]}, "ramesh")["return"]
+    assert rt.list_returns(data)[0]["replacements_sent"] == 0
     sheet = FakePickSheet()
     base = {"order_number": "AEE/ORD/1", "request_id": rid(), "return_id": ret["id"], "date": "2026-11-23",
             "note": "right part this time"}
@@ -146,6 +147,7 @@ def test_replacement_out_rows(data):
         ("sent", "REPLACE-AEE/ORD/1", ret["id"], 30000, "AE1")
     assert rt.save_replacement(data, sheet, {**base, "items": items}, "ramesh", TODAY)["already"] and len(sheet.calls) == 1
     assert rt.by_order(data, ["AEE/ORD/1"])["AEE/ORD/1"]["replacements"] == 1
+    assert rt.list_returns(data)[0]["replacements_sent"] == 1   # the Returns list warns before a second one
     assert rt.order_view(data, "AEE/ORD/1")["replacements"][0]["id"] == rep["id"]
 
 

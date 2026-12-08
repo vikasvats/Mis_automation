@@ -348,8 +348,12 @@ def list_returns(conn, status: str = "", q: str = "", limit: int = 100) -> list[
     rows = conn.execute(f"""SELECT * FROM order_returns {"WHERE " + " AND ".join(where) if where else ""}
                             ORDER BY (status IN ('transit', 'receiving')) DESC, id DESC LIMIT %s""",
                         (*args, max(1, min(limit, 300)))).fetchall()
+    # replacements already sent for each return (so a second one is never sent by mistake)
+    sent = {r["return_id"]: r["n"] for r in conn.execute(
+        """SELECT return_id, count(*) AS n FROM order_replacements WHERE status = 'sent' AND return_id = ANY(%s)
+           GROUP BY return_id""", ([r["id"] for r in rows],)).fetchall()}
     conn.commit()
-    return [ret_out(r) for r in rows]
+    return [ret_out(r) | {"replacements_sent": sent.get(r["id"], 0)} for r in rows]
 
 
 # ---------------------------------------------------------------------------------------------------- replacements
