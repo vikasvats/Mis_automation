@@ -305,6 +305,8 @@ class ReturnSaveIn(BaseModel):
     request_id: str = Field(min_length=30, max_length=40)
     order_number: str = Field(min_length=1, max_length=60)
     items: list[ReturnItemIn] = Field(min_length=1, max_length=100)
+    transport: str = Field(default="", max_length=100)
+    lr_no: str = Field(default="", max_length=60)
     note: str = Field(default="", max_length=300)
 
 

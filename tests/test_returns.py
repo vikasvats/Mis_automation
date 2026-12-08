@@ -216,11 +216,13 @@ def test_api_return_and_replacement(client, monkeypatch):
     v = c.get("/returns/order", params={"order": "AEE/ORD/1"}).json()
     ae1 = next(x for x in v["lines"] if x["sku"] == "AE1")["sheet_row"]
     assert c.get("/returns/order", params={"order": "AEE/ORD/404"}).status_code == 404
-    body = {"request_id": rid(), "order_number": "AEE/ORD/1", "items": [{"sheet_row": ae1, "qty": 2, "reason": "damaged"}]}
+    body = {"request_id": rid(), "order_number": "AEE/ORD/1", "items": [{"sheet_row": ae1, "qty": 2, "reason": "damaged"}],
+            "transport": "VRL", "lr_no": "LR-77", "note": "2 boxes"}
     bad = c.post("/returns", json={**body, "items": [{"sheet_row": ae1, "qty": 2, "reason": "nope"}]})
     assert bad.status_code == 422 and "reason" in bad.json()["detail"]
     r = c.post("/returns", json=body).json()["return"]
     assert r["status"] == "transit" and c.get("/returns").json()["returns"][0]["id"] == r["id"]
+    assert (r["transport"], r["lr_no"], r["note"]) == ("VRL", "LR-77", "2 boxes")   # the API passes all three on
     assert c.get("/returns", params={"status": "received"}).json()["returns"] == []
     got = c.post(f"/returns/{r['id']}/receive", json={"date": date.today().isoformat()}).json()
     assert got["return"]["status"] == "received" and c.lp.calls[0][1]["invoice_no"] == "RETURN-AEE/ORD/1"
