@@ -132,7 +132,8 @@ def preview(conn, order_number: str, want: list[int] | None, whole: bool, user: 
         hit = sorted({it.get("sku", "") for it in r["items"] if base_sku(it.get("sku", "")) in skus})
         if hit:
             problems.append(f"{', '.join(hit)} {'has' if len(hit) == 1 else 'have'} a return (RETURN-{num}, "
-                            f"{r['status']}): it can't be deleted while the return is open.")
+                            f"{r['status']}): an item with a return can't be deleted (cancel the return first, if it "
+                            "is not received yet).")
     for r in conn.execute("""SELECT id, items, status FROM order_replacements WHERE upper(order_number) = upper(%s)
                              AND status = 'sent'""", (num,)).fetchall():
         hit = sorted({it.get("was_sku") or it.get("sku", "") for it in r["items"]

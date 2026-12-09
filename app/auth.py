@@ -31,7 +31,9 @@ PH = PasswordHasher()                       # Argon2id, library defaults (memory
 COOKIE = "aee_session"
 MAX_FAILS, LOCK_MINUTES = 5, 15             # per account AND computer: a stranger can't lock you out of your own PC
 GLOBAL_MAX_FAILS = 20                       # per account from everywhere (many computers = an attack): locked for all
-IP_MAX_FAILS, IP_WINDOW_MINUTES = 30, 15    # per IP address, any usernames
+# per IP address, any usernames. 150 since moving day (2026-12-09): the whole office reaches app.aeeparts.in through
+# ONE internet address, so 30 could block every office login on a busy first day; the per-account limits stay.
+IP_MAX_FAILS, IP_WINDOW_MINUTES = 150, 15
 BAD_EVENTS = ["login_bad", "totp_bad"]
 RESET_EVENTS = ["login_ok", "unlocked", "password_reset"]   # wrong tries before these don't count any more
 PENDING_MINUTES = 10                        # password OK, two-step code / setup still to do
