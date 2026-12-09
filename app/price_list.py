@@ -270,9 +270,10 @@ def listing(conn, party: str = "", q: str = "", limit: int = 2000) -> dict[str, 
     pk = party_key(party or "")
     if pk:
         like = f"%{q.strip()}%" if q.strip() else "%"
-        rows = conn.execute("""SELECT l.*, p.part_number, p.description, p.extra->>'MAKE' AS make
+        rows = conn.execute("""SELECT l.*, p.part_number, p.description, p.extra->>'MAKE' AS make, s.closing_stock AS stock
                                FROM price_list l LEFT JOIN LATERAL (SELECT part_number, description, extra FROM products
                                  WHERE upper(sku) = l.sku ORDER BY is_active DESC, id DESC LIMIT 1) p ON true
+                               LEFT JOIN product_stock s ON s.sku = l.sku
                                WHERE l.party_key = %s AND (l.sku ILIKE %s OR l.client_part ILIKE %s OR p.part_number ILIKE %s
                                  OR p.description ILIKE %s) ORDER BY l.sku LIMIT %s""", (pk, like, like, like, like, limit)).fetchall()
     log = conn.execute("""SELECT at, username, sku, old_rate, new_rate, source FROM price_list_log WHERE party_key = %s
@@ -281,7 +282,7 @@ def listing(conn, party: str = "", q: str = "", limit: int = 2000) -> dict[str, 
     today = date.today()
     return {"clients": [{"party": c["party"], "items": c["items"], "updated_at": c["updated_at"].astimezone().isoformat()} for c in clients],
             "rows": [{"sku": r["sku"], "client_part": r["client_part"], "rate": _n(r["rate"]), "part_number": r["part_number"] or "",
-                      "description": r["description"] or "", "make": r["make"] or "",
+                      "description": r["description"] or "", "make": r["make"] or "", "stock": _n(r["stock"]),
                       "valid_until": r["valid_until"].isoformat() if r["valid_until"] else None,
                       "expired": r["valid_until"] is not None and r["valid_until"] < today, "source": r["source"],
                       "updated_by": r["updated_by"], "updated_at": r["updated_at"].astimezone().isoformat()} for r in rows],

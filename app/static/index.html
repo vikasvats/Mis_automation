@@ -2381,14 +2381,14 @@ $("bulkrows").addEventListener("keydown", (e) => {
 });
 
 $("copy").addEventListener("click", async () => {
-  const head = ["Searched", "SKU CODE", "PART NO.", "REPL. NO.", "SIZE", "MODEL", "DESCRIPTION", "MAKE", "Qty", "Rate", "Amount", "UOM", "Location", "Status"];
+  const head = ["Searched", "SKU CODE", "PART NO.", "REPL. NO.", "SIZE", "MODEL", "DESCRIPTION", "MAKE", "Qty", "Rate", "Amount", "UOM", "Location", "Status", "Current stock"];
   const clean = (v) => String(v ?? "").replace(/[\t\n\r]+/g, " ");
   const rows = bulk.filter((l) => l.status !== "empty").map((l) => {
     const p = l.pick != null ? l.results[l.pick] : null, x = (p && p.extra) || {};
     const status = p ? (l.manual ? "Set by hand" : l.status === "found" ? "Found" : "Chosen")
       : (l.status === "not_found" ? "Not found" : l.status === "added" ? "Added - choose" : "Not chosen yet");
     return [l.shown || l.typed || l.query, p?.sku, p?.part_number, x["REPL. NO."], x["SIZE"], x["MODEL"], p?.description, x["MAKE"], l.qty, l.rate,
-      bulkAmount(l), p?.unit, x["LOCATION"], status].map(clean).join("\t");
+      bulkAmount(l), p?.unit, x["LOCATION"], status, p?.stock].map(clean).join("\t");
   });
   const tsv = [head.join("\t"), ...rows].join("\n");
   if (await copyText(tsv)) $("copy").textContent = "Copied ✓ paste into Excel";
@@ -2788,13 +2788,13 @@ $("invrows").addEventListener("keydown", (e) => {
 $("invcopy").addEventListener("click", async () => {
   const d = inv.document, clean = (v) => String(v ?? "").replace(/[\t\n\r]+/g, " ");
   const head = ["Company", "Document No.", "Date", "Their GSTIN", "Part No. (document)", "Client Code", "Description (document)", "Qty", "Unit", "Rate", "Amount",
-    "SKU CODE", "PART NO.", "DESCRIPTION", "MAKE", "UOM", "Location", "Status"];
+    "SKU CODE", "PART NO.", "DESCRIPTION", "MAKE", "UOM", "Location", "Status", "Current stock"];
   const rows = inv.lines.map((l) => {
     const it = l.invoice, p = l.pick != null ? l.results[l.pick] : null, x = (p && p.extra) || {};
     const status = p ? (l.manual ? "Set by hand" : l.status === "found" ? "Found" : "Chosen") :
       (l.status === "not_found" ? "Not found" : l.status === "added" ? "Added - choose" : "Not exact - choose");
     return [d.company_name, d.invoice_number, d.invoice_date, d.supplier_gstin, it.part_number, it.client_code, it.description, it.quantity, it.unit, it.rate, it.amount,
-      p?.sku, p?.part_number, p?.description, x["MAKE"], p?.unit, x["LOCATION"], status].map(clean).join("\t");
+      p?.sku, p?.part_number, p?.description, x["MAKE"], p?.unit, x["LOCATION"], status, p?.stock].map(clean).join("\t");
   });
   $("invcopy").textContent = (await copyText([head.join("\t"), ...rows].join("\n"))) ? "Copied ✓ paste into Excel" : "Copy blocked by the browser";
   setTimeout(() => ($("invcopy").textContent = "Copy results for Excel"), 2500);
@@ -8916,9 +8916,9 @@ $("pl_rows").addEventListener("click", async (e) => {
 });
 $("pl_copy").addEventListener("click", async () => {
   if (!plData || !plData.rows.length) return;
-  const head = ["SKU", "Our part no.", "Description", "Client part no.", "Rate", "Valid until"];
+  const head = ["SKU", "Our part no.", "Description", "Client part no.", "Rate", "Valid until", "Current stock"];
   const clean = (v) => String(v ?? "").replace(/[\t\n\r]+/g, " ");
-  const tsv = [head, ...plData.rows.map((r) => [r.sku, r.part_number, r.description, r.client_part, r.rate, r.valid_until || ""])].map((r) => r.map(clean).join("\t")).join("\n");
+  const tsv = [head, ...plData.rows.map((r) => [r.sku, r.part_number, r.description, r.client_part, r.rate, r.valid_until || "", r.stock])].map((r) => r.map(clean).join("\t")).join("\n");
   $("pl_copy").textContent = (await copyText(tsv)) ? "Copied ✓" : "Copy blocked";
   setTimeout(() => ($("pl_copy").textContent = "Copy for Excel"), 2000);
 });
