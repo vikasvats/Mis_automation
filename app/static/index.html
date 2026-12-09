@@ -352,6 +352,7 @@
                background-repeat:no-repeat; background-position:right 10px center; }
   .msg.ok { border-color:var(--ok-line); background:var(--ok-bg); color:var(--ok); }
   .msg.dup { border-color:var(--warn-line); background:var(--warn-bg); color:var(--warn); }
+  :root[data-ui] button.primary.danger, button.primary.danger { background:var(--bad); border-color:var(--bad); color:#fff; }
   .msg .bar { margin:10px 0 0; }
   .x { padding:4px 9px; color:var(--bad); }
   h2 { font-size:16px; margin:28px 0 8px; }
@@ -657,6 +658,30 @@
   <div id="price_msg" class="msg" hidden></div>
   <div class="bar" style="margin:14px 0 0;justify-content:flex-end"><button type="button" id="price_cancel">Cancel</button><button class="primary" id="price_save">Save to In/Out</button></div>
   <div class="hint" style="margin-top:8px">Only the items saved at ₹0 are listed. Leave a box empty to keep that item at ₹0 for now. Written to column N (Unit Price) of those rows in In/Out (Manual)1, with your name in the Edit history (Undo is there).</div>
+</form></dialog>
+<!-- Edit / Delete a local purchase (the user's decision of 2026-12-09): In/Out (Manual)1 rows, via the Local Purchase form's script -->
+<dialog id="pedlg" style="max-width:1000px;width:calc(100vw - 32px)"><form id="peform">
+  <div class="bar" style="margin:0"><b style="font-size:16px" id="pe_head">Edit purchase</b><span style="flex:1"></span>
+    <button type="button" id="pe_close">Close</button></div>
+  <div class="hint" id="pe_what" style="margin-top:6px"></div>
+  <div id="pe_block" class="msg err" hidden></div>
+  <div id="pe_edithead" class="po-head" style="margin:10px 0 6px">
+    <div><label for="pe_party">Party (supplier)</label><input id="pe_party" class="po-in" list="pe_parties" autocomplete="off"><datalist id="pe_parties"></datalist></div>
+    <div><label for="pe_inv">Invoice no.</label><input id="pe_inv" class="po-in" autocomplete="off" maxlength="60"></div>
+    <div><label for="pe_date">Invoice date</label><input id="pe_date" class="po-in" type="date"></div>
+  </div>
+  <table style="margin-top:6px"><thead id="pe_thead"></thead><tbody id="pe_rows"></tbody></table>
+  <div id="pe_delwhy" class="bar" style="margin:10px 0 0;gap:8px;flex-wrap:wrap" hidden>
+    <label for="pe_reason" style="margin:0">Why</label>
+    <select id="pe_reason" class="po-in" style="width:auto"><option value="">Choose…</option><option value="twice">Entered twice</option>
+      <option value="mistake">Entered by mistake (wrong supplier / items)</option><option value="not_received">The goods did not come</option>
+      <option value="other">Other (write it)</option></select>
+    <input id="pe_dnote" class="po-in" style="max-width:360px" maxlength="150" autocomplete="off" placeholder="Note (needed for Other)">
+  </div>
+  <div id="pe_enotebar" class="bar" style="margin:10px 0 0"><input id="pe_enote" class="po-in" style="max-width:420px" maxlength="150" autocomplete="off" placeholder="Note for Edit history (optional): why it is changed"></div>
+  <div id="pe_msg" class="msg" hidden></div>
+  <div class="bar" style="margin:14px 0 0;justify-content:flex-end"><button type="button" id="pe_cancel">Cancel</button><button class="primary" id="pe_save">Save to In/Out</button></div>
+  <div class="hint" style="margin-top:8px" id="pe_foot"></div>
 </form></dialog>
 <!-- BOM: a new BOM, or a change to one (child items + quantity per 1 BOM product); pasted into the BOM sheet afterwards -->
 <dialog id="bomdlg" style="max-width:980px;width:calc(100vw - 32px)"><form id="bomform">
@@ -1142,7 +1167,7 @@
   <!-- EDIT HISTORY: every cell changed from the platform in the Google Sheets (who, when, old -> new), with Undo -->
   <section id="tab-edits" hidden>
     <div class="bar" style="margin-top:14px">
-      <span class="seg" id="ed_tab"><button data-edt="" class="on">All</button><button data-edt="order">Orders</button><button data-edt="invoice">Invoice no.</button><button data-edt="price">Purchase price</button><button data-edt="bom">BOM sheet</button></span>
+      <span class="seg" id="ed_tab"><button data-edt="" class="on">All</button><button data-edt="order">Orders</button><button data-edt="invoice">Invoice no.</button><button data-edt="price">Purchase price</button><button data-edt="purchase">Purchases</button><button data-edt="bom">BOM sheet</button></span>
       <select id="ed_who" class="po-in" style="width:auto" title="Only what this person did"><option value="">Everyone</option></select>
       <select id="ed_days" class="po-in" style="width:auto"><option value="1">Today</option><option value="7">Last 7 days</option><option value="30">Last 30 days</option><option value="" selected>All time</option></select>
       <input id="ed_q" type="text" autocomplete="off" placeholder="Order no., party, SKU, name, or a value" style="margin:0;max-width:300px;padding:8px 10px;font-size:15px">
@@ -6688,10 +6713,12 @@ function renderLph() {
       (g.need_invoice ? `<span class="chip bad">invoice needed</span> <button data-lphinv="${i}" style="padding:2px 8px;font-size:13px" ` +
         `title="Type the supplier's invoice no.: written to In/Out column J of these rows">✎ Type invoice no.</button> ` : "") +
       (g.no_price ? `<span class="chip dym">price ₹0</span> <button data-lphprice="${i}" style="padding:2px 8px;font-size:13px" ` +
-        `title="Type the price of the items saved at ₹0: written to In/Out column N of those rows">✎ Type price</button>` : "");
+        `title="Type the price of the items saved at ₹0: written to In/Out column N of those rows">✎ Type price</button>` : "") +
+      (me.role !== "accounts" ? `<div style="margin-top:4px;display:flex;gap:6px"><button data-lphedit="${i}" style="padding:2px 8px;font-size:13px" title="Change the party, invoice no., date, or an item's SKU / qty / price (In/Out)">✎ Edit</button>` +
+        `<button data-lphdel="${i}" style="padding:2px 8px;font-size:13px" title="Delete items or the whole purchase from In/Out (a copy is kept)">🗑 Delete</button></div>` : "");
     let html = `<tr class="rec${open ? " open" : ""}" data-lph="${i}" title="Click to see the items"><td><span class="caret">${open ? "▾" : "▸"}</span> ${g.date ? fmtDate(g.date) : esc(g.date_text)}</td>
       <td><b>${esc(g.party)}</b></td><td>${esc(g.invoice) || "–"}</td><td class="num">${g.items.length}</td><td class="num">${num(g.qty)}</td>
-      <td class="num">${g.value ? rs(g.value) : "–"}</td><td>${esc(g.rows)}</td><td>${chips}</td></tr>`;
+      <td class="num">${g.value ? rs(g.value) : "–"}</td><td>${esc(g.rows)}</td><td style="white-space:normal;max-width:340px">${chips}</td></tr>`;
     if (open) html += `<tr class="rec-detail"><td colspan="8"><div class="rec-box"><table>
       <thead><tr><th>Row</th><th>SKU</th><th>Part No.</th><th>Description</th><th>Make</th><th class="num">Qty</th><th class="num">Unit price</th><th class="num">Amount</th></tr></thead>
       <tbody>${g.items.map((it) => `<tr><td>${it.row}</td><td><b>${esc(it.sku)}</b></td><td>${esc(it.part_number)}</td><td class="desc">${esc(it.description)}</td>
@@ -6703,6 +6730,12 @@ function renderLph() {
 $("lph_rows").addEventListener("click", (e) => {
   const ib = e.target.closest("button[data-lphinv]");
   if (ib) { openInvoice(lphList[+ib.dataset.lphinv], (msg) => { $("lph_count").textContent = msg; setTimeout(loadLph, 1500); }); return; }
+  const eb = e.target.closest("button[data-lphedit],button[data-lphdel]");
+  if (eb) {
+    const g = lphList[+(eb.dataset.lphedit ?? eb.dataset.lphdel)];
+    openPurchaseChange(g, eb.dataset.lphedit != null ? "edit" : "delete", (msg) => { $("lph_count").textContent = msg; setTimeout(loadLph, 1500); });
+    return;
+  }
   const pb = e.target.closest("button[data-lphprice]");
   if (pb) { openPrice(lphList[+pb.dataset.lphprice], (msg) => { $("lph_count").textContent = msg; setTimeout(loadLph, 1500); }); return; }
   const tr = e.target.closest("tr[data-lph]");
@@ -9313,6 +9346,163 @@ $("priceform").addEventListener("submit", async (e) => {
     m.textContent = detailText(det) || "HTTP " + r.status; m.hidden = false;
   } catch (er) { m.className = "msg err"; m.textContent = er.message; m.hidden = false; }
   finally { btn.disabled = false; }
+});
+
+// ---- Edit / Delete a local purchase (the user's decisions of 2026-12-09): any staff, any date; not when marked
+// entered in Tally; stock that would go below 0 is shown in red but allowed. The window shows the purchase as In/Out
+// has it NOW (read again when opened) and sends back what it showed: anything different -> nothing is written.
+let pe = null;   // {mode, g, p (preview), rid, items: [{row, sku, qty, price, tick}], stockNew: {SKU: n}}
+const peNum = (t) => { const v = String(t ?? "").trim().replace(/[₹,\s]/g, ""); return v === "" ? null : Number(v); };
+function peWas(p) {
+  return { party: p.party, invoice: p.invoice, date_text: p.date_text,
+           items: p.items.map((i) => ({ row: i.row, sku: i.sku, qty: i.qty, unit_price: i.unit_price })) };
+}
+async function openPurchaseChange(g, mode, after) {
+  const dlg = $("pedlg");
+  pe = { mode, g, p: null, rid: newId(), after, items: [], stockNew: {} };
+  $("pe_head").textContent = mode === "edit" ? "Edit purchase" : "Delete from purchase";
+  $("pe_what").innerHTML = `<b>${esc(g.party)}</b> · ${g.date ? fmtDate(g.date) : esc(g.date_text || "")} · invoice ${esc(g.invoice || "–")} · In/Out rows ${esc(g.rows)}`;
+  $("pe_rows").innerHTML = `<tr><td class="hint">Reading the purchase…</td></tr>`; $("pe_thead").innerHTML = "";
+  for (const id of ["pe_block", "pe_msg"]) $(id).hidden = true;
+  $("pe_edithead").hidden = $("pe_enotebar").hidden = mode !== "edit";
+  $("pe_delwhy").hidden = mode !== "delete";
+  $("pe_reason").value = ""; $("pe_dnote").value = ""; $("pe_enote").value = "";
+  $("pe_save").textContent = mode === "edit" ? "Save to In/Out" : "Delete from In/Out";
+  $("pe_save").classList.toggle("danger", mode === "delete");
+  $("pe_save").disabled = true;
+  $("pe_foot").textContent = mode === "edit"
+    ? "Only what you change is written to In/Out (Manual)1 (B SKU, D date, E qty, J/L invoice no., K party, N price), each row checked first, with your name in the Edit history (Undo is there)."
+    : "The ticked rows are deleted from In/Out (Manual)1 (each checked first; nothing is deleted if one differs). A copy of every row is kept and the Edit history shows it.";
+  if (!dlg.open) dlg.showModal();
+  try {
+    const p = await api("/purchase/change/preview", jsonPost({ rows: g.items.map((i) => i.row) }));
+    if (pe?.g !== g) return;
+    pe.p = p;
+    pe.items = p.items.map((i) => ({ row: i.row, sku: i.sku, qty: i.qty, price: i.unit_price, tick: true }));
+    if (mode === "edit") {
+      $("pe_party").value = p.party; $("pe_inv").value = p.invoice; $("pe_date").value = p.date || ""; $("pe_date").max = todayISO_();
+      peParties();
+    }
+    if (!p.can_change) { $("pe_block").textContent = p.why_not; $("pe_block").hidden = false; }
+    $("pe_save").disabled = !p.can_change;
+    peRender();
+  } catch (e) { $("pe_rows").innerHTML = `<tr><td class="hint">Could not read the purchase: ${esc(e.message)}</td></tr>`; }
+}
+async function peParties() {
+  try {
+    const d = await api(`/purchase/parties?skus=${encodeURIComponent(pe.items.map((i) => i.sku).join(","))}`);
+    $("pe_parties").innerHTML = d.parties.map((x) => `<option value="${esc(x)}">`).join("");
+  } catch { /* typed by hand: the sheet's own dropdown checks it */ }
+}
+// stock per SKU after this change (now + what comes in - what goes)
+function peAfter() {
+  const st = { ...pe.p.stock, ...pe.stockNew }, delta = {};
+  const add = (sku, q) => { if (sku) delta[sku] = (delta[sku] || 0) + q; };
+  pe.p.items.forEach((o, j) => {
+    const n = pe.items[j];
+    if (pe.mode === "delete") { if (n.tick) add(o.sku.toUpperCase(), -o.qty); return; }
+    add(o.sku.toUpperCase(), -o.qty); add((n.sku || "").toUpperCase(), Number(n.qty) || 0);
+  });
+  return Object.entries(delta).filter(([, q]) => q).map(([sku, q]) => ({ sku, now: st[sku], after: st[sku] == null ? null : st[sku] + q, q }));
+}
+function peStockLine() {
+  const a = peAfter();
+  if (!a.length) return "";
+  return `<div class="hint" style="margin-top:6px">Stock after this: ` + a.map((x) =>
+    `<b>${esc(x.sku)}</b> ${x.now == null ? "?" : num(x.now)} → <span style="${x.after != null && x.after < 0 ? "color:var(--bad);font-weight:700" : ""}">${x.after == null ? "?" : num(x.after)}</span>` +
+    (x.after != null && x.after < 0 ? ` <span class="chip bad" title="More than the stock now: some of it was sent out already">below 0</span>` : "")).join(" · ") + `</div>`;
+}
+function peRender() {
+  const p = pe.p;
+  if (pe.mode === "edit") {
+    $("pe_thead").innerHTML = `<tr><th>Row</th><th>SKU</th><th>Part No. / Description</th><th class="num">Qty</th><th class="num">Unit price ₹</th><th class="num">Stock now</th></tr>`;
+    $("pe_rows").innerHTML = p.items.map((o, j) => { const n = pe.items[j]; return `<tr><td>${o.row}</td>
+      <td><input class="po-in${n.sku.toUpperCase() !== o.sku.toUpperCase() ? " check" : ""}" data-pes="${j}" value="${esc(n.sku)}" style="width:110px" autocomplete="off"></td>
+      <td class="desc">${esc(o.part_number)} · ${esc(o.description)}${n.sku.toUpperCase() !== o.sku.toUpperCase() ? `<div class="sup">was ${esc(o.sku)}: the sheet fills part no. / description for the new SKU</div>` : ""}</td>
+      <td class="num"><input class="po-in num" data-peq="${j}" value="${esc(n.qty ?? "")}" inputmode="decimal" style="width:80px;text-align:right" autocomplete="off"></td>
+      <td class="num"><input class="po-in num" data-pep="${j}" value="${esc(n.price ?? "")}" inputmode="decimal" style="width:100px;text-align:right" placeholder="0" autocomplete="off"></td>
+      <td class="num">${p.stock[o.sku.toUpperCase()] == null ? "–" : num(p.stock[o.sku.toUpperCase()])}</td></tr>`; }).join("") +
+      `<tr><td colspan="6" id="pe_stockline">${peStockLine()}</td></tr>`;
+  } else {
+    $("pe_thead").innerHTML = `<tr><th><input type="checkbox" id="pe_all" checked title="All items"></th><th>Row</th><th>SKU</th><th>Part No. / Description</th><th class="num">Qty</th><th class="num">Unit price</th><th class="num">Stock now</th></tr>`;
+    $("pe_rows").innerHTML = p.items.map((o, j) => `<tr><td><input type="checkbox" data-pet="${j}"${pe.items[j].tick ? " checked" : ""}></td><td>${o.row}</td><td><b>${esc(o.sku)}</b></td>
+      <td class="desc">${esc(o.part_number)} · ${esc(o.description)}</td><td class="num">${num(o.qty)}</td>
+      <td class="num">${o.unit_price != null ? rs(o.unit_price) : "–"}</td><td class="num">${p.stock[o.sku.toUpperCase()] == null ? "–" : num(p.stock[o.sku.toUpperCase()])}</td></tr>`).join("") +
+      `<tr><td colspan="7" id="pe_stockline">${peStockLine()}</td></tr>`;
+    $("pe_all").checked = pe.items.every((i) => i.tick);
+    const n = pe.items.filter((i) => i.tick).length;
+    $("pe_save").textContent = n === pe.items.length ? `Delete the whole purchase (${n} row${n === 1 ? "" : "s"})` : `Delete ${n} row${n === 1 ? "" : "s"} from In/Out`;
+  }
+}
+const peStockOnly = () => { const c = $("pe_stockline"); if (c) c.innerHTML = peStockLine(); };
+$("pe_rows").addEventListener("input", (e) => {
+  if (!pe?.p) return;
+  const t = e.target, d = t.dataset;
+  pe.rid = newId();   // what is written changed
+  if (d.pes != null) { pe.items[+d.pes].sku = t.value.trim().toUpperCase(); peStockOnly(); }
+  if (d.peq != null) { pe.items[+d.peq].qty = peNum(t.value); peStockOnly(); }
+  if (d.pep != null) pe.items[+d.pep].price = peNum(t.value);
+});
+$("pe_rows").addEventListener("change", async (e) => {
+  const t = e.target, d = t.dataset;
+  if (d.pet != null) { pe.items[+d.pet].tick = t.checked; pe.rid = newId(); peRender(); return; }
+  if (d.pes != null) {   // a new SKU: its stock (for the "after" line) and the description note
+    const sku = t.value.trim().toUpperCase();
+    if (sku && !(sku in pe.p.stock) && !(sku in pe.stockNew)) {
+      try { const r = await api("/products/stock", jsonPost({ skus: [sku] })); pe.stockNew[sku] = r.stock[sku] ?? null; } catch { /* shown as ? */ }
+    }
+    peRender();
+  }
+});
+$("pedlg").addEventListener("change", (e) => {
+  if (e.target.id === "pe_all" && pe?.p) { pe.items.forEach((i) => { i.tick = e.target.checked; }); pe.rid = newId(); peRender(); }
+});
+for (const id of ["pe_party", "pe_inv", "pe_date", "pe_reason", "pe_dnote", "pe_enote"]) $(id).addEventListener("input", () => { if (pe) pe.rid = newId(); });
+$("pe_close").addEventListener("click", () => $("pedlg").close());
+$("pe_cancel").addEventListener("click", () => $("pedlg").close());
+$("peform").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  if (!pe?.p || !pe.p.can_change) return;
+  const mine = pe, m = $("pe_msg"), btn = $("pe_save");
+  const bad = (t) => { m.className = "msg err"; m.textContent = t; m.hidden = false; };
+  const shown = mine.p.items.map((i) => i.row), was = peWas(mine.p);
+  let url, body, done;
+  if (mine.mode === "edit") {
+    const items = mine.p.items.map((o, j) => ({ row: o.row, sku: mine.items[j].sku, qty: mine.items[j].qty, unit_price: mine.items[j].price }));
+    for (const it of items) {
+      if (!it.sku) return bad(`Row ${it.row}: type the SKU.`);
+      if (!(it.qty > 0)) return bad(`Row ${it.row}: the qty must be more than 0 (to take an item out, use Delete).`);
+      if (it.unit_price != null && !(it.unit_price >= 0)) return bad(`Row ${it.row}: the price is not a number.`);
+    }
+    if (!$("pe_party").value.trim()) return bad("Choose the party.");
+    if (!$("pe_inv").value.trim() && mine.p.invoice) return bad('Type the invoice no. (or "NEED INVOICE").');
+    if (!$("pe_date").value) return bad("Choose the invoice date.");
+    body = { request_id: mine.rid, shown, was, party: $("pe_party").value.trim(), invoice_no: $("pe_inv").value.trim(),
+             date: $("pe_date").value, items, note: $("pe_enote").value.trim(), confirm_duplicate: !!mine.confirmDup };
+    url = "/purchase/edit"; done = (r) => `✓ Purchase changed in In/Out (${r.cells} cell${r.cells === 1 ? "" : "s"}).`;
+  } else {
+    const rows = mine.p.items.filter((o, j) => mine.items[j].tick).map((o) => o.row);
+    if (!rows.length) return bad("Tick the items to delete.");
+    if (!$("pe_reason").value) return bad("Choose why it is deleted.");
+    if ($("pe_reason").value === "other" && !$("pe_dnote").value.trim()) return bad("Write the reason in the note (you chose Other).");
+    const neg = peAfter().filter((x) => x.after != null && x.after < 0);
+    const what = rows.length === shown.length ? "the WHOLE purchase" : `${rows.length} of its ${shown.length} items`;
+    if (!confirm(`Delete ${what} from In/Out (Manual)1?` + (neg.length ? `\n\nStock goes below 0: ${neg.map((x) => `${x.sku} ${num(x.after)}`).join(", ")}.` : "") +
+                 "\n\nA copy is kept; it can't be undone from the platform.")) return;
+    body = { request_id: mine.rid, shown, was, rows, reason: $("pe_reason").value, note: $("pe_dnote").value.trim() };
+    url = "/purchase/delete"; done = (r) => r.already ? "✓ Already deleted." : `✓ ${r.rows} row${r.rows === 1 ? "" : "s"} deleted from In/Out.`;
+  }
+  btn.disabled = true; m.hidden = true;
+  try {
+    const r = await poFetch(url, jsonPost(body));
+    const det = r.data.detail, code = det && det.code;
+    if (r.ok) { $("pedlg").close(); pe = null; mine.after?.(done(r.data)); return; }
+    if (code === "duplicate_invoice") { mine.confirmDup = true; mine.rid = newId(); m.className = "msg dup"; m.textContent = detailText(det); m.hidden = false; return; }
+    if (code !== "no_answer") mine.rid = newId();
+    bad(detailText(det) || "HTTP " + r.status);
+    if (code === "changed") setTimeout(() => { if (pe === mine) openPurchaseChange(mine.g, mine.mode, mine.after); }, 2500);
+  } catch (er) { bad(er.message); }
+  finally { btn.disabled = !(pe?.p?.can_change); }
 });
 
 for (const fn of ["renderBulk", "renderInvoice", "renderLines", "renderImLines"]) {  // results that arrive later are saved too

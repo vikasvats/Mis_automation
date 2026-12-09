@@ -547,6 +547,52 @@ class UndoIn(BaseModel):
     request_id: str = Field(min_length=36, max_length=36)
 
 
+class PurchaseWasItem(BaseModel):
+    row: int
+    sku: str = Field(default="", max_length=40)
+    qty: float | None = None
+    unit_price: float | None = None
+
+
+class PurchaseWas(BaseModel):
+    party: str = Field(default="", max_length=200)
+    invoice: str = Field(default="", max_length=60)
+    date_text: str = Field(default="", max_length=40)
+    items: list[PurchaseWasItem] = Field(default_factory=list, max_length=100)
+
+
+class PurchasePreviewIn(BaseModel):
+    rows: list[int] = Field(min_length=1, max_length=100)
+
+
+class PurchaseEditItem(BaseModel):
+    row: int
+    sku: str = Field(min_length=1, max_length=40)
+    qty: float
+    unit_price: float | None = None
+
+
+class PurchaseEditIn(BaseModel):
+    request_id: str = Field(min_length=36, max_length=36)
+    shown: list[int] = Field(min_length=1, max_length=100)
+    was: PurchaseWas
+    party: str = Field(min_length=1, max_length=200)
+    invoice_no: str = Field(default="", max_length=60)   # blank only when it was blank
+    date: str = Field(min_length=10, max_length=10)
+    items: list[PurchaseEditItem] = Field(min_length=1, max_length=100)
+    note: str = Field(default="", max_length=150)
+    confirm_duplicate: bool = False
+
+
+class PurchaseDeleteIn(BaseModel):
+    request_id: str = Field(min_length=36, max_length=36)
+    shown: list[int] = Field(min_length=1, max_length=100)
+    was: PurchaseWas
+    rows: list[int] = Field(min_length=1, max_length=100)
+    reason: str = Field(default="", max_length=40)
+    note: str = Field(default="", max_length=150)
+
+
 def _edit_call(fn, refresh, on_changed=None):
     """Run an edit; EditError -> HTTP error (with its code). The sheet changed meanwhile -> read again right away, so
     the page shows the latest data; saved -> read again in the background (the copy is already updated)."""
@@ -662,6 +708,38 @@ def purchase_price_fill(body: PriceFillIn, request: Request) -> dict:
     sheet = _lp_sheet()
     return _edit_call(lambda conn: fill_price(conn, sheet, body.model_dump(), _user_of(request)),
                       _refresh_after_save, _sync_moves)
+
+
+@app.post("/purchase/change/preview")
+def purchase_change_preview(body: PurchasePreviewIn, request: Request) -> dict:
+    """Edit / Delete purchase: the purchase as In/Out has it now (every row), the stock of its items, and whether it
+    can be changed (not when marked entered in Tally). Read only."""
+    from app.purchase_edit import preview
+    from app.sheet_edit import EditError
+    try:
+        with connect() as conn:
+            return preview(conn, body.rows, _user_of(request))
+    except EditError as exc:
+        raise HTTPException(status_code=exc.status_code,
+                            detail={"message": str(exc), **exc.extra} if exc.extra else str(exc))
+
+
+@app.post("/purchase/edit")
+def purchase_edit(body: PurchaseEditIn, request: Request) -> dict:
+    """Edit purchase (the user's decision of 2026-12-09): party, invoice no., date, and per item SKU / qty / price,
+    written to In/Out (Manual)1 through the Local Purchase form's script, every row checked first."""
+    from app.purchase_edit import edit
+    sheet = _lp_sheet()
+    return _edit_call(lambda conn: edit(conn, sheet, body.model_dump(), _user_of(request)), _refresh_after_save, _sync_moves)
+
+
+@app.post("/purchase/delete")
+def purchase_delete(body: PurchaseDeleteIn, request: Request) -> dict:
+    """Delete items / the whole purchase (the user's decision of 2026-12-09): the In rows go from In/Out (Manual)1,
+    each checked first; a copy of every row is kept and Edit history shows it."""
+    from app.purchase_edit import delete
+    sheet = _lp_sheet()
+    return _edit_call(lambda conn: delete(conn, sheet, body.model_dump(), _user_of(request)), _refresh_after_save, _sync_moves)
 
 
 @app.get("/edits")

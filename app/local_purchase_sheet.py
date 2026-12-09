@@ -5,6 +5,7 @@ own "SAVE INVOICE TO IN/OUT MANUAL" button, with the same columns."""
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 import requests
@@ -80,7 +81,28 @@ class LocalPurchaseSheet:
                 raise LocalPurchaseSheetError(
                     "The Local Purchase form's script (LocalPurchaseApi.gs) must be updated before invoice numbers can be "
                     "typed from the platform: paste the new LocalPurchaseApi.gs and deploy a New version (same link).") from None
+            if re.search(r"Column [BD] of In/Out \(Manual\)1 is not changed from the platform", str(exc)):
+                raise LocalPurchaseSheetError(OLD_FOR_EDIT) from None
             raise
+
+    def delete_rows(self, request_id: str, rows: list[dict[str, Any]], check_only: bool = False) -> dict[str, Any]:
+        """DELETE whole In rows of In/Out (Manual)1 (Delete purchase): [{row, expect: {B, C, D, E, J, K}}], each checked
+        first; {"status": "ok", "rows"} or {"status": "changed", "mismatches"} (nothing deleted)."""
+        body = {"action": "delete_rows", "request_id": request_id, "rows": rows, "check_only": bool(check_only),
+                **({"token": self.token} if self.token else {})}
+        try:
+            return self._answer(requests.post(self.url, json=body, timeout=self.timeout))
+        except requests.RequestException as exc:
+            raise LocalPurchaseSheetNoAnswer(f"Could not reach {self.label[0].lower() + self.label[1:]}: {exc}") from None
+        except LocalPurchaseSheetError as exc:
+            if "unknown action" in str(exc).lower():
+                raise LocalPurchaseSheetError(OLD_FOR_EDIT) from None
+            raise
+
+
+OLD_FOR_EDIT = ("Nothing was changed: the Local Purchase form's script (LocalPurchaseApi.gs) is an older version, which "
+                "can't change the date or SKU of a purchase or delete its rows. Paste the new LocalPurchaseApi.gs and "
+                "deploy a New version (same link), then try again.")
 
 
 class LocalPurchaseSheetNoAnswer(LocalPurchaseSheetError):

@@ -131,6 +131,30 @@ def mark_received(conn) -> int:
     return len(done)
 
 
+def reopen_not_received(conn, skus: list[str]) -> int:
+    """Items the platform marked received (bought_how auto) whose In rows were deleted or lowered since (Edit / Delete
+    purchase): open again when the full quantity no longer came in. Returns how many."""
+    keys = sorted({s.upper() for s in skus if s})
+    if not keys:
+        return 0
+    auto = conn.execute("""SELECT id, sku, qty FROM purchase_requests WHERE status = 'bought' AND bought_how = 'auto'
+                           AND upper(sku) = ANY(%s)""", (keys,)).fetchall()
+    if not auto:
+        conn.commit()
+        return 0
+    rec = _received(conn, keys)
+    back = [r["id"] for r in auto if sum((g["used"] for g in rec.get(r["id"], [])), Decimal(0)) < r["qty"]]
+    conn.commit()
+    n = 0
+    with conn.transaction():
+        for i in back:   # not when the same order + SKU is open again already (one open item per order + SKU)
+            n += conn.execute("""UPDATE purchase_requests p SET status = 'open', bought_how = '', updated_at = now()
+                                 WHERE id = %s AND status = 'bought' AND NOT EXISTS (SELECT 1 FROM purchase_requests o
+                                   WHERE o.status = 'open' AND o.order_number = p.order_number AND o.sku = p.sku)""",
+                              (i,)).rowcount
+    return n
+
+
 def _order_need(conn) -> dict[tuple[str, str], dict[str, Any]]:
     """{(ORDER, SKU): {"short", "closed"}} for every open order line: what the order still has to get bought
     (still to send - free stock, as in the Picklist). An (order, SKU) not in it = everything was sent."""

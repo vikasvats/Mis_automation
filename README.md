@@ -236,6 +236,43 @@ Until then, Delete says which script is old and deletes nothing.
 
 `POST /orders/delete/preview` (read only) and `POST /orders/delete`.
 
+## Edit / Delete a local purchase (Local Purchase page)
+
+This was the user's decision of 2026-12-09. Every purchase in the **Local purchases** list (saved here or typed with the Local
+Purchase form) has **✎ Edit** and **🗑 Delete**. A purchase is the In rows of In/Out (Manual)1 for one supplier, one invoice and
+one date.
+
+- **Edit** changes the whole purchase's **party** (column K), **invoice no.** (J, or L when it was typed there) and **invoice date**
+  (D), and each item's **SKU** (B), **qty** (E) and **unit price** (N). Only the cells that change are written. Every change is in
+  Edit history, and **Undo** is there.
+- **Delete** removes the ticked items, or the whole purchase, from In/Out. It needs a reason: entered twice / by mistake / the goods
+  did not come / other. A copy of every row is kept in `deleted_rows`, and Edit history shows it. There is **no Undo**: enter the
+  purchase again.
+- **Who:** any staff or admin, any date. An Accounts login can't.
+- **Entered in Tally:** a purchase marked "entered in Tally" on the Accounts page can't be edited or deleted (Undo is blocked too).
+  Press Undo on the Accounts page first, and correct Tally.
+- **Stock below 0:** the window shows the stock after the change. Below 0 is shown in red but allowed, for example when the
+  purchase was entered twice.
+
+**Safety:** this works the same way as Delete item.
+- **You see the purchase first.** The window reads the purchase as In/Out has it now and sends back what it showed. If anything
+  changed in the meantime (a row added, changed or moved), nothing is written.
+- **The script checks every row first.** It checks the SKU, In, date, qty, invoice no. and party of every row. If any row differs,
+  nothing is written or deleted.
+- **Formulas are protected.** Delete is refused when the row under a deleted row has a formula that uses the row above.
+- **No double writes.** Pressing Save or Delete again after a lost answer never writes or deletes twice.
+- **No sheet read runs during a Delete.** The rows below move up exactly once in the platform's copies.
+- **The platform's own records follow.** Saved purchases (`local_purchase_entries`) keep only their remaining items. A Local purchase
+  item that the platform marked "received" opens again when its In rows are gone.
+
+**Before date / SKU edits and Delete work, update `apps_script/LocalPurchaseApi.gs`** in the Local Purchase Entry Form's Apps Script:
+paste the new file, then **Deploy → Manage deployments → Edit → Version: New version**. Its ping then says
+`features: ["edit", "edit_bd", "delete"]`. Until then:
+- party, invoice no., qty and price edits work;
+- date / SKU edits and Delete say the script is old and write nothing.
+
+`POST /purchase/change/preview` (read only), `POST /purchase/edit` and `POST /purchase/delete`.
+
 ## Return Order and Replacement Order
 
 These two tabs come after **Picklist** on the **Sales Order** page. **Recent orders punched here** has **Return ›** and

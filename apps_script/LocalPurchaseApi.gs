@@ -27,7 +27,15 @@
  *                            cancelled row (qty 0 + "CANCELLED (was 5) ..." in In/Out column Q). Each row is checked
  *                            first (SKU and the old value of every cell to change); if ANY row differs, NOTHING is
  *                            written. Only listed columns, never a formula, never a row deleted.
- *   GET  ?action=ping / options -> also "features": ["edit"]: this version can edit.
+ *                            Since 2026-12-09 (Edit purchase) also column B (SKU) and D (Date: "YYYY-MM-DD" or
+ *                            "dd/mm/yyyy", written as a date in the IMS sheet's time zone).
+ *   POST action=delete_rows -> DELETES whole "In" rows of In/Out (Manual)1 (Delete purchase, the user's decision of
+ *                            2026-12-09; the platform keeps a copy of every deleted row). Every row is checked first:
+ *                            column C must be In and K a party, and SKU, date, qty, J must be as the platform expects;
+ *                            if ANY row differs, NOTHING is deleted. Rows are deleted from the bottom up. Refused
+ *                            (nothing deleted) when the row under a deleted row has a formula using the row above.
+ *                            check_only: true -> everything is checked, nothing is deleted.
+ *   GET  ?action=ping / options -> also "features": ["edit", "edit_bd", "delete"]: what this version can do.
  *
  * Safety:
  *   - Same script lock as the form's own save button, so two saves never mix.
@@ -50,8 +58,8 @@ const LPAPI = {
   COL: { ts: 1, sku: 2, inout: 3, date: 4, qty: 5, invNo: 10, party: 11, price: 14 },
   // "edit": the columns that may change per tab (letters), which hold numbers, and the Status column (made if needed)
   EDIT: {
-    'In/Out (Manual)1': { cols: ['E', 'J', 'K', 'L', 'N', 'Q'], numbers: ['E', 'N'], status: 'Q' },
-    'IMPORT IN': { cols: ['E', 'G', 'M', 'N', 'O', 'S'], numbers: ['E', 'N', 'S'], status: null }
+    'In/Out (Manual)1': { cols: ['B', 'D', 'E', 'J', 'K', 'L', 'N', 'Q'], numbers: ['E', 'N'], dates: ['D'], upper: ['B'], status: 'Q' },
+    'IMPORT IN': { cols: ['E', 'G', 'M', 'N', 'O', 'S'], numbers: ['E', 'N', 'S'], dates: [], upper: [], status: null }
   },
   MAX_EDIT_ROWS: 300
 };
@@ -60,9 +68,9 @@ function doGet(e) {
   return LPAPI_respond_(function () {
     const p = (e && e.parameter) || {};
     LPAPI_checkToken_(p.token);
-    if (p.action === 'ping') return { status: 'ok', features: ['edit'] };
+    if (p.action === 'ping') return { status: 'ok', features: ['edit', 'edit_bd', 'delete'] };
     // k_checked: this version checks column K before writing (the platform only saves through such a version)
-    if (p.action === 'options') return { status: 'ok', parties: LPAPI_parties_(), k_checked: true, features: ['edit'] };
+    if (p.action === 'options') return { status: 'ok', parties: LPAPI_parties_(), k_checked: true, features: ['edit', 'edit_bd', 'delete'] };
     throw new Error('Unknown action.');
   });
 }
@@ -78,6 +86,7 @@ function doPost(e) {
     LPAPI_checkToken_(body.token);
     if (body.action === 'save') return LPAPI_save_(body);
     if (body.action === 'edit') return LPAPI_edit_(body);
+    if (body.action === 'delete_rows') return LPAPI_deleteRows_(body);
     throw new Error('Unknown action.');
   });
 }
@@ -100,8 +109,10 @@ function LPAPI_edit_(body) {
     const key = 'edit:' + requestId;
     const seen = props.getProperty(key);
     if (seen) return JSON.parse(seen).result;          // already done: same answer, nothing changed again
-    const sheet = SpreadsheetApp.openById(LPAPI.IMS_ID).getSheetByName(String(body.tab));
+    const book = SpreadsheetApp.openById(LPAPI.IMS_ID);
+    const sheet = book.getSheetByName(String(body.tab));
     if (!sheet) throw new Error('Tab "' + body.tab + '" was not found.');
+    const tz = book.getSpreadsheetTimeZone();
     const last = sheet.getLastRow();
     const statusCol = rule.status ? LPAPI_colIndex_(rule.status) : 0;
     const plan = [], mismatches = [];
@@ -127,7 +138,7 @@ function LPAPI_edit_(body) {
         const col = LPAPI_colIndex_(c);
         if (col <= have && formulas[col - 1]) throw new Error('Row ' + row + ' column ' + c + ' is a formula: not changed.');
         if (col === statusCol) needStatus = true;
-        plan.push({ row: row, col: col, old: col <= have ? raw[col - 1] : '', value: LPAPI_cellValue_(rule, c, set[c]) });
+        plan.push({ row: row, col: col, old: col <= have ? raw[col - 1] : '', value: LPAPI_cellValue_(rule, c, set[c], tz) });
       });
     });
     if (mismatches.length) return { status: 'changed', mismatches: mismatches.slice(0, 20) };
@@ -153,6 +164,86 @@ function LPAPI_edit_(body) {
   }
 }
 
+/* ---------- delete_rows: delete checked "In" rows of In/Out (Manual)1 (Delete purchase, 2026-12-09) ---------- */
+// body: {request_id, rows: [{row, expect: {B: "AE1", C: "In", D: "08/12/2026", E: 4, J: "INV/1", K: "SUPPLIER"}}], check_only}
+function LPAPI_deleteRows_(body) {
+  const requestId = String(body.request_id || '');
+  if (!/^[0-9a-fA-F-]{36}$/.test(requestId)) throw new Error('Missing request_id.');
+  const checkOnly = body.check_only === true;
+  const rows = body.rows;
+  if (!Array.isArray(rows) || !rows.length) throw new Error('Nothing to delete.');
+  if (rows.length > LPAPI.MAX_ITEMS) throw new Error('Too many rows in one delete.');
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(LPAPI.LOCK_WAIT_MS)) throw new Error('Another save is in progress. Please retry in a moment.');
+  try {
+    const props = PropertiesService.getScriptProperties();
+    const key = 'del:' + requestId;
+    const seen = props.getProperty(key);
+    if (seen && !checkOnly) return JSON.parse(seen).result;   // already deleted: same answer, nothing deleted again
+    const dest = SpreadsheetApp.openById(LPAPI.IMS_ID).getSheetByName(LPAPI.TAB);
+    if (!dest) throw new Error('Tab "' + LPAPI.TAB + '" was not found.');
+    const last = dest.getLastRow();
+    const width = LPAPI.COL.price;
+    const mismatches = [], numbers = [];
+    rows.forEach(function (r) {
+      const row = parseInt(r.row, 10);
+      if (!(row >= LPAPI.FIRST_DATA_ROW && row <= last)) throw new Error('Row ' + r.row + ' is not a row of ' + LPAPI.TAB + '.');
+      if (numbers.indexOf(row) >= 0) throw new Error('Row ' + row + ' is twice in this delete.');
+      numbers.push(row);
+      const expect = r.expect || {};
+      if (!expect.B || LPAPI_key_(expect.C) !== 'IN' || !String(expect.K || '').trim()) {
+        throw new Error('Row ' + row + ': only In rows of a party (purchases) are deleted from the platform.');
+      }
+      const shown = dest.getRange(row, 1, 1, width).getDisplayValues()[0];
+      Object.keys(expect).forEach(function (c) {
+        const i = LPAPI_colIndex_(c) - 1;
+        if (i >= width) throw new Error('Bad column "' + c + '".');
+        if (!LPAPI_same_(shown[i], expect[c])) {
+          mismatches.push('row ' + row + ' column ' + c + ': the sheet has "' + shown[i] + '", expected "' + expect[c] + '"');
+        }
+      });
+    });
+    if (mismatches.length) return { status: 'changed', mismatches: mismatches.slice(0, 20) };
+    const broken = LPAPI_formulaBelow_(dest, numbers, last);
+    if (broken) throw new Error(broken);
+    if (checkOnly) return { status: 'ok', check_only: true, rows: numbers.length };
+    numbers.sort(function (a, b) { return b - a; });   // from the bottom up: the rows above keep their numbers
+    let i = 0;
+    while (i < numbers.length) {
+      let j = i;
+      while (j + 1 < numbers.length && numbers[j + 1] === numbers[j] - 1) j++;
+      dest.deleteRows(numbers[j], j - i + 1);
+      i = j + 1;
+    }
+    SpreadsheetApp.flush();
+    const result = { status: 'ok', rows: numbers.length };
+    LPAPI_remember_(props, key, { at: Date.now(), result: result });
+    return result;
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+// Deleting a row breaks a formula in the row under it that uses the row above (a running total: #REF!). The row under
+// every deleted run is looked at; such a formula -> the reason (nothing is deleted), else ''.
+function LPAPI_formulaBelow_(sheet, numbers, last) {
+  const gone = {};
+  numbers.forEach(function (n) { gone[n] = true; });
+  const width = sheet.getLastColumn();
+  for (let k = 0; k < numbers.length; k++) {
+    const below = numbers[k] + 1;
+    if (gone[below] || below > last || width < 1) continue;
+    const f = sheet.getRange(below, 1, 1, width).getFormulasR1C1()[0];
+    for (let c = 0; c < f.length; c++) {
+      if (/R\[-\d+\]/.test(String(f[c] || ''))) {
+        return 'Row ' + below + ' (under row ' + numbers[k] + ') has a formula in column ' + String.fromCharCode(65 + c) +
+          ' that uses the row above: deleting would break it. Nothing was deleted: delete this row by hand.';
+      }
+    }
+  }
+  return '';
+}
+
 function LPAPI_colIndex_(letter) {
   const s = String(letter || '').toUpperCase();
   if (!/^[A-Z]$/.test(s)) throw new Error('Bad column "' + letter + '".');
@@ -166,16 +257,40 @@ function LPAPI_same_(a, b) {
   if (x === y) return true;
   const n = function (v) { const t = v.replace(/[,₹\s]/g, ''); return /^-?\d+(\.\d+)?$/.test(t) ? Number(t) : null; };
   const nx = n(x), ny = n(y);
-  return nx !== null && ny !== null && Math.abs(nx - ny) < 1e-9;
+  if (nx !== null && ny !== null) return Math.abs(nx - ny) < 1e-9;
+  const dx = LPAPI_dayIso_(x), dy = LPAPI_dayIso_(y);
+  return dx !== '' && dx === dy;
 }
 
-function LPAPI_cellValue_(rule, letter, v) {
+function LPAPI_cellValue_(rule, letter, v, tz) {
   if (rule.numbers.indexOf(letter) >= 0) {
     if (v === '' || v === null) return '';
     if (typeof v !== 'number' || !isFinite(v) || v < 0) throw new Error('Column ' + letter + ' needs a number (0 or more).');
     return v;
   }
-  return LPAPI_text_(String(v === null || v === undefined ? '' : v).trim());
+  if ((rule.dates || []).indexOf(letter) >= 0) {        // "2026-12-08" or "08/12/2026" -> that day, as a date
+    const iso = LPAPI_dayIso_(v);
+    if (!iso) throw new Error('Column ' + letter + ' needs a date (got "' + v + '").');
+    return LPAPI_toDate_(iso, tz);
+  }
+  const s = String(v === null || v === undefined ? '' : v).trim();
+  if ((rule.upper || []).indexOf(letter) >= 0) {
+    if (!s) throw new Error('Column ' + letter + ' can\'t be made empty.');
+    return LPAPI_text_(s.toUpperCase());
+  }
+  return LPAPI_text_(s);
+}
+
+// "2026-12-08" / "08/12/2026" / "8/12/2026" -> "2026-12-08"; anything else -> '' (a real date only)
+function LPAPI_dayIso_(v) {
+  const s = String(v === null || v === undefined ? '' : v).trim();
+  let m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s), y, mo, d;
+  if (m) { y = +m[1]; mo = +m[2]; d = +m[3]; }
+  else if ((m = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(s))) { y = +m[3]; mo = +m[2]; d = +m[1]; }
+  else return '';
+  const t = new Date(Date.UTC(y, mo - 1, d));
+  if (t.getUTCMonth() !== mo - 1 || t.getUTCDate() !== d) return '';
+  return y + '-' + ('0' + mo).slice(-2) + '-' + ('0' + d).slice(-2);
 }
 
 function LPAPI_save_(body) {
@@ -403,7 +518,8 @@ function LPAPI_remember_(props, key, value) {
   try {
     props.setProperty(key, JSON.stringify(value));
     const all = props.getProperties();
-    const keys = Object.keys(all).filter(function (k) { return k.indexOf('lp:') === 0; });
+    // every remembered request (saves, edits, deletes): the oldest go, the newest KEEP_REQUESTS stay
+    const keys = Object.keys(all).filter(function (k) { return /^(lp|edit|del):/.test(k); });
     if (keys.length > LPAPI.KEEP_REQUESTS + 50) {
       const at = function (k) { try { return JSON.parse(all[k]).at || 0; } catch (e) { return 0; } };
       keys.sort(function (a, b) { return at(a) - at(b); });

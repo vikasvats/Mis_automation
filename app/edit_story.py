@@ -14,9 +14,11 @@ from decimal import Decimal, InvalidOperation
 from typing import Any
 
 KINDS = {   # filter -> which cells
-    "order": "(e.tab = 'Order_Log' OR e.field = 'deleted')",
+    "order": "(e.tab = 'Order_Log' OR (e.field = 'deleted' AND e.note NOT LIKE 'Purchase%%'))",
     "invoice": "e.tab = 'In/Out (Manual)1' AND e.field = 'supplier_invoice'",
     "price": "e.tab = 'In/Out (Manual)1' AND e.field = 'purchase_price'",
+    "purchase": ("e.tab = 'In/Out (Manual)1' AND (e.field IN ('purchase_party', 'purchase_date', 'purchase_sku', "
+                 "'purchase_qty') OR e.note LIKE 'Purchase%%')"),
     "bom": "e.tab LIKE 'BOM %%'",
 }
 ORDER_FIELDS = [("sku", "SKU"), ("part_number", "Part no."), ("description", "Description"), ("make", "Make"),
@@ -118,6 +120,44 @@ def _order_story(cells: list[dict], names: dict[int, str]) -> tuple[str, list[st
     return title, order_level + lines, where
 
 
+PURCHASE_FIELDS = {"purchase_party", "purchase_date", "purchase_sku", "purchase_qty"}
+
+
+def _is_purchase_change(cells: list[dict]) -> bool:
+    """Edit / Delete purchase (app/purchase_edit.py): its cells carry a "Purchase ..." note."""
+    return any(c["field"] in PURCHASE_FIELDS or (c.get("note") or "").startswith("Purchase") for c in cells)
+
+
+def _purchase_story(cells: list[dict]) -> tuple[str, list[str], str]:
+    party = cells[0]["ref"]
+    rows = [c["sheet_row"] for c in cells]
+    where = f"In/Out (Manual)1 row{'s' if len(set(rows)) > 1 else ''} {_ranges(rows)}"
+    if all(c["field"] == "deleted" for c in cells):
+        whole = any((c.get("note") or "").startswith("Purchase deleted") for c in cells)
+        title = f"deleted {'the purchase' if whole else 'items of the purchase'} from {party}"
+        return title, [f"Deleted row {c['sheet_row']}: {c['old_value']}" for c in cells], where
+    head, seen, lines = [], set(), []
+    by_row: dict[int, list[dict]] = defaultdict(list)
+    for c in cells:
+        by_row[c["sheet_row"]].append(c)
+    for row, cs in sorted(by_row.items()):
+        parts = []
+        for c in cs:
+            o, n = c["old_value"], c["new_value"]
+            if c["field"] in ("purchase_party", "supplier_invoice", "purchase_date"):   # the whole purchase: told once
+                label = {"purchase_party": "Party", "supplier_invoice": "Invoice no.", "purchase_date": "Date"}[c["field"]]
+                if (label, o, n) not in seen:
+                    seen.add((label, o, n))
+                    head.append(f"{label}: {_v(o)} → {_v(n)}")
+            elif c["field"] == "purchase_price":
+                parts.append(f"Price {_money(o)} → {_money(n)}")
+            else:
+                parts.append(f"{'SKU' if c['field'] == 'purchase_sku' else 'Qty'} {_v(o)} → {_v(n)}")
+        if parts:
+            lines.append(f"{cs[0]['sku']} (row {row}): " + " · ".join(parts))
+    return f"changed the purchase from {party}", head + lines, where
+
+
 def _inout_story(cells: list[dict], field: str) -> tuple[str, list[str], str]:
     party = cells[0]["ref"]
     rows = [c["sheet_row"] for c in cells]
@@ -179,6 +219,9 @@ def _story(conn, cells: list[dict], ctx: dict) -> dict[str, Any]:
     elif tab.startswith("BOM "):
         kind = "bom"
         title, lines, where = _bom_story(conn, cells, ctx["changes"].get(ctx["orig_of"].get(str(cells[0]["request_id"]), str(cells[0]["request_id"]))), undo)
+    elif _is_purchase_change(cells):
+        kind = "purchase"
+        title, lines, where = _purchase_story(cells)
     else:
         kind = {"supplier_invoice": "invoice", "deleted": "order"}.get(cells[0]["field"], "price")
         title, lines, where = _inout_story(cells, cells[0]["field"])

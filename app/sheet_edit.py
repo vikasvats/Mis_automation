@@ -31,12 +31,13 @@ ORDER_COLS = {"customer": "D", "po_number": "E", "description": "G", "sku": "H",
 ORDER_DB = {"customer": "customer", "po_number": "po_number", "description": "description", "sku": "sku",
             "part_number": "part_number", "make": "make", "quoted_qty": "quoted_qty", "qty": "ordered_qty",
             "unit_price": "unit_price", "status": "status"}
-NUMBER_FIELDS = {"qty", "quoted_qty", "unit_price", "purchase_price"}
+NUMBER_FIELDS = {"qty", "quoted_qty", "unit_price", "purchase_price", "purchase_qty"}
 TEXT_MAX = {"customer": 200, "po_number": 80, "description": 300, "part_number": 80, "make": 80, "sku": 40}
 LABELS = {"customer": "Client", "po_number": "PO number", "description": "Description", "sku": "SKU",
           "part_number": "Part no.", "make": "Make", "qty": "Qty", "quoted_qty": "Quoted qty", "unit_price": "Unit price",
           "status": "Status",
           "added": "Item added", "supplier_invoice": "Invoice no.", "purchase_price": "Purchase price", "bom": "BOM",
+          "purchase_party": "Party", "purchase_date": "Invoice date", "purchase_sku": "SKU", "purchase_qty": "Qty",
           "deleted": "Row deleted"}
 MAX_PRICE = Decimal(100_000_000)
 # Why an item / a whole order is cancelled (the user's list, 2026-12-05). "item_removed" is for one item only.
@@ -682,6 +683,12 @@ def undo(conn, request_id: str, user: dict[str, Any] | None, get_order_sheet, ge
                 raise EditError(why, 403)
     if tab.startswith("BOM "):
         return _undo_bom(conn, cells, u, src)
+    if tab == INOUT_TAB and any(c["field"] in ("purchase_party", "purchase_date", "purchase_sku", "purchase_qty")
+                                for c in cells):
+        from app.purchase_edit import _tally, _tally_error   # entered in Tally since: not changed (the user's rule)
+        t = _tally(conn, sorted({c["sheet_row"] for c in cells}))
+        if t:
+            raise _tally_error(t)
     rid = uuid.uuid4()
     by_row: dict[int, list[dict[str, Any]]] = defaultdict(list)
     for c in cells:
@@ -746,6 +753,23 @@ def undo(conn, request_id: str, user: dict[str, Any] | None, get_order_sheet, ge
             elif c["field"] == "purchase_price":
                 conn.execute("UPDATE stock_moves SET unit_price = %s WHERE source = 'manual' AND sheet_row = %s",
                              (Decimal(c["old_value"]) if c["old_value"] not in ("", None) else None, c["sheet_row"]))
+            elif c["field"] in ("purchase_qty", "purchase_party", "purchase_sku", "purchase_date"):
+                # Edit purchase (app/purchase_edit.py): the copy follows (the next read of In/Out confirms it)
+                from app.purchase_edit import parse_date_text
+                old = c["old_value"] or ""
+                if c["field"] == "purchase_qty":
+                    sql, args = "qty = %s, qty_text = %s", (Decimal(old) if old else None, old)
+                elif c["field"] == "purchase_party":
+                    sql, args = "party = %s", (old,)
+                elif c["field"] == "purchase_sku":
+                    sql, args = "sku = %s", (old.upper(),)
+                else:
+                    sql, args = "move_date = %s, date_text = %s", (parse_date_text(old), old)
+                conn.execute(f"UPDATE stock_moves SET {sql} WHERE source = 'manual' AND sheet_row = %s",
+                             (*args, c["sheet_row"]))
+            elif c["field"] == "supplier_invoice" and c["col"] == "L":
+                conn.execute("UPDATE stock_moves SET invoice_no = %s WHERE source = 'manual' AND sheet_row = %s",
+                             (c["old_value"], c["sheet_row"]))
             else:
                 conn.execute("UPDATE stock_moves SET ref = %s WHERE source = 'manual' AND sheet_row = %s",
                              (c["old_value"], c["sheet_row"]))
