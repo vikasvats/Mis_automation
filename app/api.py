@@ -593,6 +593,46 @@ class PurchaseDeleteIn(BaseModel):
     note: str = Field(default="", max_length=150)
 
 
+class DispatchWasItem(BaseModel):
+    row: int
+    sku: str = Field(default="", max_length=40)
+    qty: float | None = None
+    unit_price: float | None = None
+
+
+class DispatchWas(BaseModel):
+    client: str = Field(default="", max_length=200)
+    po: str = Field(default="", max_length=80)
+    invoice: str = Field(default="", max_length=60)
+    date_text: str = Field(default="", max_length=40)
+    items: list[DispatchWasItem] = Field(default_factory=list, max_length=200)
+
+
+class DispatchPreviewIn(BaseModel):
+    rows: list[int] = Field(min_length=1, max_length=200)
+
+
+class DispatchEditIn(BaseModel):
+    request_id: str = Field(min_length=36, max_length=36)
+    shown: list[int] = Field(min_length=1, max_length=200)
+    was: DispatchWas
+    client: str = Field(min_length=1, max_length=200)
+    po: str = Field(default="", max_length=80)            # blank only when it was blank
+    invoice_no: str = Field(default="", max_length=60)
+    date: str = Field(min_length=10, max_length=10)
+    items: list[PurchaseEditItem] = Field(min_length=1, max_length=200)
+    note: str = Field(default="", max_length=150)
+
+
+class DispatchDeleteIn(BaseModel):
+    request_id: str = Field(min_length=36, max_length=36)
+    shown: list[int] = Field(min_length=1, max_length=200)
+    was: DispatchWas
+    rows: list[int] = Field(min_length=1, max_length=200)
+    reason: str = Field(default="", max_length=40)
+    note: str = Field(default="", max_length=150)
+
+
 def _edit_call(fn, refresh, on_changed=None):
     """Run an edit; EditError -> HTTP error (with its code). The sheet changed meanwhile -> read again right away, so
     the page shows the latest data; saved -> read again in the background (the copy is already updated)."""
@@ -739,6 +779,67 @@ def purchase_delete(body: PurchaseDeleteIn, request: Request) -> dict:
     each checked first; a copy of every row is kept and Edit history shows it."""
     from app.purchase_edit import delete
     sheet = _lp_sheet()
+    return _edit_call(lambda conn: delete(conn, sheet, body.model_dump(), _user_of(request)), _refresh_after_save, _sync_moves)
+
+
+@app.get("/dispatch/history")
+def dispatch_history(q: str = "", days: int = 30) -> dict:
+    """Dispatches in In/Out (Manual)1 (read-only copy): the Out rows to clients, one entry per client + PO + invoice
+    no. + date (saved from the Picklist here or typed in the sheet). days=0: all."""
+    from app.dispatch_edit import listing
+    with connect() as conn:
+        return {"dispatches": listing(conn, q.strip()[:100], min(days, 36500) if days > 0 else None)}
+
+
+@app.post("/dispatch/change/preview")
+def dispatch_change_preview(body: DispatchPreviewIn, request: Request) -> dict:
+    """Edit / Delete dispatch: the dispatch as In/Out has it now (every row), the stock of its items, the orders it
+    counts for, and whether it can be changed (not when marked entered in Tally). Read only."""
+    from app.dispatch_edit import preview
+    from app.sheet_edit import EditError
+    try:
+        with connect() as conn:
+            return preview(conn, body.rows, _user_of(request))
+    except EditError as exc:
+        raise HTTPException(status_code=exc.status_code,
+                            detail={"message": str(exc), **exc.extra} if exc.extra else str(exc))
+
+
+def _k_clients():
+    """Column K's client names (None = any name, or not known): asked only when a dispatch's client is changed."""
+    from app.picklist_save import known_k_list, sheet_options
+    from app.picklist_sheet import get_picklist_sheet
+    try:
+        opts = sheet_options(get_picklist_sheet())
+    except Exception:   # not reachable: the sheet's own dropdown still refuses a wrong name (nothing is kept then)
+        return None
+    if opts.get("clients") is not None:
+        return opts["clients"]
+    with connect() as conn:
+        return known_k_list(conn)
+
+
+@app.post("/dispatch/edit")
+def dispatch_edit_save(body: DispatchEditIn, request: Request) -> dict:
+    """Edit dispatch (the user's decision of 2026-12-09): client, PO, invoice no., date, and per item SKU / qty / price,
+    written to In/Out (Manual)1 through the Local Purchase form's script (its "edit"), every row checked first."""
+    from app.dispatch_edit import edit
+    sheet = _lp_sheet()
+    return _edit_call(lambda conn: edit(conn, sheet, body.model_dump(), _user_of(request), clients=_k_clients),
+                      _refresh_after_save, _sync_moves)
+
+
+@app.post("/dispatch/delete")
+def dispatch_delete(body: DispatchDeleteIn, request: Request) -> dict:
+    """Delete items / the whole dispatch (the user's decision of 2026-12-09): the Out rows go from In/Out (Manual)1
+    through the PICKLIST sheet's script, each checked first; a copy of every row is kept and Edit history shows it."""
+    from app.dispatch_edit import delete
+    from app.local_purchase_sheet import LocalPurchaseSheetNotConfigured
+    from app.picklist_sheet import get_picklist_sheet
+    try:
+        sheet = get_picklist_sheet()
+    except LocalPurchaseSheetNotConfigured as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
     return _edit_call(lambda conn: delete(conn, sheet, body.model_dump(), _user_of(request)), _refresh_after_save, _sync_moves)
 
 

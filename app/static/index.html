@@ -683,6 +683,34 @@
   <div class="bar" style="margin:14px 0 0;justify-content:flex-end"><button type="button" id="pe_cancel">Cancel</button><button class="primary" id="pe_save">Save to In/Out</button></div>
   <div class="hint" style="margin-top:8px" id="pe_foot"></div>
 </form></dialog>
+<!-- Edit / Delete a dispatch (the user's decision of 2026-12-09): Out rows of In/Out (Manual)1. Edit through the Local Purchase
+     form's script, Delete through the PICKLIST sheet's script -->
+<dialog id="dedlg" style="max-width:1100px;width:calc(100vw - 32px)"><form id="deform">
+  <div class="bar" style="margin:0"><b style="font-size:16px" id="de_head">Edit dispatch</b><span style="flex:1"></span>
+    <button type="button" id="de_close">Close</button></div>
+  <div class="hint" id="de_what" style="margin-top:6px"></div>
+  <div id="de_block" class="msg err" hidden></div>
+  <div id="de_warn" class="msg dup" hidden></div>
+  <div id="de_edithead" class="po-head" style="margin:10px 0 6px">
+    <div><label for="de_client">Client (In/Out column K)</label><input id="de_client" class="po-in" list="de_clients" autocomplete="off"><datalist id="de_clients"></datalist></div>
+    <div><label for="de_po">PO number (column J)</label><input id="de_po" class="po-in" autocomplete="off" maxlength="80"></div>
+    <div><label for="de_inv">Our invoice no. (column L)</label><input id="de_inv" class="po-in" autocomplete="off" maxlength="60"></div>
+    <div><label for="de_date">Dispatch date</label><input id="de_date" class="po-in" type="date"></div>
+  </div>
+  <div class="hint" id="de_movehint" hidden style="margin:0 0 6px">Changing the client or PO can move this dispatch to another order: it then counts as sent for the order with that PO (or that client).</div>
+  <table style="margin-top:6px"><thead id="de_thead"></thead><tbody id="de_rows"></tbody></table>
+  <div id="de_delwhy" class="bar" style="margin:10px 0 0;gap:8px;flex-wrap:wrap" hidden>
+    <label for="de_reason" style="margin:0">Why</label>
+    <select id="de_reason" class="po-in" style="width:auto"><option value="">Choose…</option><option value="twice">Entered twice</option>
+      <option value="mistake">Entered by mistake (wrong client / items)</option><option value="not_sent">The goods did not go</option>
+      <option value="other">Other (write it)</option></select>
+    <input id="de_dnote" class="po-in" style="max-width:360px" maxlength="150" autocomplete="off" placeholder="Note (needed for Other)">
+  </div>
+  <div id="de_enotebar" class="bar" style="margin:10px 0 0"><input id="de_enote" class="po-in" style="max-width:420px" maxlength="150" autocomplete="off" placeholder="Note for Edit history (optional): why it is changed"></div>
+  <div id="de_msg" class="msg" hidden></div>
+  <div class="bar" style="margin:14px 0 0;justify-content:flex-end"><button type="button" id="de_cancel">Cancel</button><button class="primary" id="de_save">Save to In/Out</button></div>
+  <div class="hint" style="margin-top:8px" id="de_foot"></div>
+</form></dialog>
 <!-- BOM: a new BOM, or a change to one (child items + quantity per 1 BOM product); pasted into the BOM sheet afterwards -->
 <dialog id="bomdlg" style="max-width:980px;width:calc(100vw - 32px)"><form id="bomform">
   <div class="bar" style="margin:0"><b style="font-size:16px" id="bd_head">New BOM</b><span style="flex:1"></span>
@@ -1015,6 +1043,37 @@
         <tbody id="pk_recent"><tr><td colspan="7" class="hint">Loading…</td></tr></tbody>
       </table></div>
     </div>
+    <!-- Dispatches (the user's decision of 2026-12-09): every Out row to a client in In/Out (Manual)1, with Edit / Delete -->
+    <div class="panel" id="dsp_panel">
+      <div class="panel-head">
+        <h2>Dispatches <span class="hint" id="dsp_count" style="font-weight:400"></span></h2>
+        <div class="bar" style="margin:4px 0 8px">
+          <input id="dsp_q" class="po-in" style="max-width:380px" autocomplete="off" placeholder="Find client, PO, order, invoice no., SKU or part no.">
+          <select id="dsp_days" class="po-in" style="width:auto">
+            <option value="7">Last 7 days</option><option value="30" selected>Last 30 days</option>
+            <option value="90">Last 90 days</option><option value="365">Last 1 year</option><option value="0">All</option>
+          </select>
+          <button id="dsp_reload" title="Reads In/Out (Manual)1 from the sheet now (read-only), then shows the list again">Reload</button>
+          <span class="hint" id="dsp_reload_note" aria-live="polite"></span>
+        </div>
+        <div class="legend"><span>Every dispatch in In/Out (Manual)1: saved from the Picklist here <b>and</b> typed with the sheet's
+          SAVE PICKLIST button (one line per client + PO + invoice no. + date). Kits, returns, replacements and stock corrections are
+          not shown. Click a dispatch to see its items.</span></div>
+        <div id="dsp_wa" class="rec-box" hidden style="padding:10px;margin-top:8px">
+          <div class="bar" style="margin:0 0 6px"><b id="dsp_watitle">WhatsApp correction</b><span style="flex:1"></span>
+            <button id="dsp_wa_godown" style="padding:4px 10px;font-size:13px">📲 Godown</button>
+            <button id="dsp_wa_office" style="padding:4px 10px;font-size:13px">📲 Office group</button>
+            <button id="dsp_wacopy" style="padding:4px 10px;font-size:13px">Copy message</button>
+            <button id="dsp_waclose" class="x" title="Close">✕</button></div>
+          <textarea id="dsp_watext" style="min-height:0;height:130px;margin:0;font-size:13px"></textarea>
+        </div>
+      </div>
+      <div class="card"><table>
+        <thead><tr><th>Date</th><th>Client</th><th>PO</th><th>Order</th><th>Our invoice no.</th><th class="num">Items</th>
+          <th class="num">Qty</th><th class="num">Value</th><th>In/Out rows</th><th></th></tr></thead>
+        <tbody id="dsp_rows"><tr><td colspan="10" class="hint">Loading…</td></tr></tbody>
+      </table></div>
+    </div>
   </section>
 
   <!-- RETURN ORDER (the user's design of 2026-12-07): items of a punched order coming back from the client. Saved =
@@ -1167,7 +1226,7 @@
   <!-- EDIT HISTORY: every cell changed from the platform in the Google Sheets (who, when, old -> new), with Undo -->
   <section id="tab-edits" hidden>
     <div class="bar" style="margin-top:14px">
-      <span class="seg" id="ed_tab"><button data-edt="" class="on">All</button><button data-edt="order">Orders</button><button data-edt="invoice">Invoice no.</button><button data-edt="price">Purchase price</button><button data-edt="purchase">Purchases</button><button data-edt="bom">BOM sheet</button></span>
+      <span class="seg" id="ed_tab"><button data-edt="" class="on">All</button><button data-edt="order">Orders</button><button data-edt="invoice">Invoice no.</button><button data-edt="price">Purchase price</button><button data-edt="purchase">Purchases</button><button data-edt="dispatch">Dispatches</button><button data-edt="bom">BOM sheet</button></span>
       <select id="ed_who" class="po-in" style="width:auto" title="Only what this person did"><option value="">Everyone</option></select>
       <select id="ed_days" class="po-in" style="width:auto"><option value="1">Today</option><option value="7">Last 7 days</option><option value="30">Last 30 days</option><option value="" selected>All time</option></select>
       <input id="ed_q" type="text" autocomplete="off" placeholder="Order no., party, SKU, name, or a value" style="margin:0;max-width:300px;padding:8px 10px;font-size:15px">
@@ -5017,7 +5076,7 @@ function refreshOpenViews() {
   const shown = (id) => !$(id).hidden;
   if (shown("tab-dash")) loadDash();
   if (pick) loadPick(pick.order_number);            // the open order: live stock, free, status
-  if (shown("tab-pick")) loadPickList($("pk_q").value.trim() && !pick ? $("pk_q").value.trim() : "");
+  if (shown("tab-pick")) { loadPickList($("pk_q").value.trim() && !pick ? $("pk_q").value.trim() : ""); loadDsp(); }
   if (shown("tab-lp")) { loadLp(); loadLph(); }      // stock now / came in, and the purchases list
   if (shown("tab-short")) loadShort();               // new stock: fewer (or more) shortages
   if (shown("tab-board")) loadBoard();               // the order cards
@@ -5619,6 +5678,7 @@ async function openPick() {
   const q = $("pk_q").value.trim();
   loadPickList(pick && q.toUpperCase() === pick.order_number.toUpperCase() ? "" : q);
   if (!pick) setTimeout(() => $("pk_q").focus(), 0);
+  loadDsp();
 }
 async function loadPickList(q) {
   try {
@@ -5938,11 +5998,13 @@ function renderPickSaved() {
     return (g ? `<button data-pkwa="${i}" data-kind="godown" title="Send this saved picklist's WhatsApp again (nothing is saved)">📲 Godown</button> ` : "") +
            (o ? `<button data-pkwa="${i}" data-kind="office" title="Send this saved picklist's WhatsApp again (nothing is saved)">📲 Office</button>` : "");
   };
-  $("pk_saved").innerHTML = s.length ? `<h2>Picklists saved for this order</h2><div class="card"><table><thead><tr><th>Saved</th><th>Items</th><th>Transport</th><th>In/Out rows</th><th></th><th>WhatsApp again</th></tr></thead><tbody>` +
+  $("pk_saved").innerHTML = s.length ? `<h2>Picklists saved for this order</h2><div class="card"><table><thead><tr><th>Saved</th><th>Items</th><th>Transport</th><th>In/Out rows</th><th></th><th>WhatsApp again</th><th></th></tr></thead><tbody>` +
     s.map((p, i) => `<tr><td>${fmtDate(p.created_at)} ${timeOf(p.created_at)}</td><td>${p.items.map((i) => `${esc(i.sku)} × ${num(+i.qty)}`).join(", ")}</td>
       <td>${esc([p.transport, p.city].filter(Boolean).join(" · "))}</td>
       <td>${p.status === "sent" ? (p.rows === 1 ? p.first_row : `${p.first_row}–${p.first_row + p.rows - 1}`) : `<span class="chip bad">${esc(p.status)}</span>`}</td>
-      <td>${p.over_stock ? `<span class="chip dym">over stock</span>` : ""}</td><td>${waBtns(p, i)}</td></tr>`).join("") + `</tbody></table></div>` : "";
+      <td>${p.over_stock ? `<span class="chip dym">over stock</span>` : ""}</td><td>${waBtns(p, i)}</td>
+      <td>${p.status === "sent" && p.first_row && me.role !== "accounts" ? `<button data-pkedit="${i}" style="padding:2px 8px;font-size:13px" title="Change this dispatch in In/Out (client, PO, date, SKU, qty, price)">✎ Edit</button> ` +
+        `<button data-pkdel="${i}" style="padding:2px 8px;font-size:13px" title="Delete items or the whole dispatch from In/Out (a copy is kept)">🗑 Delete</button>` : ""}</td></tr>`).join("") + `</tbody></table></div>` : "";
 }
 
 // WhatsApp: the message opened in WhatsApp with the text filled in
@@ -6022,6 +6084,15 @@ async function sendWa(kind, savedPick) {
 }
 $("pk_wa_godown").addEventListener("click", () => sendWa("godown"));
 $("pk_saved").addEventListener("click", (e) => {
+  const eb = e.target.closest("button[data-pkedit],button[data-pkdel]");
+  if (eb) {
+    const p = pick?.saved?.[+(eb.dataset.pkedit ?? eb.dataset.pkdel)];
+    if (!p) return;
+    const g = { client: p.sheet_client || p.customer, po: p.po_number, invoice: "", date: p.pick_date,
+                rows: p.rows === 1 ? String(p.first_row) : `${p.first_row}–${p.first_row + p.rows - 1}`, items: [{ row: p.first_row }] };
+    openDispatchChange(g, eb.dataset.pkedit != null ? "edit" : "delete", (msg, wa) => { pickMsg(msg, "ok"); dspDone(msg, wa); });
+    return;
+  }
   const b = e.target.closest("button[data-pkwa]");
   if (b && pick?.saved?.[+b.dataset.pkwa]) sendWa(b.dataset.kind, pick.saved[+b.dataset.pkwa]);
 });
@@ -9503,6 +9574,261 @@ $("peform").addEventListener("submit", async (e) => {
     if (code === "changed") setTimeout(() => { if (pe === mine) openPurchaseChange(mine.g, mine.mode, mine.after); }, 2500);
   } catch (er) { bad(er.message); }
   finally { btn.disabled = !(pe?.p?.can_change); }
+});
+
+// ---------- Dispatches (Picklist tab): every Out row to a client in In/Out (Manual)1, with Edit / Delete ----------
+let dspList = [], dspOpen = new Set(), dspTimer = null, dspSeq = 0, dspClients = null, dspWaText = "";
+const dspKey = (g) => `${g.client}|${g.po}|${g.invoice}|${g.date || g.date_text}`;
+async function loadDsp() {
+  const my = ++dspSeq;
+  try {
+    const d = await api(`/dispatch/history?days=${$("dsp_days").value}&q=${encodeURIComponent($("dsp_q").value.trim())}`);
+    if (my !== dspSeq) return;   // a newer search answered first
+    dspList = d.dispatches; renderDsp();
+  } catch (e) { $("dsp_rows").innerHTML = `<tr><td colspan="10" class="hint">Could not load the dispatches: ${esc(e.message)}</td></tr>`; }
+}
+function renderDsp() {
+  const n = dspList.length, val = dspList.reduce((a, g) => a + g.value, 0);
+  $("dsp_count").textContent = !n ? "" : n >= 150 ? `newest 150 shown · ${rs(Math.round(val))} (search, or choose a shorter period, to see the rest)`
+    : `${n} dispatch${n === 1 ? "" : "es"} · ${rs(Math.round(val))}`;
+  $("dsp_rows").innerHTML = dspList.map((g, i) => {
+    const k = dspKey(g), open = dspOpen.has(k);
+    const chips = (g.saved_here ? `<span class="chip ok" title="Saved from the Picklist here">✓ saved here</span> ` : "") +
+      (g.tally ? `<span class="chip dym" title="Marked entered in Tally by ${esc(g.tally.by)} (Accounts page): Undo it there before changing">in Tally${g.tally.voucher ? " · " + esc(g.tally.voucher) : ""}</span> ` : "") +
+      (g.no_price ? `<span class="chip grey">no price</span>` : "") +
+      (me.role !== "accounts" ? `<div style="margin-top:4px;display:flex;gap:6px"><button data-dspedit="${i}" style="padding:2px 8px;font-size:13px" title="Change the client, PO, our invoice no., date, or an item's SKU / qty / price (In/Out)">✎ Edit</button>` +
+        `<button data-dspdel="${i}" style="padding:2px 8px;font-size:13px" title="Delete items or the whole dispatch from In/Out (a copy is kept)">🗑 Delete</button></div>` : "");
+    let html = `<tr class="rec${open ? " open" : ""}" data-dsp="${i}" title="Click to see the items"><td><span class="caret">${open ? "▾" : "▸"}</span> ${g.date ? fmtDate(g.date) : esc(g.date_text)}</td>
+      <td><b>${esc(g.client)}</b></td><td>${esc(g.po) || "–"}</td><td>${esc(g.order_number) || "–"}</td><td>${esc(g.invoice) || "–"}</td>
+      <td class="num">${g.items.length}</td><td class="num">${num(g.qty)}</td>
+      <td class="num">${g.value ? rs(g.value) : "–"}</td><td>${esc(g.rows)}</td><td style="white-space:normal;max-width:300px">${chips}</td></tr>`;
+    if (open) html += `<tr class="rec-detail"><td colspan="10"><div class="rec-box"><table>
+      <thead><tr><th>Row</th><th>SKU</th><th>Part No.</th><th>Description</th><th>Make</th><th class="num">Qty</th><th class="num">Unit price</th><th class="num">Amount</th></tr></thead>
+      <tbody>${g.items.map((it) => `<tr><td>${it.row}</td><td><b>${esc(it.sku)}</b></td><td>${esc(it.part_number)}</td><td class="desc">${esc(it.description)}</td>
+        <td>${esc(it.make)}</td><td class="num">${num(it.qty)}</td><td class="num">${it.unit_price ? rs(it.unit_price) : "–"}</td>
+        <td class="num">${it.unit_price ? rs(it.qty * it.unit_price) : "–"}</td></tr>`).join("")}</tbody></table></div></td></tr>`;
+    return html;
+  }).join("") || `<tr><td colspan="10" class="hint">${$("dsp_q").value.trim() ? "No dispatch matches this search." : "No dispatches in this period."}</td></tr>`;
+}
+function dspDone(msg, wa) {
+  $("dsp_count").textContent = msg;
+  if (wa) { dspWaText = wa; $("dsp_watext").value = wa; $("dsp_watitle").textContent = "WhatsApp correction (the message sent before is not taken back): send this to the group"; $("dsp_wa").hidden = false; }
+  setTimeout(loadDsp, 1500);
+  if (pick) setTimeout(() => loadPick(pick.order_number), 1500);
+}
+$("dsp_rows").addEventListener("click", (e) => {
+  const eb = e.target.closest("button[data-dspedit],button[data-dspdel]");
+  if (eb) {
+    const g = dspList[+(eb.dataset.dspedit ?? eb.dataset.dspdel)];
+    openDispatchChange(g, eb.dataset.dspedit != null ? "edit" : "delete", dspDone);
+    return;
+  }
+  const tr = e.target.closest("tr[data-dsp]");
+  if (!tr) return;
+  const k = dspKey(dspList[+tr.dataset.dsp]);
+  dspOpen.has(k) ? dspOpen.delete(k) : dspOpen.add(k);
+  renderDsp();
+});
+$("dsp_q").addEventListener("input", () => { clearTimeout(dspTimer); dspTimer = setTimeout(loadDsp, 300); });
+$("dsp_days").addEventListener("input", loadDsp);
+$("dsp_reload").addEventListener("click", async () => {
+  const b = $("dsp_reload"), note = $("dsp_reload_note");
+  b.disabled = true; b.textContent = "Reading In/Out…"; note.textContent = "";
+  try { await api("/purchase/reload", { method: "POST" }); note.textContent = "✓ Read from the sheet just now"; }
+  catch (e) { note.textContent = "Could not read the sheet now: " + e.message + " (the list shows the last copy)"; }
+  finally { b.disabled = false; b.textContent = "Reload"; loadDsp(); }
+});
+async function dspSendWa(kind) {
+  const text = $("dsp_watext").value, name = kind === "godown" ? "godown" : "office";
+  if (!Object.keys(waGroups).length) { try { waGroups = (await api("/picklist/options")).wa_groups || {}; } catch { /* wa.me below */ } }
+  const code = waGroups[kind];
+  if (code) {
+    const copying = copyText(text);
+    window.open("https://web.whatsapp.com/accept?code=" + encodeURIComponent(code), "aee_whatsapp");
+    $("dsp_watitle").textContent = (await copying) ? `✓ Message copied. The ${name} group opens in WhatsApp Web: click in the message box, press Ctrl+V, then Enter.`
+      : `The ${name} group opens in WhatsApp Web. Copy the message (Copy button), paste it there (Ctrl+V) and press Enter.`;
+    return;
+  }
+  window.open("https://wa.me/?text=" + encodeURIComponent(text), "_blank", "noopener");
+  $("dsp_watitle").textContent = `WhatsApp opens with the message typed: choose the ${name} group and press Enter.`;
+}
+$("dsp_wa_godown").addEventListener("click", () => dspSendWa("godown"));
+$("dsp_wa_office").addEventListener("click", () => dspSendWa("office"));
+$("dsp_wacopy").addEventListener("click", async () => { $("dsp_watitle").textContent = (await copyText($("dsp_watext").value)) ? "✓ Copied: paste it in the WhatsApp group (Ctrl+V)" : "Select the text and press Ctrl+C"; });
+$("dsp_waclose").addEventListener("click", () => { $("dsp_wa").hidden = true; });
+
+// ---- the Edit / Delete dispatch window ----
+let de = null;
+function deWas(p) {
+  return { client: p.client, po: p.po, invoice: p.invoice, date_text: p.date_text,
+           items: p.items.map((i) => ({ row: i.row, sku: i.sku, qty: i.qty, unit_price: i.unit_price })) };
+}
+async function openDispatchChange(g, mode, after) {
+  const dlg = $("dedlg");
+  de = { mode, g, p: null, rid: newId(), after, items: [], stockNew: {} };
+  $("de_head").textContent = mode === "edit" ? "Edit dispatch" : "Delete from dispatch";
+  $("de_what").innerHTML = `<b>${esc(g.client)}</b> · ${g.date ? fmtDate(g.date) : esc(g.date_text || "")} · PO ${esc(g.po || "–")}` +
+    `${g.invoice ? ` · invoice ${esc(g.invoice)}` : ""} · In/Out rows ${esc(g.rows || "")}`;
+  $("de_rows").innerHTML = `<tr><td class="hint">Reading the dispatch…</td></tr>`; $("de_thead").innerHTML = "";
+  for (const id of ["de_block", "de_msg", "de_warn"]) $(id).hidden = true;
+  $("de_edithead").hidden = $("de_enotebar").hidden = $("de_movehint").hidden = mode !== "edit";
+  $("de_delwhy").hidden = mode !== "delete";
+  $("de_reason").value = ""; $("de_dnote").value = ""; $("de_enote").value = "";
+  $("de_save").textContent = mode === "edit" ? "Save to In/Out" : "Delete from In/Out";
+  $("de_save").classList.toggle("danger", mode === "delete");
+  $("de_save").disabled = true;
+  $("de_foot").textContent = mode === "edit"
+    ? "Only what you change is written to In/Out (Manual)1 (B SKU, D date, E qty, J PO, K client, L invoice no., N price), each row checked first, with your name in the Edit history (Undo is there)."
+    : "The ticked Out rows are deleted from In/Out (Manual)1 (each checked first; nothing is deleted if one differs). The stock goes back up; the order shows them as still to send. A copy of every row is kept and the Edit history shows it.";
+  if (!dlg.open) dlg.showModal();
+  try {
+    const p = await api("/dispatch/change/preview", jsonPost({ rows: g.items.map((i) => i.row) }));
+    if (de?.g !== g) return;
+    de.p = p;
+    de.items = p.items.map((i) => ({ row: i.row, sku: i.sku, qty: i.qty, price: i.unit_price, tick: !i.locked }));
+    const locked = p.items.some((i) => i.locked);
+    if (mode === "edit") {
+      $("de_client").value = p.client; $("de_po").value = p.po; $("de_inv").value = p.invoice;
+      $("de_date").value = p.date || ""; $("de_date").max = todayISO_();
+      for (const id of ["de_client", "de_po", "de_date"]) $(id).disabled = locked;
+      deClients();
+    }
+    const warn = [];
+    if (p.before_accounts) warn.push(`Dated before ${fmtDate(p.accounts_start)} (the Accounts page's start): it is probably in Tally already. Correct Tally too.`);
+    if (locked) warn.push(mode === "edit" ? "An item of an order with a return / replacement (🔒): only the prices and the invoice no. can be changed."
+      : "An item of an order with a return / replacement (🔒) can't be deleted.");
+    if (warn.length) { $("de_warn").innerHTML = warn.map(esc).join("<br>"); $("de_warn").hidden = false; }
+    if (!p.can_change) { $("de_block").textContent = p.why_not; $("de_block").hidden = false; }
+    $("de_save").disabled = !p.can_change;
+    deRender();
+  } catch (e) { $("de_rows").innerHTML = `<tr><td class="hint">Could not read the dispatch: ${esc(e.message)}</td></tr>`; }
+}
+async function deClients() {
+  try {
+    if (!dspClients) { const o = await api("/picklist/options"); dspClients = o.clients || []; if (o.wa_groups) waGroups = o.wa_groups; }
+    $("de_clients").innerHTML = dspClients.map((x) => `<option value="${esc(x)}">`).join("");
+  } catch { /* typed by hand: checked when saving */ }
+}
+// stock per SKU after this change: an Out row deleted comes back; a higher qty / another SKU goes out
+function deAfter() {
+  const st = { ...de.p.stock, ...de.stockNew }, delta = {};
+  const add = (sku, q) => { if (sku) delta[sku] = (delta[sku] || 0) + q; };
+  de.p.items.forEach((o, j) => {
+    const n = de.items[j];
+    if (de.mode === "delete") { if (n.tick) add(o.sku.toUpperCase(), o.qty); return; }
+    add(o.sku.toUpperCase(), o.qty); add((n.sku || "").toUpperCase(), -(Number(n.qty) || 0));
+  });
+  return Object.entries(delta).filter(([, q]) => q).map(([sku, q]) => ({ sku, now: st[sku], after: st[sku] == null ? null : st[sku] + q, q }));
+}
+function deStockLine() {
+  const a = deAfter();
+  if (!a.length) return "";
+  return `<div class="hint" style="margin-top:6px">Stock after this: ` + a.map((x) =>
+    `<b>${esc(x.sku)}</b> ${x.now == null ? "?" : num(x.now)} → <span style="${x.after != null && x.after < 0 ? "color:var(--bad);font-weight:700" : ""}">${x.after == null ? "?" : num(x.after)}</span>` +
+    (x.after != null && x.after < 0 ? ` <span class="chip bad" title="More than the stock now">below 0</span>` : "")).join(" · ") + `</div>`;
+}
+const deFor = (o) => (o.counts_for || []).map((c) => `<span class="chip grey" title="Counts as sent for this order item (found by ${c.how === "po" ? "PO number" : "client name"})">${esc(c.order_number)} · ${num(c.qty)}</span>`).join(" ") +
+  (o.locked ? ` <span class="chip bad" title="${esc(o.locked)}">🔒 ${esc(o.locked)}</span>` : "");
+function deRender() {
+  const p = de.p, stockNow = (o) => p.stock[o.sku.toUpperCase()] == null ? "–" : num(p.stock[o.sku.toUpperCase()]);
+  if (de.mode === "edit") {
+    $("de_thead").innerHTML = `<tr><th>Row</th><th>SKU</th><th>Part No. / Description</th><th class="num">Qty</th><th class="num">Unit price ₹</th><th class="num">Stock now</th><th>Counts as sent for</th></tr>`;
+    $("de_rows").innerHTML = p.items.map((o, j) => { const n = de.items[j], dis = o.locked ? " disabled" : ""; return `<tr><td>${o.row}</td>
+      <td><input class="po-in${n.sku.toUpperCase() !== o.sku.toUpperCase() ? " check" : ""}" data-des="${j}" value="${esc(n.sku)}" style="width:110px" autocomplete="off"${dis}></td>
+      <td class="desc">${esc(o.part_number)} · ${esc(o.description)}${n.sku.toUpperCase() !== o.sku.toUpperCase() ? `<div class="sup">was ${esc(o.sku)}: the sheet fills part no. / description for the new SKU</div>` : ""}</td>
+      <td class="num"><input class="po-in num" data-deq="${j}" value="${esc(n.qty ?? "")}" inputmode="decimal" style="width:80px;text-align:right" autocomplete="off"${dis}></td>
+      <td class="num"><input class="po-in num" data-dep="${j}" value="${esc(n.price ?? "")}" inputmode="decimal" style="width:100px;text-align:right" placeholder="–" autocomplete="off"></td>
+      <td class="num">${stockNow(o)}</td><td style="white-space:normal">${deFor(o)}</td></tr>`; }).join("") +
+      `<tr><td colspan="7" id="de_stockline">${deStockLine()}</td></tr>`;
+  } else {
+    $("de_thead").innerHTML = `<tr><th><input type="checkbox" id="de_all" title="All items"></th><th>Row</th><th>SKU</th><th>Part No. / Description</th><th class="num">Qty</th><th class="num">Unit price</th><th class="num">Stock now</th><th>Counts as sent for</th></tr>`;
+    $("de_rows").innerHTML = p.items.map((o, j) => `<tr><td><input type="checkbox" data-det="${j}"${de.items[j].tick ? " checked" : ""}${o.locked ? " disabled" : ""}></td><td>${o.row}</td><td><b>${esc(o.sku)}</b></td>
+      <td class="desc">${esc(o.part_number)} · ${esc(o.description)}</td><td class="num">${num(o.qty)}</td>
+      <td class="num">${o.unit_price != null ? rs(o.unit_price) : "–"}</td><td class="num">${stockNow(o)}</td><td style="white-space:normal">${deFor(o)}</td></tr>`).join("") +
+      `<tr><td colspan="8" id="de_stockline">${deStockLine()}</td></tr>`;
+    $("de_all").checked = de.items.every((i) => i.tick);
+    const n = de.items.filter((i) => i.tick).length;
+    $("de_save").textContent = n === de.items.length ? `Delete the whole dispatch (${n} row${n === 1 ? "" : "s"})` : `Delete ${n} row${n === 1 ? "" : "s"} from In/Out`;
+  }
+}
+const deStockOnly = () => { const c = $("de_stockline"); if (c) c.innerHTML = deStockLine(); };
+$("de_rows").addEventListener("input", (e) => {
+  if (!de?.p) return;
+  const t = e.target, d = t.dataset;
+  de.rid = newId();   // what is written changed
+  if (d.des != null) { de.items[+d.des].sku = t.value.trim().toUpperCase(); deStockOnly(); }
+  if (d.deq != null) { de.items[+d.deq].qty = peNum(t.value); deStockOnly(); }
+  if (d.dep != null) de.items[+d.dep].price = peNum(t.value);
+});
+$("de_rows").addEventListener("change", async (e) => {
+  const t = e.target, d = t.dataset;
+  if (d.det != null) { de.items[+d.det].tick = t.checked; de.rid = newId(); deRender(); return; }
+  if (d.des != null) {   // a new SKU: its stock (for the "after" line) and the description note
+    const sku = t.value.trim().toUpperCase();
+    if (sku && !(sku in de.p.stock) && !(sku in de.stockNew)) {
+      try { const r = await api("/products/stock", jsonPost({ skus: [sku] })); de.stockNew[sku] = r.stock[sku] ?? null; } catch { /* shown as ? */ }
+    }
+    deRender();
+  }
+});
+$("dedlg").addEventListener("change", (e) => {
+  if (e.target.id === "de_all" && de?.p) { de.p.items.forEach((o, j) => { de.items[j].tick = e.target.checked && !o.locked; }); de.rid = newId(); deRender(); }
+});
+for (const id of ["de_client", "de_po", "de_inv", "de_date", "de_reason", "de_dnote", "de_enote"]) $(id).addEventListener("input", () => { if (de) de.rid = newId(); });
+$("de_close").addEventListener("click", () => $("dedlg").close());
+$("de_cancel").addEventListener("click", () => $("dedlg").close());
+function deWaText(p, head, lines) {
+  return [`*${head}*`, `Client: ${p.client}`, `PO: ${p.po || "–"}${p.invoice ? ` · Invoice: ${p.invoice}` : ""}`,
+          `Date: ${p.date ? fmtDate(p.date) : p.date_text}`, WA_LINE, ...lines].join("\n");
+}
+$("deform").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  if (!de?.p || !de.p.can_change) return;
+  const mine = de, m = $("de_msg"), btn = $("de_save");
+  const bad = (t) => { m.className = "msg err"; m.textContent = t; m.hidden = false; };
+  const shown = mine.p.items.map((i) => i.row), was = deWas(mine.p);
+  let url, body, done;
+  if (mine.mode === "edit") {
+    const items = mine.p.items.map((o, j) => ({ row: o.row, sku: mine.items[j].sku, qty: mine.items[j].qty, unit_price: mine.items[j].price }));
+    for (const it of items) {
+      if (!it.sku) return bad(`Row ${it.row}: type the SKU.`);
+      if (!(it.qty > 0)) return bad(`Row ${it.row}: the qty must be more than 0 (to take an item out, use Delete).`);
+      if (it.unit_price != null && !(it.unit_price >= 0)) return bad(`Row ${it.row}: the price is not a number.`);
+    }
+    if (!$("de_client").value.trim()) return bad("Choose the client.");
+    if (!$("de_po").value.trim() && mine.p.po) return bad("Type the PO number.");
+    if (!$("de_date").value) return bad("Choose the dispatch date.");
+    const neg = deAfter().filter((x) => x.after != null && x.after < 0);
+    if (neg.length && !confirm(`Stock goes below 0: ${neg.map((x) => `${x.sku} ${num(x.after)}`).join(", ")}.\n\nSave anyway?`)) return;
+    body = { request_id: mine.rid, shown, was, client: $("de_client").value.trim(), po: $("de_po").value.trim(),
+             invoice_no: $("de_inv").value.trim(), date: $("de_date").value, items, note: $("de_enote").value.trim() };
+    url = "/dispatch/edit";
+    done = (r) => [`✓ Dispatch changed in In/Out (${r.cells} cell${r.cells === 1 ? "" : "s"}).`,
+                   r.changes?.length ? deWaText(mine.p, "CORRECTION to a dispatch", r.changes) : ""];
+  } else {
+    const rows = mine.p.items.filter((o, j) => mine.items[j].tick).map((o) => o.row);
+    if (!rows.length) return bad("Tick the items to delete.");
+    if (!$("de_reason").value) return bad("Choose why it is deleted.");
+    if ($("de_reason").value === "other" && !$("de_dnote").value.trim()) return bad("Write the reason in the note (you chose Other).");
+    const what = rows.length === shown.length ? "the WHOLE dispatch" : `${rows.length} of its ${shown.length} items`;
+    if (!confirm(`Delete ${what} from In/Out (Manual)1?\n\nThe stock goes back up; the order shows them as still to send.` +
+                 "\n\nA copy is kept; it can't be undone from the platform.")) return;
+    body = { request_id: mine.rid, shown, was, rows, reason: $("de_reason").value, note: $("de_dnote").value.trim() };
+    url = "/dispatch/delete";
+    done = (r) => [r.already ? "✓ Already deleted." : `✓ ${r.rows} row${r.rows === 1 ? "" : "s"} deleted from In/Out.`,
+                   r.deleted?.length ? deWaText(mine.p, "CANCELLED: not going (deleted from the dispatch)", r.deleted) : ""];
+  }
+  btn.disabled = true; m.hidden = true;
+  try {
+    const r = await poFetch(url, jsonPost(body));
+    const det = r.data.detail, code = det && det.code;
+    if (r.ok) { $("dedlg").close(); de = null; const [msg, wa] = done(r.data); mine.after?.(msg, wa); return; }
+    if (code === "client_not_in_list" && det.suggest) $("de_client").value = det.suggest;
+    if (code !== "no_answer") mine.rid = newId();
+    bad(detailText(det) || "HTTP " + r.status);
+    if (code === "changed") setTimeout(() => { if (de === mine) openDispatchChange(mine.g, mine.mode, mine.after); }, 2500);
+  } catch (er) { bad(er.message); }
+  finally { btn.disabled = !(de?.p?.can_change); }
 });
 
 for (const fn of ["renderBulk", "renderInvoice", "renderLines", "renderImLines"]) {  // results that arrive later are saved too

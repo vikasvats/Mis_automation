@@ -273,6 +273,46 @@ paste the new file, then **Deploy → Manage deployments → Edit → Version: N
 
 `POST /purchase/change/preview` (read only), `POST /purchase/edit` and `POST /purchase/delete`.
 
+## Edit / Delete a dispatch (Picklist tab)
+
+This was the user's decision of 2026-12-09. The **Dispatches** list at the bottom of the Picklist tab shows every dispatch in
+In/Out (Manual)1. That includes dispatches saved from the Picklist here **and** ones typed with the sheet's own SAVE PICKLIST
+button. A dispatch is the Out rows for one client, one PO (J), one invoice no. (L) and one date, the same grouping as the Accounts
+page. Kits (BOM), returns / replacements (RETURN- / REPLACE-) and internal rows (stock correction, transfers) are not listed.
+
+Every dispatch has **✎ Edit** and **🗑 Delete**. So does each picklist under "Picklists saved for this order". The code is in
+[app/dispatch_edit.py](app/dispatch_edit.py).
+
+- **Edit** changes the whole dispatch's **client** (K), **PO** (J), **our invoice no.** (L) and **date** (D), and each item's **SKU**
+  (B), **qty** (E) and **unit price** (N). Only the cells that change are written. Every change is in Edit history (the
+  "Dispatches" filter), and **Undo** is there.
+  - **Client:** must be a name from column K's dropdown list. It is written in the list's spelling. A name not in the list is
+    refused, and the closest name is offered.
+  - **Changing the client or PO** can move the dispatch to another order: it then counts as sent for the order with that PO (or
+    client). The window shows which order item each row counts for now.
+- **Delete** removes the ticked items, or the whole dispatch, from In/Out. It needs a reason: entered twice / by mistake / the goods
+  did not go / other. The stock goes back up, and the order shows the items as still to send. A copy of every row is kept in
+  `deleted_rows`, and Edit history shows it. There is **no Undo**.
+- **Who:** any staff or admin, any date. An Accounts login can't.
+- **Entered in Tally:** a sale marked "entered in Tally" on the Accounts page can't be edited or deleted (Undo is blocked too).
+  Press Undo on the Accounts page first, and correct Tally. A dispatch dated before the Accounts page's start date shows a warning:
+  it is probably in Tally already.
+- **Return / replacement:** for an item of an order with a return or a replacement, only the price and the invoice no. can change.
+  Its qty, SKU, client, PO and date can't, and it can't be deleted.
+- **Stock below 0:** the window shows the stock after the change. Below 0 (a higher qty, or another SKU) is shown in red but allowed.
+- **WhatsApp:** a message already sent can't be taken back. After an edit or delete, a correction message is ready above the list,
+  with 📲 Godown / 📲 Office group / Copy buttons.
+
+**Safety** is the same as Edit / Delete purchase: you see the dispatch first, and the page sends back what it showed. Every row is
+checked by the script first (SKU, Out, date, qty, PO, client). There are no double writes, and no sheet read runs during a Delete.
+The platform's picklists follow: their items' SKU / qty / price change with an edit, and deleted items go, so "WhatsApp again"
+sends the right items.
+
+**No script update is needed.** Edit uses `LocalPurchaseApi.gs` "edit"; Delete uses `PicklistApi.gs` "delete_rows". Both are live
+since 2026-12-09.
+
+`GET /dispatch/history?days=&q=`, `POST /dispatch/change/preview` (read only), `POST /dispatch/edit` and `POST /dispatch/delete`.
+
 ## Return Order and Replacement Order
 
 These two tabs come after **Picklist** on the **Sales Order** page. **Recent orders punched here** has **Return ›** and

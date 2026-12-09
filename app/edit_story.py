@@ -14,11 +14,14 @@ from decimal import Decimal, InvalidOperation
 from typing import Any
 
 KINDS = {   # filter -> which cells
-    "order": "(e.tab = 'Order_Log' OR (e.field = 'deleted' AND e.note NOT LIKE 'Purchase%%'))",
+    "order": ("(e.tab = 'Order_Log' OR (e.field = 'deleted' AND e.note NOT LIKE 'Purchase%%' "
+              "AND e.note NOT LIKE 'Dispatch%%'))"),
     "invoice": "e.tab = 'In/Out (Manual)1' AND e.field = 'supplier_invoice'",
     "price": "e.tab = 'In/Out (Manual)1' AND e.field = 'purchase_price'",
     "purchase": ("e.tab = 'In/Out (Manual)1' AND (e.field IN ('purchase_party', 'purchase_date', 'purchase_sku', "
                  "'purchase_qty') OR e.note LIKE 'Purchase%%')"),
+    "dispatch": "e.tab = 'In/Out (Manual)1' AND (e.field IN ('out_client', 'out_po', 'out_invoice', "
+                 "'out_date', 'out_sku', 'out_qty', 'out_price') OR e.note LIKE 'Dispatch%%')",
     "bom": "e.tab LIKE 'BOM %%'",
 }
 ORDER_FIELDS = [("sku", "SKU"), ("part_number", "Part no."), ("description", "Description"), ("make", "Make"),
@@ -158,6 +161,44 @@ def _purchase_story(cells: list[dict]) -> tuple[str, list[str], str]:
     return f"changed the purchase from {party}", head + lines, where
 
 
+def _is_dispatch_change(cells: list[dict]) -> bool:
+    """Edit / Delete dispatch (app/dispatch_edit.py): out_* fields, or a "Dispatch ..." note."""
+    return any(c["field"].startswith("out_") or (c.get("note") or "").startswith("Dispatch") for c in cells)
+
+
+DISPATCH_HEAD = {"out_client": "Client", "out_po": "PO", "out_invoice": "Our invoice no.", "out_date": "Date"}
+
+
+def _dispatch_story(cells: list[dict]) -> tuple[str, list[str], str]:
+    client = cells[0]["ref"]
+    rows = [c["sheet_row"] for c in cells]
+    where = f"In/Out (Manual)1 row{'s' if len(set(rows)) > 1 else ''} {_ranges(rows)}"
+    if all(c["field"] == "deleted" for c in cells):
+        whole = any((c.get("note") or "").startswith("Dispatch deleted") for c in cells)
+        title = f"deleted {'the dispatch' if whole else 'items of the dispatch'} to {client}"
+        return title, [f"Deleted row {c['sheet_row']}: {c['old_value']}" for c in cells], where
+    head, seen, lines = [], set(), []
+    by_row: dict[int, list[dict]] = defaultdict(list)
+    for c in cells:
+        by_row[c["sheet_row"]].append(c)
+    for row, cs in sorted(by_row.items()):
+        parts = []
+        for c in cs:
+            o, n = c["old_value"], c["new_value"]
+            if c["field"] in DISPATCH_HEAD:          # the whole dispatch: told once
+                label = DISPATCH_HEAD[c["field"]]
+                if (label, o, n) not in seen:
+                    seen.add((label, o, n))
+                    head.append(f"{label}: {_v(o)} → {_v(n)}")
+            elif c["field"] == "out_price":
+                parts.append(f"Price {_money(o)} → {_money(n)}")
+            else:
+                parts.append(f"{'SKU' if c['field'] == 'out_sku' else 'Qty'} {_v(o)} → {_v(n)}")
+        if parts:
+            lines.append(f"{cs[0]['sku']} (row {row}): " + " · ".join(parts))
+    return f"changed the dispatch to {client}", head + lines, where
+
+
 def _inout_story(cells: list[dict], field: str) -> tuple[str, list[str], str]:
     party = cells[0]["ref"]
     rows = [c["sheet_row"] for c in cells]
@@ -219,6 +260,9 @@ def _story(conn, cells: list[dict], ctx: dict) -> dict[str, Any]:
     elif tab.startswith("BOM "):
         kind = "bom"
         title, lines, where = _bom_story(conn, cells, ctx["changes"].get(ctx["orig_of"].get(str(cells[0]["request_id"]), str(cells[0]["request_id"]))), undo)
+    elif _is_dispatch_change(cells):
+        kind = "dispatch"
+        title, lines, where = _dispatch_story(cells)
     elif _is_purchase_change(cells):
         kind = "purchase"
         title, lines, where = _purchase_story(cells)
