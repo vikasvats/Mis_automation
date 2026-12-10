@@ -78,14 +78,19 @@ def _po2order(conn) -> dict[str, str]:
     return out
 
 
-def _picklist_rows(conn) -> dict[int, int]:
-    """{In/Out row: picklist id} of the picklists saved from the platform."""
-    out: dict[int, int] = {}
-    for p in conn.execute("""SELECT id, first_row, rows FROM picklists WHERE status = 'sent'
+def _picklist_rows(conn) -> dict[int, str]:
+    """{In/Out row: SKU} of the picklists saved from the platform. Their row numbers are from when they were saved
+    (rows deleted / moved by hand in the sheet shift them): a row counts only while it still has that SKU."""
+    out: dict[int, str] = {}
+    for p in conn.execute("""SELECT first_row, rows, items FROM picklists WHERE status = 'sent'
                              AND first_row IS NOT NULL""").fetchall():
-        for i in range(p["rows"] or 0):
-            out[p["first_row"] + i] = p["id"]
+        for i, it in enumerate((p["items"] or [])[:p["rows"] or 0]):
+            out[p["first_row"] + i] = str(it.get("sku", "")).upper()
     return out
+
+
+def _saved_here(picked: dict[int, str], m: dict[str, Any]) -> bool:
+    return picked.get(m["sheet_row"]) == str(m["sku"] or "").upper()
 
 
 def _tally_marks(conn) -> dict[int, dict[str, Any]]:
@@ -152,7 +157,7 @@ def listing(conn, q: str = "", days: int | None = 90, today: date | None = None)
         g["qty"] += m["qty"]
         g["value"] += m["qty"] * (m["unit_price"] or 0)
         g["no_price"] = g["no_price"] or not m["unit_price"]
-        g["saved_here"] = g["saved_here"] or m["sheet_row"] in picked
+        g["saved_here"] = g["saved_here"] or _saved_here(picked, m)
         g["tally"] = g["tally"] or marks.get(m["sheet_row"])
     out = list(groups.values())
     words = [w for w in (q or "").upper().split() if w]
@@ -264,7 +269,7 @@ def preview(conn, rows: list[int], user: dict[str, Any] | None, today: date | No
     return {"client": first["party"].strip(), "po": (first["ref"] or "").strip(), "invoice": (first["invoice_no"] or "").strip(),
             "date": first["move_date"].isoformat() if first["move_date"] else None, "date_text": first["date_text"],
             "items": items, "stock": _stock(conn, [m["sku"] for m in ms]), "tally": t,
-            "saved_here": any(r in picked for r in rws),
+            "saved_here": any(_saved_here(picked, m) for m in ms),
             "before_accounts": bool(start and first["move_date"] and first["move_date"] < start),
             "accounts_start": start.isoformat() if start else None,
             "can_change": not why, "why_not": why}
@@ -456,7 +461,9 @@ def edit(conn, sheet, body: dict[str, Any], user: dict[str, Any] | None, clients
                  n["sku"], n["qty"], _fmt(n["qty"]), n["price"],
                  n["sku"], p["part_number"] or "", n["sku"], p["description"] or "", n["sku"], p["make"] or "",
                  m["sheet_row"]))
-        _picklists_follow_edit(conn, {m["sheet_row"]: n for m, n in todo})
+        _picklists_follow_edit(conn, {m["sheet_row"]: {**n, "old_sku": m["sku"]} for m, n in todo},
+                               client=client if client_changed else None, po=po if po_changed else None,
+                               new_date=new_date if date_changed else None)
     return {"status": "ok", "cells": len(ids), "rows": len(payload),
             "changes": _changes_text(ms, new, client if client_changed else None, po if po_changed else None,
                                      inv if inv_changed else None, new_date if date_changed else None)}
@@ -494,8 +501,10 @@ def _picklists(conn, rows: list[int]) -> list[dict[str, Any]]:
                            AND first_row <= %s AND first_row + coalesce(rows, 1) - 1 >= %s""", (hi, lo)).fetchall()
 
 
-def _picklists_follow_edit(conn, new: dict[int, dict[str, Any]]) -> None:
-    """A platform picklist's items follow the edit (SKU / qty / price), so "WhatsApp again" sends the right thing."""
+def _picklists_follow_edit(conn, new: dict[int, dict[str, Any]], client: str | None = None, po: str | None = None,
+                           new_date: date | None = None) -> None:
+    """A platform picklist's items follow the edit (SKU / qty / price), so "WhatsApp again" sends the right thing.
+    A new client / PO / date too: its Edit / Delete buttons check that the rows they open are still this picklist's."""
     if not new:
         return
     for p in _picklists(conn, list(new)):
@@ -503,14 +512,17 @@ def _picklists_follow_edit(conn, new: dict[int, dict[str, Any]]) -> None:
         hit = False
         for i, it in enumerate(items[:p["rows"] or 0]):
             n = new.get(p["first_row"] + i)
-            if n is None:
+            # its row numbers are from when it was saved: rows deleted / moved by hand in the sheet can put another
+            # dispatch's row there. Only the item that row really is follows.
+            if n is None or str(it.get("sku", "")).upper() != str(n.get("old_sku", it.get("sku", ""))).upper():
                 continue
             hit = True
             items[i] = {**it, "sku": n["sku"], "qty": float(n["qty"]),
                         "unit_price": None if n["price"] is None else float(n["price"])}
         if hit:
-            conn.execute("UPDATE picklists SET items = %s, updated_at = now() WHERE id = %s",
-                         (json.dumps(items, default=str), p["id"]))
+            conn.execute("""UPDATE picklists SET items = %s, sheet_client = coalesce(%s, sheet_client),
+                                po_number = coalesce(%s, po_number), pick_date = coalesce(%s, pick_date), updated_at = now()
+                            WHERE id = %s""", (json.dumps(items, default=str), client, po, new_date, p["id"]))
 
 
 # --------------------------------------------------------------------------- delete

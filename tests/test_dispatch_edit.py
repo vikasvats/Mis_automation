@@ -93,6 +93,30 @@ def test_edit_writes_only_what_changed_and_undo(data):
     assert (m18["sku"], m18["qty"]) == ("AE2", 1)
 
 
+def test_edit_client_po_date_follow_into_the_picklist(data):
+    """The saved picklist's Edit / Delete buttons check that the rows they open are still this picklist's (client, PO,
+    SKUs): a client / PO / date changed here must change the saved picklist too, or the next Edit is refused."""
+    data.execute("""INSERT INTO picklists (request_id, status, order_number, customer, po_number, sheet_client, pick_date,
+                                           items, first_row, rows)
+                    VALUES (%s, 'sent', 'AEE/ORD/1', 'BIG CUSTOMER LTD', 'BY MAIL', 'BIG CUSTOMER LTD', '2026-11-15',
+                            '[{"sku": "AE2", "qty": 1}]', 14, 1)""", (rid(),))
+    # another picklist whose saved row number is stale (rows moved by hand): row 14 is NOT its item (AE9 there then)
+    data.execute("""INSERT INTO picklists (request_id, status, order_number, customer, po_number, sheet_client, pick_date,
+                                           items, first_row, rows)
+                    VALUES (%s, 'sent', 'AEE/ORD/9', 'NINE LTD', 'PO-9', 'NINE LTD', '2026-11-01',
+                            '[{"sku": "AE9", "qty": 4}]', 14, 1)""", (rid(),))
+    data.commit()
+    p, was = look(data, 14)
+    out = de.edit(data, FakeLP(), body_edit(p, was, client="OTHER CLIENT", po="PO-NEW", date="2026-11-16"), STAFF, today=TODAY)
+    assert out["status"] == "ok"
+    stale = data.execute("SELECT sheet_client, po_number, items FROM picklists WHERE order_number = 'AEE/ORD/9'").fetchone()
+    assert (stale["sheet_client"], stale["po_number"], stale["items"]) == ("NINE LTD", "PO-9", [{"sku": "AE9", "qty": 4}])
+    assert not any(g["saved_here"] and g["client"] == "NINE LTD" for g in de.listing(data, "", None, TODAY))
+    pl = data.execute("SELECT sheet_client, po_number, pick_date, customer FROM picklists WHERE order_number = 'AEE/ORD/1'").fetchone()
+    assert (pl["sheet_client"], pl["po_number"], pl["pick_date"], pl["customer"]) == (
+        "OTHER CLIENT", "PO-NEW", date(2026, 11, 16), "BIG CUSTOMER LTD")
+
+
 def test_client_must_be_in_column_k_list(data):
     p, was = look(data, 12)
     with pytest.raises(se.EditError) as e:

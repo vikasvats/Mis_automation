@@ -283,6 +283,14 @@ Now:
 - The server refuses such a name unless the page says the user confirmed it, so a tab still showing the old page can't
   write the wrong client: it is told to reload (Ctrl+F5).
 
+A saved picklist keeps the row number it was written at, but rows deleted / moved by hand in the sheet shift the rows
+under them (10/12/2026: 63 of 79 saved picklists were no longer at their rows; 789's row 24290 was inside 788). So:
+- **Edit / Delete on a saved picklist** finds the dispatch by what it is (PO, client or K name, SKUs, date) in the
+  Dispatches list, not by its row number; none or two found: it says so and points to the Dispatches list.
+- The dialog checks once more that the rows it read are that picklist's; if not, nothing can be changed from there.
+- A dispatch edit changes a saved picklist's items only where the row still has the picklist's SKU, and a new client /
+  PO / date is copied into it. The "saved from the platform" mark needs the same SKU too.
+
 ## Edit / Delete a dispatch (Picklist tab)
 
 This was the user's decision of 2026-12-09. The **Dispatches** list at the bottom of the Picklist tab shows every dispatch in

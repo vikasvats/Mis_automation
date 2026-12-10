@@ -6101,14 +6101,28 @@ async function sendWa(kind, savedPick) {
   window.open(waUrl, "_blank", "noopener");
 }
 $("pk_wa_godown").addEventListener("click", () => sendWa("godown"));
-$("pk_saved").addEventListener("click", (e) => {
+$("pk_saved").addEventListener("click", async (e) => {
   const eb = e.target.closest("button[data-pkedit],button[data-pkdel]");
   if (eb) {
     const p = pick?.saved?.[+(eb.dataset.pkedit ?? eb.dataset.pkdel)];
     if (!p) return;
-    const g = { client: p.sheet_client || p.customer, po: p.po_number, invoice: "", date: p.pick_date,
-                rows: p.rows === 1 ? String(p.first_row) : `${p.first_row}–${p.first_row + p.rows - 1}`, items: [{ row: p.first_row }] };
-    openDispatchChange(g, eb.dataset.pkedit != null ? "edit" : "delete", (msg, wa) => { pickMsg(msg, "ok"); dspDone(msg, wa); });
+    // found by WHAT it is (client, PO, SKUs, date), not by the row number it had when saved: rows deleted / moved by
+    // hand in the sheet change the numbers, and another dispatch can be there now (2026-12-10: 789's row 24290 was
+    // inside 788). The dialog checks it once more when it reads the rows.
+    const want = { clients: [p.sheet_client, p.customer], po: p.po_number, skus: (p.items || []).map((i) => i.sku) };
+    eb.disabled = true;
+    try {
+      const d = await api(`/dispatch/history?q=${encodeURIComponent(p.po_number || "")}&days=0`);
+      const same = d.dispatches.filter((g) => deIsPicklist(want, g));
+      const hits = same.filter((g) => g.date === p.pick_date).length ? same.filter((g) => g.date === p.pick_date) : same;
+      if (hits.length !== 1) {
+        pickMsg(hits.length ? `More than one dispatch in In/Out matches this picklist (rows ${hits.map((g) => esc(g.rows)).join(", ")}): use the <b>Dispatches</b> list below.`
+          : `This picklist is not in In/Out (Manual)1 as it was saved any more (its rows were changed or deleted in the sheet): find the dispatch in the <b>Dispatches</b> list below.`, "err");
+        return;
+      }
+      openDispatchChange({ ...hits[0], expect: want }, eb.dataset.pkedit != null ? "edit" : "delete", (msg, wa) => { pickMsg(msg, "ok"); dspDone(msg, wa); });
+    } catch (err) { pickMsg("Could not read the dispatches: " + esc(err.message), "err"); }
+    finally { eb.disabled = false; }
     return;
   }
   const b = e.target.closest("button[data-pkwa]");
@@ -9702,6 +9716,12 @@ async function openDispatchChange(g, mode, after) {
   try {
     const p = await api("/dispatch/change/preview", jsonPost({ rows: g.items.map((i) => i.row) }));
     if (de?.g !== g) return;
+    if (g.expect && !deIsPicklist(g.expect, p)) {
+      $("de_rows").innerHTML = "";
+      $("de_block").innerHTML = `In/Out row ${esc(g.items[0].row)} is no longer this picklist's: the sheet now has <b>${esc(p.client)}</b> · PO ${esc(p.po || "–")} there ` +
+        `(rows were moved or changed in the sheet since it was saved). Nothing can be changed from here: find the dispatch in the <b>Dispatches</b> list below.`;
+      $("de_block").hidden = false; $("de_save").disabled = true; return;
+    }
     de.p = p;
     de.items = p.items.map((i) => ({ row: i.row, sku: i.sku, qty: i.qty, price: i.unit_price, tick: !i.locked }));
     const locked = p.items.some((i) => i.locked);
@@ -9720,6 +9740,13 @@ async function openDispatchChange(g, mode, after) {
     $("de_save").disabled = !p.can_change;
     deRender();
   } catch (e) { $("de_rows").innerHTML = `<tr><td class="hint">Could not read the dispatch: ${esc(e.message)}</td></tr>`; }
+}
+// the dispatch read at a saved picklist's row is still that picklist: same client (K name or order client), PO, SKUs
+function deIsPicklist(ex, p) {
+  const po = (v) => String(v || "").toUpperCase().replace(/\W/g, "");
+  const skus = new Set(p.items.map((i) => String(i.sku).toUpperCase()));
+  return ex.clients.some((c) => c && partyKey(c) === partyKey(p.client)) && po(p.po) === po(ex.po) &&
+    ex.skus.every((x) => skus.has(String(x).toUpperCase()));
 }
 async function deClients() {
   try {
