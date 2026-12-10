@@ -330,28 +330,77 @@ def edit(conn, sheet, body: dict[str, Any], user: dict[str, Any] | None, today: 
     return {"status": "ok", "cells": len(ids), "rows": len(payload)}
 
 
-def _entries(conn, rows: list[int]) -> list[dict[str, Any]]:
-    """The platform's saved purchases (local_purchase_entries) that wrote any of these In/Out rows."""
-    lo, hi = min(rows), max(rows)
-    return conn.execute("""SELECT * FROM local_purchase_entries WHERE status = 'sent' AND first_row IS NOT NULL
-                           AND first_row <= %s AND first_row + coalesce(rows, 1) - 1 >= %s""", (hi, lo)).fetchall()
+def _inv_key(v: Any) -> str:
+    return re.sub(r"\W", "", str(v or "")).upper()
+
+
+def _entry_items(conn, ms: list[dict[str, Any]]) -> dict[int, tuple[dict[str, Any], int]]:
+    """{In/Out row: (the platform's saved purchase that wrote it, the place of its item)}, for the rows ms as they are
+    BEFORE the change. Found by what the row is, like the Local purchases list's "Saved here": the same party, the same
+    invoice no. (or a saved "NEED INVOICE" purchase of the same party and date) and the same SKU. The saved row numbers
+    are from when it was saved: rows deleted / moved by hand in the sheet shift them (2026-12-10: 73 of 99 saved items
+    pointed at another purchase's row), so a row number counts only as a last resort, and only for the same party, SKU
+    and date. A row with no such saved item: none (nothing of the saved purchases changes for it: a saved purchase
+    left as it was is better than another purchase's changed)."""
+    if not ms:
+        return {}
+    keys = {party_key(m["party"]) for m in ms}
+    saved = [e for e in conn.execute("SELECT * FROM local_purchase_entries WHERE status = 'sent' ORDER BY id").fetchall()
+             if party_key(e["party"]) in keys]      # no commit: called inside the edit's / delete's transaction
+
+    def sku_of(it: Any) -> str:
+        return str((it or {}).get("sku") or "").upper()
+
+    def qty_of(it: Any) -> Decimal | None:
+        return _dec((it or {}).get("qty"))
+
+    def covers(e: dict[str, Any], row: int) -> bool:
+        return bool(e["first_row"]) and e["first_row"] <= row < e["first_row"] + (e["rows"] or len(e["items"] or []) or 1)
+
+    taken: set[tuple[int, int]] = set()
+    out: dict[int, tuple[dict[str, Any], int]] = {}
+    for m in sorted(ms, key=lambda m: m["sheet_row"]):
+        pk, sku, row = party_key(m["party"]), m["sku"].upper(), m["sheet_row"]
+        inv = _inv_key(_inv(m))
+        same = [e for e in saved if party_key(e["party"]) == pk]
+        by_inv = [e for e in same if inv and _inv_key(e["invoice_no"]) == inv]
+        by_day = [e for e in same if m["move_date"] and e["invoice_date"] == m["move_date"]
+                  and (not (e["invoice_no"] or "").strip() or NEED_INV.match(e["invoice_no"]))]
+        best = None
+        for group in (by_inv, by_day):
+            places = [(e, i) for e in group for i, it in enumerate(e["items"] or [])
+                      if sku_of(it) == sku and (e["id"], i) not in taken]
+            if places:
+                # several (the same SKU twice, or the same bill saved twice): the same qty first, then the one whose
+                # saved rows still cover this row, then the oldest
+                best = min(places, key=lambda p: (qty_of(p[0]["items"][p[1]]) != m["qty"], not covers(p[0], row),
+                                                  p[0]["id"], p[1]))
+                break
+        if best is None:      # last resort (the invoice no. changed by hand in the sheet): the saved row number, only
+            for e in same:    # when that place is this party's same SKU on the same date (never another bill's item)
+                i = row - e["first_row"] if covers(e, row) else -1
+                if (0 <= i < len(e["items"] or []) and sku_of(e["items"][i]) == sku and (e["id"], i) not in taken
+                        and m["move_date"] and e["invoice_date"] == m["move_date"]):
+                    best = (e, i)
+                    break
+        if best is not None:
+            taken.add((best[0]["id"], best[1]))
+            out[row] = best
+    return out
 
 
 def _entries_follow_edit(conn, ms, new, party, inv, new_date) -> None:
+    """The platform's saved purchases follow the edit (only the saved items that really are these rows)."""
     import json
-    rows = [m["sheet_row"] for m in ms]
-    for e in _entries(conn, rows):
+    found = _entry_items(conn, ms)
+    by_entry: dict[int, tuple[dict[str, Any], dict[int, dict[str, Any]]]] = {}
+    for row, (e, i) in found.items():
+        by_entry.setdefault(e["id"], (e, {}))[1][i] = new[row]
+    for e, places in by_entry.values():
         items = list(e["items"] or [])
-        hit = False
-        for i, it in enumerate(items):
-            n = new.get(e["first_row"] + i)
-            if n is None:
-                continue
-            hit = True
-            items[i] = {**it, "sku": n["sku"], "qty": float(n["qty"]),
+        for i, n in places.items():
+            items[i] = {**items[i], "sku": n["sku"], "qty": float(n["qty"]),
                         "unit_price": None if n["price"] is None else float(n["price"])}
-        if not hit:
-            continue
         conn.execute("""UPDATE local_purchase_entries SET items = %s, party = coalesce(%s, party),
                         invoice_no = coalesce(%s, invoice_no), invoice_date = coalesce(%s, invoice_date), updated_at = now()
                         WHERE id = %s""", (json.dumps(items, default=str), party, inv, new_date, e["id"]))
@@ -462,23 +511,25 @@ def _delete(conn, sheet, body: dict[str, Any], user: dict[str, Any] | None) -> d
     with conn.transaction():
         for m in ms:
             _keep(conn, rid, u, INOUT_TAB, m["sheet_row"], party, m["sku"], dict(m), reason)
-        _entries_follow_delete(conn, rid, u, list(gone), reason)
+        _entries_follow_delete(conn, rid, u, ms, reason)
         _close_inout(conn, gone)
     _requests_follow(conn, [m["sku"] for m in ms])
     return {"status": "ok", "rows": len(ms), "whole": whole}
 
 
-def _entries_follow_delete(conn, rid, u, rows: list[int], reason: str) -> None:
-    """A saved purchase loses the items whose rows were deleted (row numbers from BEFORE the delete); one left with no
-    item is marked cancelled. Its first_row moves up with the other records (order_delete._close_inout)."""
+def _entries_follow_delete(conn, rid, u, ms: list[dict[str, Any]], reason: str) -> None:
+    """A saved purchase loses the items whose rows were deleted (ms: the rows as they were BEFORE the delete, found by
+    what they are, see _entry_items); one left with no item is marked cancelled. Its first_row moves up with the other
+    records (order_delete._close_inout)."""
     import json
 
     from app.order_delete import _keep
-    gone = set(rows)
-    for e in _entries(conn, rows):
+    by_entry: dict[int, tuple[dict[str, Any], set[int]]] = {}
+    for e, i in _entry_items(conn, ms).values():
+        by_entry.setdefault(e["id"], (e, set()))[1].add(i)
+    for e, places in by_entry.values():
         items = list(e["items"] or [])
-        n = e["rows"] or len(items)
-        keep = [it for i, it in enumerate(items) if not (i < n and e["first_row"] + i in gone)]
+        keep = [it for i, it in enumerate(items) if i not in places]
         if len(keep) == len(items):
             continue
         _keep(conn, rid, u, "local_purchase_entries", e["first_row"], e["party"], "", dict(e), reason)

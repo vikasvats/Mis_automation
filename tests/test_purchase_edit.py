@@ -249,3 +249,84 @@ def test_delete_needs_a_reason_and_staff(data):
     with pytest.raises(se.EditError) as e:
         pe.delete(data, FakeLP(), {**b, "reason": "twice", "rows": [7]}, ADMIN)
     assert "items of this purchase" in str(e.value)
+
+
+# --------------------------------------------------------------------------- saved purchases with old row numbers
+# The user's request of 2026-12-10 ("check for the bugs", production): rows deleted by hand in In/Out had moved the
+# saved purchases' row numbers onto other purchases (e.g. JAI ENGINEERING's row 24133 = AESC's saved #52's old row).
+# Edit / Delete must change only the saved purchase that really is the row: party + invoice (or NEED INVOICE + date)
+# + SKU, never another supplier's or another bill's.
+def saved(db, party, inv, day, items, first_row, rows):
+    import json
+    return db.execute("""INSERT INTO local_purchase_entries (request_id, status, party, invoice_no, invoice_date, items,
+                                                             first_row, rows)
+                         VALUES (%s, 'sent', %s, %s, %s, %s, %s, %s) RETURNING id""",
+                      (rid(), party, inv, day, json.dumps(items), first_row, rows)).fetchone()["id"]
+
+
+def entry(db, i):
+    return db.execute("SELECT * FROM local_purchase_entries WHERE id = %s", (i,)).fetchone()
+
+
+def stale(db):
+    """TAYAL's own saved purchase now at rows 6-7 (its old numbers), SUPREME's old one at rows 4-5 (TAYAL's rows now)."""
+    tay = saved(db, "TAYAL BROTHERS", "NEED INVOICE", "2026-11-20",
+                [{"sku": "AE1", "qty": 5, "unit_price": 100}, {"sku": "AE2", "qty": 2, "unit_price": 50}], 6, 2)
+    sup = saved(db, "SUPREME", "SUP/0", "2026-11-01",
+                [{"sku": "AE1", "qty": 9, "unit_price": 7}, {"sku": "AE2", "qty": 9, "unit_price": 7}], 4, 2)
+    db.commit()
+    return tay, sup
+
+
+def test_edit_changes_only_the_saved_purchase_that_is_the_row(data):
+    tay, sup = stale(data)
+    before = entry(data, sup)
+    p, was = tayal(data)
+    items = [{**i, "unit_price": 120} if i["row"] == 4 else i for i in body_edit(p, was)["items"]]
+    pe.edit(data, FakeLP(), body_edit(p, was, items=items, invoice_no="TB/1"), STAFF, today=TODAY)
+    t = entry(data, tay)
+    assert [(i["sku"], i["unit_price"]) for i in t["items"]] == [("AE1", 120), ("AE2", 50)]
+    assert t["invoice_no"] == "TB/1"
+    s = entry(data, sup)                                   # the other supplier's saved purchase: untouched
+    assert (s["items"], s["invoice_no"], s["party"], s["updated_at"]) == (before["items"], "SUP/0", "SUPREME",
+                                                                          before["updated_at"])
+
+
+def test_delete_changes_only_the_saved_purchase_that_is_the_row(data):
+    tay, sup = stale(data)
+    p, was = tayal(data)
+    pe.delete(data, FakeLP(), {"request_id": rid(), "shown": [4, 5], "was": was, "rows": [4, 5], "reason": "twice"}, STAFF)
+    assert entry(data, tay)["status"] == "cancelled"        # both its items went
+    s = entry(data, sup)
+    assert (s["status"], [i["sku"] for i in s["items"]]) == ("sent", ["AE1", "AE2"])
+    assert [k["ref"] for k in data.execute(
+        "SELECT ref FROM deleted_rows WHERE what = 'local_purchase_entries'").fetchall()] == ["TAYAL BROTHERS"]
+
+
+def test_same_party_and_sku_of_another_bill_is_not_changed(data):
+    # ANAND's bill AMH/26-27/77 (10/11) saved with an old row number that is now its NEED INVOICE purchase of 21/11
+    # (row 6): the same party, the same SKU, but another bill -> not changed by editing / deleting row 6
+    other = saved(data, "ANAND MOTOR HOUSE", "AMH/26-27/77", "2026-11-10", [{"sku": "AE3", "qty": 4, "unit_price": 0}], 6, 1)
+    data.commit()
+    p = pe.preview(data, [6], ADMIN)
+    was = {"party": p["party"], "invoice": p["invoice"], "date_text": p["date_text"],
+           "items": [{"row": i["row"], "sku": i["sku"], "qty": i["qty"], "unit_price": i["unit_price"]} for i in p["items"]]}
+    items = [{**i, "unit_price": 55} for i in body_edit(p, was)["items"]]
+    pe.edit(data, FakeLP(), body_edit(p, was, items=items), STAFF, today=TODAY)
+    assert entry(data, other)["items"] == [{"sku": "AE3", "qty": 4, "unit_price": 0}]
+    p = pe.preview(data, [6], ADMIN)
+    was["items"][0]["unit_price"] = 55
+    pe.delete(data, FakeLP(), {"request_id": rid(), "shown": [6], "was": was, "rows": [6], "reason": "twice"}, STAFF)
+    assert entry(data, other)["status"] == "sent"
+
+
+def test_saved_purchase_found_after_its_rows_moved(data):
+    # SUPREME's SUP/9 (row 8 now) saved when it was row 2: found by party + invoice + SKU, follows the edit
+    sid = saved(data, "SUPREME", "SUP/9", "2026-11-11", [{"sku": "AE3", "qty": 4, "unit_price": None}], 2, 1)
+    data.commit()
+    p = pe.preview(data, [8], ADMIN)
+    was = {"party": p["party"], "invoice": p["invoice"], "date_text": p["date_text"],
+           "items": [{"row": i["row"], "sku": i["sku"], "qty": i["qty"], "unit_price": i["unit_price"]} for i in p["items"]]}
+    items = [{**i, "qty": 6} for i in body_edit(p, was)["items"]]
+    pe.edit(data, FakeLP(), body_edit(p, was, items=items), STAFF, today=TODAY)
+    assert [(i["sku"], i["qty"]) for i in entry(data, sid)["items"]] == [("AE3", 6)]
