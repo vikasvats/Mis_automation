@@ -219,6 +219,8 @@ class PicklistSaveIn(BaseModel):
     # fields the page's choice was dropped and the Order_Log name was always used
     sheet_client: str = Field(default="", max_length=200)
     force_client: bool = False
+    # the user confirmed a column K name that is not the order's client (else the server refuses it)
+    client_confirmed: bool = False
 
 
 @app.get("/picklist/options")

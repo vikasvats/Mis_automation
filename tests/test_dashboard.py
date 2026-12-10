@@ -899,7 +899,7 @@ def test_picklist_changed_retry_after_a_failed_save(data):
                     VALUES ('AEE/ORD/2', 'X', 'P', '', '', '', '', '', '2026-11-23', '[]', false, 'OLD NAME', %s, 'failed', 1,
                     '"OLD NAME" is not in the Client list of column K')""", (rid2,))
     data.commit()
-    r = ps.save(data, sheet2, {**b2, "sheet_client": "BIG CUSTOMER LIMITED"}, today)
+    r = ps.save(data, sheet2, {**b2, "sheet_client": "BIG CUSTOMER LIMITED", "client_confirmed": True}, today)
     assert r["status"] != "request_reused" and not isinstance(r, Exception)
 
 
@@ -923,6 +923,26 @@ def test_old_scripts_are_refused(data, monkeypatch):
     lp.clear_parties_cache(); ps.clear_options_cache()
 
 
+def test_picklist_k_name_of_another_client_needs_confirming(data):
+    """2026-12-10: the page still showed the LAST order's client while the new one loaded, and 788 (GRN) was written
+    as PRA INDIA. A K name that is not the order's client is refused unless the page says the user confirmed it;
+    the same client spelled differently ("Big Customer Pvt. Ltd.") is fine."""
+    import uuid
+    from app import picklist_save as ps
+    ps.clear_options_cache()
+    sheet = FakePickSheet()
+    base = {"order_number": "AEE/ORD/1", "customer_req": "REGULAR", "date": "2026-11-23", "items": [{"sku": "AE1", "qty": 1}]}
+    with pytest.raises(d.DashboardError, match="this order's client is"):
+        ps.save(data, sheet, {**base, "request_id": str(uuid.uuid4()), "sheet_client": "PRA INDIA PVT LTD"}, date(2026, 11, 23))
+    assert sheet.calls == []                                  # nothing reached the sheet
+    ok = ps.save(data, sheet, {**base, "request_id": str(uuid.uuid4()), "sheet_client": "Big Customer Pvt. Ltd."}, date(2026, 11, 23))
+    assert ok["status"] == "ok"
+    ok2 = ps.save(data, sheet, {**base, "items": [{"sku": "AE2", "qty": 1}], "request_id": str(uuid.uuid4()),
+                                "sheet_client": "PRA INDIA PVT LTD", "client_confirmed": True}, date(2026, 11, 23))
+    assert ok2["status"] == "ok" and ok2["picklist"]["sheet_client"] == "PRA INDIA PVT LTD"
+    ps.clear_options_cache()
+
+
 def test_old_picklist_script_allowed_by_the_user(data, monkeypatch):
     """PICKLIST_ALLOW_OLD_SCRIPT=yes: the user allows the old script for now; the typed K name is sent as it is."""
     import uuid
@@ -931,7 +951,7 @@ def test_old_picklist_script_allowed_by_the_user(data, monkeypatch):
     monkeypatch.setattr(ps, "_old_script_allowed", lambda: True)
     sheet = FakePickSheet(new=False)
     base = {"order_number": "AEE/ORD/1", "customer_req": "REGULAR", "date": "2026-11-23", "items": [{"sku": "AE1", "qty": 1}],
-            "sheet_client": "BIG CUSTOMER LTD (K NAME)"}
+            "sheet_client": "BIG CUSTOMER LTD (K NAME)", "client_confirmed": True}
     r = ps.save(data, sheet, {**base, "request_id": str(uuid.uuid4())}, date(2026, 11, 23))
     assert r["status"] == "ok" and sheet.calls[-1][1]["client"] == "BIG CUSTOMER LTD (K NAME)"
     ps.clear_options_cache()
@@ -972,7 +992,7 @@ def test_learned_k_list_with_the_old_script(data, monkeypatch):
     assert ps.save(data, sheet, {**base, "request_id": str(uuid.uuid4()), "sheet_client": "BIG CUSTOMER LIMITED",
                                  "confirm_recent": True}, today)["status"] == "ok"
     assert ps.save(data, sheet, {**base, "request_id": str(uuid.uuid4()), "sheet_client": "NEW PARTY"}, today)["status"] == "client_not_in_list"
-    r2 = ps.save(data, sheet, {**base, "request_id": str(uuid.uuid4()), "sheet_client": "NEW PARTY", "force_client": True,
+    r2 = ps.save(data, sheet, {**base, "request_id": str(uuid.uuid4()), "sheet_client": "NEW PARTY", "force_client": True, "client_confirmed": True,
                                "confirm_recent": True}, today)
     assert r2["status"] == "ok" and sheet.calls[-1][1]["client"] == "NEW PARTY"
     ps.clear_options_cache()

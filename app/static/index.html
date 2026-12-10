@@ -5736,6 +5736,9 @@ async function loadPick(order) {
     if (!same) {
       // another order: the last order's transport / city must not stay; the new customer's come with the options
       for (const id of PK_TRIP) { $(id).value = ""; delete $(id).dataset.typed; }
+      // the last order's client must not stay in the box while this one's loads (2026-12-10: 788 saved as PRA INDIA)
+      pickClient = { ...pickClient, loading: true, filled: "" };
+      $("pkd_client").value = ""; $("pkd_clienthint").textContent = "Loading the client name for column K…";
       initSend(); loadPickOptions();
     }
   } catch (e) { pick = null; showPickMsg(e.message, "err"); }
@@ -5870,9 +5873,14 @@ $("pk_waonly").addEventListener("input", () => {
 // ("NISHTHA EARTHMOVERS" vs "NISHTHA EARTHMOVERS LLP"). Same / remembered name: filled in. A close name: filled in
 // yellow, and Save asks to confirm it (the user approves). Nothing close: the user picks it from the list.
 let pickClient = { how: null, clients: null, k_checked: true };
+// the server's party_key: no Pvt Ltd / dots / spaces / plural S ("GRN CONSTRUCTION PVT LTD" = "GRN Constructions Pvt. Ltd.")
+const partyKey = (v) => String(v || "").toUpperCase().replace(/\b(M\/S|MS|PVT|PRIVATE|LTD|LIMITED|LLP|CO|COMPANY|THE|AND)\b\.?|&/g, " ")
+  .replace(/[^A-Z0-9 ]/g, " ").split(/\s+/).filter(Boolean)
+  .map((w) => w.length > 3 && w.endsWith("S") && !w.endsWith("SS") ? w.slice(0, -1) : w).join("");
 function setPickClient(o) {
   pickClient = { how: o.client?.how ?? null, clients: o.clients ?? null, k_checked: o.k_checked !== false || !!o.old_script_allowed,
-                 old: !!o.old_script_allowed, learned: !!o.clients_learned, approved: false };
+                 old: !!o.old_script_allowed, learned: !!o.clients_learned, approved: false, loading: false,
+                 filled: o.client?.name || "" };   // filled: the name the platform put in (same / remembered / close)
   $("pkd_clients").innerHTML = (o.clients || []).map((c) => `<option value="${esc(c)}">`).join("");
   const box = $("pkd_client"), hint = $("pkd_clienthint");
   box.value = o.client?.name || ""; box.classList.toggle("check", o.client?.how === "close" || (!o.client?.name && !!o.clients));
@@ -5916,7 +5924,13 @@ async function loadPickOptions(refresh) {
     $("pk_save").title = o.connected ? "" : "The PICKLIST sheet is not connected yet: " + (o.sheet_error || "");
     waGroups = o.wa_groups || {};
     setPickClient(o);
-  } catch (e) { $("pkd_last").textContent = "Could not load the suggestions: " + e.message; }
+  } catch (e) {
+    $("pkd_last").textContent = "Could not load the suggestions: " + e.message;
+    if (pick && pick.order_number === forOrder) {   // no list: the Order_Log name (the server still checks it)
+      pickClient = { ...pickClient, loading: false, filled: pick.customer };
+      $("pkd_client").value = pick.customer; $("pkd_clienthint").textContent = "Could not read column K's list: the Order_Log name is used.";
+    }
+  }
 }
 function pickMsg(html, cls) { const m = $("pk_savemsg"); m.className = "msg" + (cls ? " " + cls : ""); m.innerHTML = html; m.hidden = !html; }
 async function savePick(confirmRecent) {
@@ -5928,6 +5942,7 @@ async function savePick(confirmRecent) {
   items.forEach((x) => { totalBySku[x.l.sku] = (totalBySku[x.l.sku] || 0) + x.qty; });
   const over = items.filter((x) => totalBySku[x.l.sku] > (x.l.stock ?? 0));
   const client = $("pkd_client").value.trim();
+  if (pickClient.loading) { pickMsg("Wait a moment: the client name for column K is still loading (the platform reads the sheet). Press Save again in a few seconds.", "err"); return; }
   if (!pickClient.k_checked) { pickMsg("Not saved: the PICKLIST script (PicklistApi.gs) must be updated first. Use the sheet's own SAVE PICKLIST button meanwhile.", "err"); return; }
   if (pickClient.clients && !client) { pickMsg("Pick the <b>Client name in In/Out</b> (column K only takes the names of its list).", "err"); $("pkd_client").focus(); return; }
   let forceClient = false;
@@ -5946,6 +5961,9 @@ async function savePick(confirmRecent) {
       `(or column K set to "Show a warning"), otherwise the sheet refuses it after writing part of the rows.\n\nIs the name in the list?`)) { $("pkd_client").focus(); return; }
   if (!confirmRecent && pickClient.how === "close" && !pickClient.approved &&
       !confirm(`Client name in In/Out (column K):\n\n${client}\n\n(Order_Log says: ${pick.customer})\n\nIs this the right client?`)) { $("pkd_client").focus(); return; }
+  // a name typed / picked here that is not this order's client: asked once (the platform's own name is not asked)
+  if (!confirmRecent && client && client !== pickClient.filled && partyKey(client) !== partyKey(pick.customer) &&
+      !confirm(`Column K of In/Out will say:\n\n${client}\n\nbut this order's client (Order_Log) is:\n\n${pick.customer}\n\nIs that right?`)) { $("pkd_client").focus(); return; }
   if (!confirmRecent) {
     const txt = `Save picklist ${pick.order_number} (${client || pick.customer}):\n\n${items.length} item${items.length === 1 ? "" : "s"} → ${items.length} "Out" row${items.length === 1 ? "" : "s"} in In/Out (Manual)1 (stock goes down).` +
       (over.length ? `\n\n⚠ More than the live stock (allowed, shown on the dashboard):\n` + over.map((x) => `${x.l.sku}: send ${num(x.qty)}, stock ${num(x.l.stock ?? 0)}`).join("\n") : "");
@@ -5953,7 +5971,7 @@ async function savePick(confirmRecent) {
   }
   const body = { request_id: pickReqId, order_number: pick.order_number, customer_req: $("pkd_req").value,
     transport: $("pkd_transport").value.trim(), city: $("pkd_city").value.trim(), manual_transport: $("pkd_manual").value.trim(),
-    message: $("pk_message").value.trim(), confirm_recent: !!confirmRecent, sheet_client: client, force_client: forceClient,
+    message: $("pk_message").value.trim(), confirm_recent: !!confirmRecent, sheet_client: client, force_client: forceClient, client_confirmed: true,
     items: items.map((x) => ({ sku: x.l.sku, row: x.l.sheet_row, qty: x.qty, remark: x.remark, order_qty: x.oq === "" ? null : looseNum(x.oq) })) };
   if (body.items.some((x) => x.order_qty !== null && !(x.order_qty >= 0))) { pickMsg("Order qty must be a number.", "err"); return; }
   const btn = $("pk_save"); btn.disabled = true; btn.textContent = "Saving…"; pickMsg("Saving to In/Out (Manual)1… please wait", "");

@@ -273,6 +273,16 @@ paste the new file, then **Deploy → Manage deployments → Edit → Version: N
 
 `POST /purchase/change/preview` (read only), `POST /purchase/edit` and `POST /purchase/delete`.
 
+## Picklist: the client name in column K
+
+On 10/12/2026, 788 (GRN) was saved as PRA INDIA, the client of the order before it. The "Client name in In/Out (column K)"
+box kept the last order's name while the new one loaded (8-10 s: the platform reads the sheet), and Save was pressed then.
+Now:
+- Opening another order empties the box at once ("Loading the client name…"). **Save waits** until this order's name is in.
+- A name that is not the order's client (another spelling of the same client is fine) is **asked once** before saving.
+- The server refuses such a name unless the page says the user confirmed it, so a tab still showing the old page can't
+  write the wrong client: it is told to reload (Ctrl+F5).
+
 ## Edit / Delete a dispatch (Picklist tab)
 
 This was the user's decision of 2026-12-09. The **Dispatches** list at the bottom of the Picklist tab shows every dispatch in

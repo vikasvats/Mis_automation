@@ -315,6 +315,12 @@ def save(conn, sheet, data: dict[str, Any], today: date | None = None) -> dict[s
             return {"status": "client_not_in_list", "client": client, "clients": clients, "learned": learned,
                     "suggest": client_for(conn, p["customer"], clients)}
         client = hit
+    # 2026-12-10: the page still showed the LAST order's client while the new one loaded, and 788 (GRN) was written
+    # as PRA INDIA. A name that is not this order's client is written only when the page says the user confirmed it
+    # (or it is the name the platform itself filled in: chosen before for this client / a close spelling approved).
+    if party_key(client) != party_key(p["customer"]) and not data.get("client_confirmed"):
+        raise DashboardError(f'Not saved: column K would say "{client}", but this order\'s client is "{p["customer"]}". '
+                             "Reload the page (Ctrl+F5), check \"Client name in In/Out\" and save again.")
     p["sheet_client"] = client
     sheet_pick = {"client": client, "po_number": p["po_number"], "date": p["pick_date"].isoformat(),
                   "items": [{"sku": it["sku"], "quantity": float(it["qty"]),
