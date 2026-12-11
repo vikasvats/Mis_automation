@@ -346,8 +346,8 @@ class PickedItemIn(BaseModel):
 
 
 class PickedIn(BaseModel):
-    pick: int
-    warehouse: int
+    pick: int = Field(ge=1, le=2**31 - 1)
+    warehouse: int = Field(ge=1, le=2**31 - 1)
     items: list[PickedItemIn] = Field(default_factory=list, max_length=300)
 
 

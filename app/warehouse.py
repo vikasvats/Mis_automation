@@ -140,6 +140,15 @@ def _may_undo(user: dict[str, Any], e: dict[str, Any], today: date) -> bool:
     return user["role"] == "admin" or (e["user_id"] == user["id"] and e["at"].astimezone(IST).date() == today)
 
 
+def _last_press(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """What the newest press of "Mark as picked" saved. Only that can be undone: an older one under a newer one
+    ("6 put back") would leave a picked qty that never was."""
+    if not events:
+        return []
+    top = max(events, key=lambda e: e["id"])
+    return [e for e in events if e["at"] == top["at"] and e["username"] == top["username"]]
+
+
 def dashboard(conn, user: dict[str, Any]) -> dict[str, Any]:
     today = datetime.now(IST).date()
     whs = _mine(conn, user)
@@ -155,11 +164,15 @@ def dashboard(conn, user: dict[str, Any]) -> dict[str, Any]:
         else:
             once[k] = r
     rows = list(once.values())
+    per: dict[tuple[int, int], dict[int, dict[str, Any]]] = {}      # (picklist, warehouse) -> what was picked there
+    for r in rows:
+        per.setdefault((r["pick"], r["wid"]), {}).update({e["id"]: e for e in ev.get((r["pick"], r["sku"].upper()), [])})
+    may = {e["id"] for es in per.values() for e in _last_press(list(es.values())) if _may_undo(user, e, today)}
     for r in rows:
         mine = ev.get((r["pick"], r["sku"].upper()), [])
         r["by"] = mine[-1]["username"] if mine else ""
         r["picked_at"] = mine[-1]["at"].astimezone(IST).isoformat() if mine else ""
-        r["undo"] = any(_may_undo(user, e, today) for e in mine)
+        r["undo"] = any(e["id"] in may for e in mine)
     return {"user": user.get("full_name") or user["username"], "admin": user["role"] == "admin", "today": today.isoformat(),
             "warehouses": [{"id": w["id"], "name": w["name"]} for w in whs], "rows": rows}
 
@@ -196,7 +209,8 @@ def undo(conn, user: dict[str, Any], pid: int, wid: int) -> None:
     today = datetime.now(IST).date()
     with conn.transaction():
         skus = {r["sku"].upper() for r in _lock(conn, pid, user, wid)}
-        mine = [e for (_, sku), es in _events(conn, [pid]).items() if sku in skus for e in es if _may_undo(user, e, today)]
+        done = [e for (_, sku), es in _events(conn, [pid]).items() if sku in skus for e in es]
+        mine = [e for e in _last_press(done) if _may_undo(user, e, today)]
         if not mine:
             raise AuthError("Only the person who marked it can undo it, on the same day. Ask the admin.", 403)
         conn.execute("UPDATE warehouse_picks SET undone_at = now(), undone_by = %s WHERE id = ANY(%s)",

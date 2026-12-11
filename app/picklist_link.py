@@ -92,7 +92,8 @@ def _in_sheet(conn, picks: list[dict[str, Any]]) -> dict[tuple[int, int], Decima
     if not st or not st["last_ok_at"]:
         return {}
     upto = st["last_ok_at"] - timedelta(minutes=3)            # saved while that read was running: wait for the next
-    want = [(p, i, it) for p in picks if p["at"] < upto for i, it in enumerate(p["items"] or [])]
+    want = [(p, i, it) for p in picks if p["at"] < upto for i, it in enumerate(p["items"] or [])
+            if not it.get("changed_at") or datetime.fromisoformat(it["changed_at"]) < upto]
     if not want:
         return {}
     pool: dict[str, list[dict[str, Any]]] = {}

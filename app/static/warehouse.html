@@ -14,6 +14,7 @@ input,select{border:1px solid #cfcabf;border-radius:8px;padding:8px 10px;min-hei
 #upd{font-size:13px;color:#6a655b}#upd.bad{color:#b3261e;font-weight:700}
 .ord{background:#fff;border:1px solid #d9d5cb;border-radius:10px;margin-bottom:14px;overflow:hidden}.ord.chg{border-color:#e0a106}.oh{padding:10px 12px;display:flex;gap:4px 14px;flex-wrap:wrap;align-items:center}.oh .r{margin-left:auto;display:flex;gap:6px}
 .warn{background:#fff2cc;padding:7px 12px;font-weight:600;color:#7a4100}.donemsg{background:#e6f4ea;padding:7px 12px;color:#14602f}.remark{padding:0 12px 8px;color:#7a4100;font-size:14px}
+.det{display:flex;flex-wrap:wrap;gap:4px 22px;margin:0;padding:0 12px 10px;font-size:14px}.ord .warn+.det,.ord .donemsg+.det{padding-top:8px}.det dt{display:inline;color:#6a655b}.det dt::after{content:": "}.det dd{display:inline;margin:0;font-weight:600}td small.rp{color:#6a655b;white-space:normal;max-width:260px;overflow-wrap:anywhere}
 .tw{overflow-x:auto}table{border-collapse:collapse;width:100%}th,td{border:1px solid #dcd8ce;padding:7px 9px;text-align:left;white-space:nowrap}th{background:#188038;color:#fff;font-weight:600;font-size:14px}.gd th{background:#1a56b0}
 td.q{font-weight:700;font-size:17px;text-align:right}td small{display:block;font-size:12px;font-weight:400;color:#8a4b00}td.c{text-align:center;width:60px}td.c input{width:24px;height:24px;min-height:0;accent-color:#1b7a3d;cursor:pointer}td.c label{display:block;margin:-7px -9px;padding:7px 9px}
 tr.y td{background:#fff2cc}tr.d td{background:#e6f4ea}tr.x td{background:#f5f5f5;color:#80868b}tr.x td:not(.q){text-decoration:line-through}
@@ -36,8 +37,8 @@ const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "
 const when = (iso) => { const h = +iso.slice(11, 13); return `${iso.slice(8, 10)}/${iso.slice(5, 7)} ${h % 12 || 12}:${iso.slice(14, 16)} ${h < 12 ? "am" : "pm"}`; };
 const clock = () => { const n = new Date(); return `${n.getHours() % 12 || 12}:${String(n.getMinutes()).padStart(2, "0")} ${n.getHours() < 12 ? "am" : "pm"}`; };
 let data = null, last = "", tab = "todo", busy = false, saving = false, orders = [];
-const ticked = new Set();            // "picklist|warehouse|SKU" ticked by hand, kept while the list reads itself again
-const key = (o, r) => `${o.pick}|${o.wid}|${r.sku.toUpperCase()}`;
+const ticked = new Set();            // "picklist|warehouse|SKU|qty" ticked by hand, kept while the list reads itself again (another qty: not ticked any more)
+const key = (o, r) => `${o.pick}|${o.wid}|${r.sku.toUpperCase()}|${r.left}`;
 function toast(t, bad) { $("toast").textContent = t; $("toast").className = bad ? "bad" : ""; $("toast").hidden = false; clearTimeout(toast.t); toast.t = setTimeout(() => { $("toast").hidden = true; }, bad ? 6000 : 3000); }
 
 // one order = one picklist in one warehouse. chg: picked already, and then its qty / items changed
@@ -45,7 +46,7 @@ function group() {
   const m = new Map();
   for (const r of data.rows) {
     const k = r.pick + "|" + r.wid;
-    if (!m.has(k)) m.set(k, { pick: r.pick, wid: r.wid, order: r.order, client: r.client, transport: r.transport, city: r.city, at: r.at, rows: [] });
+    if (!m.has(k)) m.set(k, { pick: r.pick, wid: r.wid, order: r.order, client: r.client, transport: r.transport, city: r.city, req: r.req, po: r.po, at: r.at, rows: [] });
     m.get(k).rows.push(r);
   }
   orders = [...m.values()];
@@ -57,6 +58,7 @@ function group() {
     o.by = by?.by || ""; o.byAt = by?.picked_at || "";
   }
 }
+const total = (o) => { const l = o.rows.filter((r) => r.state !== "gone"); return `${l.length} item${l.length === 1 ? "" : "s"} (${num(l.reduce((s, r) => s + +r.qty, 0))} pcs)`; };
 function draw() {
   if (!data) return;
   const ws = $("ws").hidden ? "" : $("ws").value, q = $("f").value.trim().toLowerCase();
@@ -69,19 +71,20 @@ function draw() {
   $("list").innerHTML = list.map((o) => {
     const done = o.state === "done", open = o.rows.filter((r) => r.left !== 0), remarks = o.rows.filter((r) => r.remark && r.state !== "gone").map((r) => `${r.sku}: ${r.remark}`);
     const back = open.length && open.every((r) => r.left < 0);
-    return `<div class="ord ${o.state}"><div class="oh"><h2>${esc(o.order)}</h2><b>${esc(o.client)}</b><span class="mut">${esc([o.transport, o.city].filter(Boolean).join(" · "))}</span><span class="mut">${when(o.at)}</span>${!ws && data.warehouses.length > 1 ? `<span class="badge">${esc(names[o.wid])}</span>` : ""}
+    return `<div class="ord ${o.state}"><div class="oh"><h2>${esc(o.order)}</h2><b>${esc(o.client)}</b><span class="mut">${when(o.at)}</span>${!ws && data.warehouses.length > 1 ? `<span class="badge">${esc(names[o.wid])}</span>` : ""}
       <span class="r">${o.undo ? `<button data-undo="${o.pick}|${o.wid}">Undo</button>` : ""}${open.length ? `<button class="ok" data-mark="${o.pick}|${o.wid}">${back ? "✓ Put back" : "✓ Mark as picked"}</button>` : ""}</span></div>` +
       (o.state === "chg" ? `<div class="warn">${back ? "The office changed this after you picked it: put these back." : "The office changed this after you picked it. Pick only what is shown."}</div>` : done ? `<div class="donemsg">✓ Picked by ${esc(o.by)}, ${when(o.byAt)}</div>` : "") +
+      `<dl class="det">${[["Customer req.", o.req], ["Transport", o.transport], ["City", o.city], ["PO number", o.po], ["Total", total(o)]].map(([k, v]) => `<div><dt>${k}</dt><dd>${esc(v || "–")}</dd></div>`).join("")}</dl>` +
       (remarks.length ? `<div class="remark">${esc(remarks.join(" · "))}</div>` : "") +
       `<div class="tw gd"><table><thead><tr><th>Picked</th><th>SKU</th><th>QTY</th><th>Location</th><th>Part no.</th><th>Description</th><th>Make</th></tr></thead><tbody>` +
       o.rows.map((r) => {
         const gone = r.state === "gone" && r.left >= 0, b = r.left < 0, full = r.left === 0 && !gone, t = full || ticked.has(key(o, r));
         const qty = b ? `${num(-r.left)}<small>PUT BACK</small>` : gone ? `<s>${num(r.qty)}</s><small>removed</small>` : full ? num(r.qty)
           : `${num(r.left)}${r.picked > 0 ? `<small>${num(r.left)} more (${num(r.picked)} picked, total ${num(r.qty)})</small>` : r.was !== "" ? `<small>was ${esc(r.was)}</small>` : ""}`;
-        return `<tr class="${gone ? "x" : full ? "d" : t ? "d" : b || r.picked > 0 || r.state === "changed" ? "y" : ""}"><td class="c">${gone ? "" : `<label><input type="checkbox" aria-label="Picked ${esc(r.sku)}" data-tick="${esc(key(o, r))}"${t ? " checked" : ""}${full ? " disabled" : ""}></label>`}</td>
-          <td><b>${esc(r.sku)}</b></td><td class="q">${qty}</td><td>${esc(r.location)}</td><td>${esc(r.part)}</td><td>${esc(r.description)}</td><td>${esc(r.make)}</td></tr>`;
+        return `<tr class="${gone ? "x" : full ? "d" : t && r.state !== "changed" && !b ? "d" : b || r.picked > 0 || r.state === "changed" ? "y" : ""}"><td class="c">${gone ? "" : `<label><input type="checkbox" aria-label="Picked ${esc(r.sku)}" data-tick="${esc(key(o, r))}"${t ? " checked" : ""}${full ? " disabled" : ""}></label>`}</td>
+          <td><b>${esc(r.sku)}</b></td><td class="q">${qty}</td><td>${esc(r.location)}</td><td>${esc(r.part)}${r.repl ? `<small class="rp">Repl: ${esc(r.repl)}</small>` : ""}</td><td>${esc(r.description)}</td><td>${esc(r.make)}</td></tr>`;
       }).join("") + `</tbody></table></div></div>`;
-  }).join("") || `<div class="none">${!data.warehouses.length ? "No warehouse is assigned to you yet. Ask the admin." : q ? "No order or party found." : { todo: "Nothing to pick. All done.", chg: "Nothing changed after picking.", done: "Nothing picked yet." }[tab]}</div>`;
+  }).join("") || `<div class="none">${!data.warehouses.length ? "No warehouse is assigned to you yet. Ask the admin." : q ? "No order or party found." : { todo: mine.some((o) => o.state === "chg") ? "No new orders. Look in Changed after picking." : "Nothing to pick. All done.", chg: "Nothing changed after picking.", done: "Nothing picked yet." }[tab]}</div>`;
 }
 function show(d) {
   const text = JSON.stringify(d);

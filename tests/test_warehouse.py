@@ -157,6 +157,28 @@ def test_undo(db):
     assert rows(db, u)["AE1"]["left"] == 6
 
 
+def test_undo_takes_back_only_the_newest_press(db):
+    pid, u, other = godown(db), staff(db), staff(db, "anil")
+    g = wid(db, "godown")
+
+    def qty(n):
+        db.execute("UPDATE picklists SET items = jsonb_set(items, '{0,qty}', %s::jsonb) WHERE id = %s", (f'"{n}"', pid))
+        db.commit()
+    wh.mark(db, u, pid, g, [{"sku": "AE1", "left": 6}])
+    qty(10)
+    wh.mark(db, u, pid, g, [{"sku": "AE1", "left": 4}])
+    wh.undo(db, u, pid, g)
+    assert (rows(db, u)["AE1"]["picked"], rows(db, u)["AE1"]["left"]) == (6, 4)      # the first 6 stay picked
+    qty(5)
+    wh.mark(db, other, pid, g, [{"sku": "AE1", "left": -1}])         # someone else put 1 back
+    assert not rows(db, u)["AE1"]["undo"]
+    with pytest.raises(AuthError):
+        wh.undo(db, u, pid, g)                                       # else the picked qty would be -1
+    wh.undo(db, other, pid, g)
+    wh.undo(db, u, pid, g)
+    assert (rows(db, u)["AE1"]["picked"], rows(db, u)["AE1"]["left"]) == (0, 5)
+
+
 def test_another_warehouse_is_refused(db):
     pid, u = godown(db), staff(db)
     with pytest.raises(AuthError) as x:
