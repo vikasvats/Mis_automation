@@ -5953,16 +5953,37 @@ async function savePick(confirmRecent) {
   // a name typed / picked here that is not this order's client: asked once (the platform's own name is not asked)
   if (!confirmRecent && client && client !== pickClient.filled && partyKey(client) !== partyKey(pick.customer) &&
       !confirm(`Column K of In/Out will say:\n\n${client}\n\nbut this order's client (Order_Log) is:\n\n${pick.customer}\n\nIs that right?`)) { $("pkd_client").focus(); return; }
+  // more of an item already sent today: its Out row goes up (6 → 10) instead of a second row. Shown before saving.
+  const forOrder = pick.order_number, sendItems = items.map((x) => ({ sku: x.l.sku, row: x.l.sheet_row, qty: x.qty, sent: x.l.sent || 0,
+    remark: x.remark, order_qty: x.oq === "" ? null : looseNum(x.oq) }));
+  if (sendItems.some((x) => x.order_qty !== null && !(x.order_qty >= 0))) { pickMsg("Order qty must be a number.", "err"); return; }
+  let planned = confirmRecent || [];
+  if (!confirmRecent && items.some((x) => x.l.sent > 0)) {
+    const pb = $("pk_save"); pb.disabled = true;
+    let pr;
+    try { pr = await poFetch("/picklist/plan", jsonPost({ request_id: pickReqId, order_number: forOrder, sheet_client: client, items: sendItems })); }
+    catch (e) { pr = { ok: false, data: { detail: e.message } }; }
+    pb.disabled = false;
+    if (!pick || pick.order_number !== forOrder) return;
+    if (!pr.ok) { const d = pr.data.detail; if (d && d.code === "plan_changed") await pickAgain(); pickMsg("Not saved: " + esc(detailText(d) || "error"), "err"); return; }
+    planned = pr.data.items;
+  }
+  const merge = planned.filter((x) => x.merge).map((x) => ({ row: x.row, ...x.merge }));
   if (!confirmRecent) {
-    const txt = `Save picklist ${pick.order_number} (${client || pick.customer}):\n\n${items.length} item${items.length === 1 ? "" : "s"} → ${items.length} "Out" row${items.length === 1 ? "" : "s"} in In/Out (Manual)1 (stock goes down).` +
+    const nNew = items.length - merge.length;
+    const planText = planned.filter((x) => x.merge).map((x) => `${x.sku}: ${num(x.merge.old)} → ${num(x.merge.new)} (same row ${x.merge.inout_row})`)
+      .concat(planned.filter((x) => !x.merge && x.why).map((x) => `${x.sku}: new row of ${num(x.qty)} (earlier one: ${x.why})`));
+    const txt = `Save picklist ${pick.order_number} (${client || pick.customer}):\n\n` +
+      (nNew ? `${nNew} item${nNew === 1 ? "" : "s"} → ${nNew} new "Out" row${nNew === 1 ? "" : "s"} in In/Out (Manual)1.\n` : "") +
+      (merge.length ? `${merge.length} row${merge.length === 1 ? "" : "s"} sent today updated.\n` : "") + `Stock goes down.` +
+      (planText.length ? "\n\n" + planText.join("\n") : "") +
       (over.length ? `\n\n⚠ More than the live stock (allowed, shown on the dashboard):\n` + over.map((x) => `${x.l.sku}: send ${num(x.qty)}, stock ${num(x.l.stock ?? 0)}`).join("\n") : "");
     if (!confirm(txt)) return;
   }
   const body = { request_id: pickReqId, order_number: pick.order_number, customer_req: $("pkd_req").value,
     transport: $("pkd_transport").value.trim(), city: $("pkd_city").value.trim(), manual_transport: $("pkd_manual").value.trim(),
     message: $("pk_message").value.trim(), confirm_recent: !!confirmRecent, sheet_client: client, force_client: forceClient, client_confirmed: true,
-    items: items.map((x) => ({ sku: x.l.sku, row: x.l.sheet_row, qty: x.qty, remark: x.remark, order_qty: x.oq === "" ? null : looseNum(x.oq) })) };
-  if (body.items.some((x) => x.order_qty !== null && !(x.order_qty >= 0))) { pickMsg("Order qty must be a number.", "err"); return; }
+    items: sendItems, merge };
   const btn = $("pk_save"); btn.disabled = true; btn.textContent = "Saving…"; pickMsg("Saving to In/Out (Manual)1… please wait", "");
   try {
     const res = await poFetch("/picklist/save", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
@@ -5970,6 +5991,7 @@ async function savePick(confirmRecent) {
       const d = res.data.detail;
       // this form was already used for another save (items changed after a failed save, or another tab): a new id
       if (d && d.code === "request_reused") { pickReqId = newId(); pickMsg(esc(d.message), "err"); return; }
+      if (d && ["plan_changed", "changed"].includes(d.code)) { if (pick?.order_number === forOrder) await pickAgain(); pickMsg(esc(d.message), "err"); return; }
       throw new Error(detailText(d) || "Error " + res.status);
     }
     const r = res.data;
@@ -5977,7 +5999,7 @@ async function savePick(confirmRecent) {
       pickMsg("", "");
       const what = r.maybe ? `${r.skus.length === 1 ? "was" : "were"} in a save at ${clockOf(r.at)} that did not finish: it MAY have reached In/Out (Manual)1 (check its last rows)`
         : `${r.skus.length === 1 ? "was" : "were"} already saved in a picklist at ${clockOf(r.at)}`;
-      if (confirm(`${r.skus.join(", ")} of this order ${what}.\n\nSave again (more Out rows)?`)) return savePick(true);
+      if (confirm(`${r.skus.join(", ")} of this order ${what}.\n\nSave again (more Out rows)?`)) return savePick(planned);
       pickMsg("Not saved: those items were already saved a short while ago.", "err"); return;
     }
     if (r.status === "client_not_in_list") {   // nothing was written: the name is not in column K's list
@@ -5987,6 +6009,16 @@ async function savePick(confirmRecent) {
         (r.suggest?.name ? `Closest name: <b>${esc(r.suggest.name)}</b>. Check it, then press Save again.` : "Pick the right name, then press Save again."), "err");
       $("pkd_client").focus(); return;
     }
+    if (r.merged) {   // rows of today updated (and maybe new rows too)
+      const q = r.picklist, up = r.merged.map((x) => `<b>${esc(x.sku)}</b> ${num(x.old)} → ${num(x.new)} (row ${x.inout_row})`).join(", ");
+      if (pick?.order_number === forOrder) await pickAgain();
+      pickMsg((up ? `✓ Updated in In/Out (Manual)1: ${up}.` : "") +
+        (q ? ` ✓ New: ${q.rows === 1 ? `row ${q.first_row}` : `rows ${q.first_row}–${q.first_row + q.rows - 1}`}.` : "") +
+        (q?.warning ? `<div class="warn">${esc(q.warning)}</div>` : "") +
+        (r.merge_error ? `<div class="warn">⚠ The new rows are saved, but the rows of today were NOT updated: ${esc(r.merge_error)}</div>` : "") +
+        `<div class="hint">To send the full picklist again: <b>📲</b> under "Picklists saved for this order". The stock updates in about a minute.</div>`, r.merge_error ? "err" : "ok");
+      return;
+    }
     const p = r.picklist, rows = p.rows === 1 ? `row ${p.first_row}` : `rows ${p.first_row}–${p.first_row + p.rows - 1}`;
     pickReqId = newId();
     pickMsg(`✓ Picklist saved to In/Out (Manual)1, ${rows}.${p.warning ? `<div class="warn">${esc(p.warning)}</div>` : ""}` +
@@ -5994,6 +6026,15 @@ async function savePick(confirmRecent) {
     pick.saved = [p, ...(pick.saved || [])]; renderPickSaved();
   } catch (e) { pickMsg("Not saved: " + esc(e.message), "err"); }
   finally { btn.disabled = false; btn.textContent = "💾 Save picklist → In/Out Manual"; renderSendSum(); }
+}
+// the order read again after a save that changed rows (or found them changed): fresh "sent", ticks and request id
+async function pickAgain() {
+  await loadPick(pick.order_number);
+  if (!pick) return;
+  const note = $("pk_message").value;
+  initSend();
+  $("pk_message").value = note;
+  renderPick();
 }
 $("pk_save").addEventListener("click", () => savePick(false));
 function renderPickSaved() {

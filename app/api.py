@@ -201,6 +201,14 @@ class PicklistItemIn(BaseModel):
     remark: str = Field(default="", max_length=200)
     order_qty: float | None = None
     row: int | None = None   # the Order_Log row of this item (the same SKU can be on several rows of an order)
+    sent: float | None = None   # already sent, as the page shows it (older than the server's: look again first)
+
+
+class PicklistMergeIn(BaseModel):
+    row: int                 # Order_Log row
+    inout_row: int           # the Out row of today whose qty goes up
+    old: float
+    new: float
 
 
 class PicklistSaveIn(BaseModel):
@@ -221,6 +229,8 @@ class PicklistSaveIn(BaseModel):
     force_client: bool = False
     # the user confirmed a column K name that is not the order's client (else the server refuses it)
     client_confirmed: bool = False
+    # more of an item sent today: the existing Out rows that change (as /picklist/plan showed them)
+    merge: list[PicklistMergeIn] = Field(default_factory=list, max_length=200)
 
 
 @app.get("/picklist/options")
@@ -261,27 +271,49 @@ def _wa_groups() -> dict:
     return codes
 
 
+@app.post("/picklist/plan")
+def picklist_plan(body: PicklistSaveIn) -> dict:
+    """What Save Picklist would do: which items change an Out row of today (6 -> 10) and which get a new row. Read only."""
+    from app.dashboard import DashboardError
+    from app.picklist_merge import plan
+    from app.sheet_edit import EditError
+    try:
+        with connect() as conn:
+            return {"items": plan(conn, body.model_dump())}
+    except EditError as exc:
+        raise HTTPException(status_code=exc.status_code, detail={"message": str(exc), **exc.extra} if exc.extra else str(exc))
+    except DashboardError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+
 @app.post("/picklist/save")
-def picklist_save(body: PicklistSaveIn) -> dict:
-    """Save Picklist: Out rows in In/Out (Manual)1 through the PICKLIST sheet's own script."""
+def picklist_save(body: PicklistSaveIn, request: Request) -> dict:
+    """Save Picklist: Out rows in In/Out (Manual)1 through the PICKLIST sheet's own script (more of an item sent today:
+    its Out row's qty goes up instead, through the Local Purchase form's script)."""
     from app.dashboard import DashboardError
     from app.local_purchase_sheet import LocalPurchaseSheetError, LocalPurchaseSheetNotConfigured
-    from app.picklist_save import RequestReused, save
+    from app.picklist_merge import save
+    from app.picklist_save import RequestReused
     from app.picklist_sheet import get_picklist_sheet
+    from app.sheet_edit import EditError
     try:
         sheet = get_picklist_sheet()
     except LocalPurchaseSheetNotConfigured as exc:
         raise HTTPException(status_code=503, detail=str(exc))
     try:
         with connect() as conn:
-            res = save(conn, sheet, body.model_dump())
+            res = save(conn, sheet, _lp_sheet, body.model_dump(), _user_of(request))
+    except EditError as exc:
+        if exc.extra.get("code") in ("changed", "no_answer"):
+            _refresh_after_save()         # the sheet has something else than the platform's copy: read it again
+        raise HTTPException(status_code=exc.status_code, detail={"message": str(exc), **exc.extra} if exc.extra else str(exc))
     except RequestReused as exc:   # the page makes a new request id
         raise HTTPException(status_code=409, detail={"message": str(exc), "code": "request_reused"})
     except DashboardError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
     except LocalPurchaseSheetError as exc:
         raise HTTPException(status_code=502, detail=str(exc))
-    if res.get("status") == "ok" and not res.get("check_only") and not res.get("already"):
+    if res.get("status") == "ok" and not res.get("check_only") and (not res.get("already") or "merged" in res):
         _refresh_after_save()
     return res
 
