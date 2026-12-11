@@ -1,15 +1,15 @@
-"""The live picklist links: one for the office group, one for the godown (the user's decisions of 2026-12-11).
+"""The live picklist links: one for each warehouse (office, Godown Bhalaswa, ...: the user's decisions of 2026-12-11).
 
 Opened from WhatsApp WITHOUT a login: whoever has the address sees it, so it is read only, never has a price, and an
 admin can make a new address (the old one stops). It shows the picklists saved in the last 30 days as a sheet, one row
-per item, the newest change on top, with the qty In/Out has now (a row deleted in the sheet is crossed out), and reads itself again: after a picklist is saved or changed nobody has to delete
-or resend WhatsApp messages. An item is for the godown when its location has BH / SN / NG (as in the WhatsApp messages).
+per item, the newest change on top, with the qty In/Out has now (a row deleted in the sheet is crossed out) and what
+the warehouse picked (app/warehouse.py), and reads itself again: after a picklist is saved or changed nobody has to
+delete or resend WhatsApp messages. An item is for the warehouse one of whose codes is in its location.
 """
 
 from __future__ import annotations
 
 import re
-import secrets
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any
@@ -18,33 +18,43 @@ from app.dashboard import _n, party_key
 
 DAYS = 30
 NEAR = timedelta(days=3)      # an Out row typed again by hand a few days from the picklist is still its row
-KINDS = ("office", "godown")
 TOKEN = re.compile(r"^[a-f0-9]{32}$")
 PUBLIC_PATH = re.compile(r"^/live-picklist/[a-f0-9]{32}(/data)?$")     # the login gate lets only these through
-GODOWN = re.compile(r"BH|SN|NG", re.I)                                  # the page's isGodown()
 IST = timezone(timedelta(hours=5, minutes=30))
 
 
-def links(conn) -> dict[str, str]:
-    rows = conn.execute("SELECT kind, token FROM picklist_links").fetchall()
+def warehouses(conn, inactive: bool = False) -> list[dict[str, Any]]:
+    """The warehouses, the default one (Office) first."""
+    return conn.execute("SELECT * FROM warehouses WHERE is_active OR %s ORDER BY is_active DESC, is_default DESC, id",
+                        (inactive,)).fetchall()
+
+
+def place(location: str, whs: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """The warehouse of a location: the longest code found in it, else the default one (the page's whOf())."""
+    loc = location.upper()
+    hits = [(len(c), w) for w in whs for c in w["codes"] if c in loc]
+    if hits:
+        return max(hits, key=lambda h: h[0])[1]
+    return next((w for w in whs if w["is_default"]), None)
+
+
+def link_path(w: dict[str, Any]) -> str:
+    return f"/live-picklist/{w['token']}"
+
+
+def links(conn) -> list[dict[str, Any]]:
+    out = [{"id": w["id"], "name": w["name"], "codes": w["codes"], "default": w["is_default"], "group": w["wa_group"],
+            "path": link_path(w)} for w in warehouses(conn)]
     conn.commit()
-    return {r["kind"]: f"/live-picklist/{r['token']}" for r in rows}
+    return out
 
 
-def renew(conn, kind: str, username: str) -> str:
-    """A new address; the old one stops working at once."""
-    with conn.transaction():
-        conn.execute("UPDATE picklist_links SET token = %s, changed_at = now(), changed_by = %s WHERE kind = %s",
-                     (secrets.token_hex(16), username, kind))
-    return links(conn)[kind]
-
-
-def kind_of(conn, token: str) -> str | None:
+def warehouse_of(conn, token: str) -> dict[str, Any] | None:
     if not TOKEN.match(token):
         return None
-    r = conn.execute("SELECT kind FROM picklist_links WHERE token = %s", (token,)).fetchone()
+    w = conn.execute("SELECT * FROM warehouses WHERE token = %s AND is_active", (token,)).fetchone()
     conn.commit()
-    return r["kind"] if r else None
+    return w
 
 
 def item_changed(it: dict[str, Any], qty: Any, sku: str | None = None) -> dict[str, Any]:
@@ -109,9 +119,18 @@ def _in_sheet(conn, picks: list[dict[str, Any]]) -> dict[tuple[int, int], Decima
     return res
 
 
-def rows(conn, kind: str, today: date | None = None) -> list[dict[str, Any]]:
-    """The sheet: one row per item of the picklists of the last 30 days that is for this group."""
-    today = today or datetime.now(IST).date()
+def rows(conn, wid: int, today: date | None = None) -> list[dict[str, Any]]:
+    """The sheet of one warehouse's live link."""
+    res = _rows(conn, wid, today or datetime.now(IST).date())
+    conn.commit()
+    return res
+
+
+def _rows(conn, wid: int | None, today: date) -> list[dict[str, Any]]:
+    """One row per item of the picklists of the last 30 days (wid None = of every warehouse). No commit in here."""
+    whs = warehouses(conn)
+    # older picklists were sent before the warehouses marked anything: not asked for
+    start = min(w["created_at"] for w in warehouses(conn, inactive=True)).astimezone(IST).date()
     picks = conn.execute("""SELECT *, coalesce(sent_at, created_at) AS at FROM picklists WHERE status = 'sent'
                             AND pick_date >= %s""", (today - timedelta(days=DAYS),)).fetchall()
     skus = sorted({str(it.get("sku", "")).upper() for p in picks for it in p["items"] or []})
@@ -122,7 +141,6 @@ def rows(conn, kind: str, today: date | None = None) -> list[dict[str, Any]]:
         """SELECT upper(order_number) AS num, sku, part_number, description, make FROM order_log_lines
            WHERE upper(order_number) = ANY(%s)""", (sorted({p["order_number"].upper() for p in picks}),)).fetchall()}
     sheet = _in_sheet(conn, picks)
-    conn.commit()
     first: dict[str, datetime] = {}        # order -> when today's first picklist was saved
     for p in sorted(picks, key=lambda x: x["at"]):
         if p["pick_date"] == today:
@@ -135,7 +153,8 @@ def rows(conn, kind: str, today: date | None = None) -> list[dict[str, Any]]:
             prod = prods.get(sku) or {}
             ex, ln = prod.get("extra") or {}, lines.get((num, sku)) or {}
             loc = str(ex.get("LOCATION") or it.get("location") or "").strip()
-            if (kind == "godown") != bool(GODOWN.search(loc)):
+            w = place(loc, whs)
+            if w is None or (wid is not None and w["id"] != wid):
                 continue
             qty, was = Decimal(str(it.get("qty") or 0)), ""
             changed = _ist_day(it.get("changed_at")) == today and it.get("was") is not None
@@ -157,7 +176,7 @@ def rows(conn, kind: str, today: date | None = None) -> list[dict[str, Any]]:
             added = not gone and not changed and p["pick_date"] == today and p["at"] > first.get(num, p["at"])
             oq = it.get("order_qty")
             mine.append({
-                "pick": p["id"], "order": p["order_number"], "sku": it.get("sku", ""), "qty": _n(qty),
+                "pick": p["id"], "wid": w["id"], "tracked": p["pick_date"] >= start, "order": p["order_number"], "sku": it.get("sku", ""), "qty": _n(qty),
                 "was": was, "state": "gone" if gone else "changed" if changed else "added" if added else "",
                 "location": loc, "part": ln.get("part_number") or prod.get("part_number") or "",
                 "repl": ex.get("REPL. NO.") or "", "description": ln.get("description") or prod.get("description") or "",
@@ -170,5 +189,51 @@ def rows(conn, kind: str, today: date | None = None) -> list[dict[str, Any]]:
             if p["message"]:                # the picklist's note: on its first row
                 mine[0]["remark"] = " · ".join(x for x in (mine[0]["remark"], "Note: " + p["message"]) if x)
             groups.append((top, mine))
+    _picked(conn, groups, whs, wid, today)
     groups.sort(key=lambda g: g[0], reverse=True)
     return [r for _, mine in groups for r in mine]
+
+
+def _picked(conn, groups: list[tuple[datetime, list[dict[str, Any]]]], whs: list[dict[str, Any]], wid: int | None,
+            today: date) -> None:
+    """Adds to every row what was picked and what is left to pick (minus = to put back), and a row for something picked
+    that is not on any picklist any more (the item's SKU changed, the order deleted): it must be put back."""
+    got = {(r["picklist_id"], r["sku"]): r for r in conn.execute(
+        """SELECT picklist_id, sku, sum(qty) AS qty, max(at) AS at, max(order_number) AS num, max(customer) AS customer
+           FROM warehouse_picks WHERE undone_at IS NULL GROUP BY 1, 2 HAVING sum(qty) <> 0 OR max(at) > now() - interval '40 days'""").fetchall()}
+    need: dict[tuple[int, str], Decimal] = {}
+    for _, mine in groups:
+        for r in mine:
+            k = (r["pick"], r["sku"].upper())
+            need[k] = need.get(k, Decimal(0)) + (Decimal(0) if r["state"] == "gone" else Decimal(str(r["qty"])))
+    for _, mine in groups:
+        for r in mine:
+            k = (r["pick"], r["sku"].upper())
+            done = got[k]["qty"] if k in got else Decimal(0)
+            left = need[k] - done if r["tracked"] else Decimal(0)
+            r["picked"], r["left"] = _n(done), _n(Decimal(0) if r["state"] == "gone" and need[k] > 0 else left)
+    # picked, but the item is nowhere now
+    there: dict[int, set[str]] = {}
+    for p in conn.execute("SELECT id, items FROM picklists WHERE status = 'sent' AND id = ANY(%s)",
+                          ([pid for pid, _ in got],)).fetchall():
+        there[p["id"]] = {str(it.get("sku", "")).upper() for it in p["items"] or []}
+    lost = [(k, g) for k, g in got.items() if g["qty"] > 0 and k[1] not in there.get(k[0], set())
+            and g["at"].astimezone(IST).date() >= today - timedelta(days=DAYS)]
+    for (pid, sku), g in lost:
+        prod = conn.execute("""SELECT part_number, description, extra FROM products WHERE upper(sku) = %s
+                               ORDER BY is_active DESC, id DESC LIMIT 1""", (sku,)).fetchone() or {}
+        ex = prod.get("extra") or {}
+        w = place(str(ex.get("LOCATION") or ""), whs)
+        if w is None or (wid is not None and w["id"] != wid):
+            continue
+        row = {"pick": pid, "wid": w["id"], "tracked": True, "order": g["num"], "sku": sku, "qty": 0, "was": "", "state": "gone",
+               "location": str(ex.get("LOCATION") or ""), "part": prod.get("part_number") or "", "repl": "",
+               "description": prod.get("description") or "", "make": ex.get("MAKE") or "", "client": g["customer"],
+               "transport": "", "city": "", "req": "", "po": "", "remark": "", "day": today.isoformat(),
+               "at": g["at"].astimezone(IST).isoformat(), "picked": _n(g["qty"]), "left": _n(-g["qty"])}
+        for _, mine in groups:
+            if mine[0]["pick"] == pid:
+                mine.append(row)
+                break
+        else:
+            groups.append((g["at"], [row]))

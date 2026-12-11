@@ -47,8 +47,9 @@ def db(test_db_url):
                  "party_settings, import_history, product_stock, sync_status, stock_moves, order_log_lines, "
                  "order_line_decisions, purchase_requests, local_purchase_entries, picklists, sheet_dropdowns, "
                  "users, sessions, auth_log, activity_log, tally_entries, sheet_edits, bom_change_log, bom_changes, bom_lines, bom_imports, bom_kits, sheet_changes, quotations, quote_counters, quote_party_terms, quote_client_parts, price_list, price_list_log, part_aliases, aee_rules, aee_rule_examples, reorder_orders, "
-                 "order_replacements, order_returns, past_stock_moves, deleted_rows "
+                 "order_replacements, order_returns, past_stock_moves, deleted_rows, warehouse_picks, user_warehouses "
                  "RESTART IDENTITY CASCADE")
+    conn.execute("DELETE FROM warehouses WHERE wa_group = ''")     # the two first ones stay
     conn.commit()
     from app.search import clear_replacement_index
     clear_replacement_index()  # the REPL. NO. cache must not carry products over from another test

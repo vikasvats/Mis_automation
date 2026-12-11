@@ -616,7 +616,7 @@
     <button data-page="sheets" title="Sheets: the Google Sheets as the platform last read them (view-only), and what changed in them" id="nav_sheets"><span class="ico">&#9638;</span><span class="lbl">Sheets <span class="chip bad" id="nav_sheets_cnt" hidden title="Rows changed or deleted in the sheets by hand in the last 24 hours"></span></span></button>
     <button data-page="edits" title="Edit history: who changed what in the sheets from the platform" id="nav_edits"><span class="ico">&#9998;</span><span class="lbl">Edit history</span></button>
     <button data-page="accounts" title="Accounts: enter in Tally" hidden id="nav_accounts"><span class="ico">&#8377;</span><span class="lbl">Accounts</span></button>
-    <button data-page="users" title="Users (admin)" hidden id="nav_users"><span class="ico">&#9881;</span><span class="lbl">Users</span></button>
+    <button data-page="users" title="Users (admin)" hidden id="nav_users"><span class="ico">&#9881;</span><span class="lbl">Users &amp; warehouses</span></button>
   </nav>
   <div class="sfoot">
     <button id="whoami" hidden aria-haspopup="true"><span class="ico">&#9787;</span><span class="lbl" id="who_name"></span></button>
@@ -1029,7 +1029,7 @@
     <div id="pk_saved" hidden></div>
     <div class="panel" id="pk_links" hidden>
       <div class="panel-head"><h2>Live picklist links</h2>
-        <div class="legend">Pin each link in its WhatsApp group once. It opens without login, shows the last 30 days and updates by itself.</div></div>
+        <div class="legend">Pin each link in its WhatsApp group once. It opens without login, shows each day's orders and updates by itself. Warehouse staff log in there to mark orders as picked.</div></div>
       <div class="card"><table><tbody id="pk_linkrows"></tbody></table></div>
       <div id="pk_linkmsg" class="msg" hidden></div>
     </div>
@@ -1205,7 +1205,8 @@
       <div class="bar" style="margin:6px 0 10px">
         <input id="us_new_user" class="po-in" style="max-width:200px" autocomplete="off" placeholder="username, e.g. ramesh.k">
         <input id="us_new_name" class="po-in" style="max-width:240px" autocomplete="off" placeholder="Full name">
-        <select id="us_new_role" class="po-in" style="width:auto"><option value="staff">Staff</option><option value="accounts">Accounts (Tally only)</option><option value="admin">Admin</option></select>
+        <select id="us_new_role" class="po-in" style="width:auto"><option value="staff">Staff</option><option value="accounts">Accounts (Tally only)</option><option value="warehouse">Warehouse (picks orders)</option><option value="admin">Admin</option></select>
+        <span id="us_new_wh" hidden></span>
         <button id="us_add" class="primary">Add</button>
       </div>
       <div id="us_secret" class="msg ok" hidden></div>
@@ -1219,6 +1220,17 @@
       <thead><tr><th>Username</th><th>Name</th><th>Role</th><th>Status</th><th>Two-step</th><th>Last login</th><th>Added by</th><th></th></tr></thead>
       <tbody id="us_rows"><tr><td colspan="8" class="hint">Loading…</td></tr></tbody>
     </table></div>
+    <div class="panel">
+      <div class="panel-head"><h2>Warehouses</h2>
+        <div class="legend">An item goes to the warehouse whose code is in its Location. Items with no code go to Office. Each warehouse has its own picklist link and staff.</div></div>
+      <div class="bar" style="margin:6px 0 10px">
+        <input id="wh_name" class="po-in" style="max-width:240px" autocomplete="off" placeholder="Warehouse name">
+        <input id="wh_codes" class="po-in" style="max-width:260px" autocomplete="off" placeholder="Location codes, e.g. RP, RG">
+        <button id="wh_add" class="primary">Add warehouse</button>
+      </div>
+      <div id="wh_msg" class="msg" hidden></div>
+      <div class="card"><table><thead><tr><th>Warehouse</th><th>Location codes</th><th>Products there</th><th>Staff</th><th>Picklist link</th><th></th></tr></thead><tbody id="wh_rows"></tbody></table></div>
+    </div>
     <div class="panel">
       <div class="panel-head"><h2>History</h2>
         <div class="bar" style="margin:4px 0 8px">
@@ -5791,7 +5803,14 @@ $("pk_view").addEventListener("click", (e) => {
 // The user's rules: qty starts as the ordered (still to send) qty and may be changed; more than the stock is
 // allowed (warning + dashboard). Godown = location with BH, SN or NG (as the sheet's WhatsApp buttons).
 let pickSend = {}, pickReqId = null;
-const isGodown = (loc) => /BH|SN|NG/i.test(String(loc || ""));
+// the warehouse of a location: the longest of the warehouses' codes found in it, else the default one (Office)
+function whOf(loc) {
+  const L = String(loc || "").toUpperCase();
+  let best = null, n = 0;
+  for (const w of pickLinks) for (const c of w.codes) if (L.includes(c) && c.length > n) { best = w; n = c.length; }
+  return best || pickLinks.find((w) => w.default) || null;
+}
+const isGodown = (loc) => { const w = whOf(loc); return w ? w.group === "godown" : /BH|SN|NG/i.test(String(loc || "")); };
 // can go in a picklist: still to send, not "won't deliver", and a real ITEM LIST SKU (In/Out can't take "X")
 const canSend = (l) => l.to_send > 0 && l.status !== "closed" && l.known !== false;
 // "Include items already sent (WhatsApp only)": an item already Out (saved before, or typed in the sheet by hand) can be
@@ -6055,10 +6074,11 @@ function renderPickSaved() {
     return (g ? `<button data-pkwa="${i}" data-kind="godown" title="Send this saved picklist's WhatsApp again (nothing is saved)">📲 Godown</button> ` : "") +
            (o ? `<button data-pkwa="${i}" data-kind="office" title="Send this saved picklist's WhatsApp again (nothing is saved)">📲 Office</button>` : "");
   };
-  $("pk_saved").innerHTML = s.length ? `<h2>Picklists saved for this order</h2><div class="card"><table><thead><tr><th>Saved</th><th>Items</th><th>Transport</th><th>In/Out rows</th><th></th><th>WhatsApp again</th><th></th></tr></thead><tbody>` +
+  $("pk_saved").innerHTML = s.length ? `<h2>Picklists saved for this order</h2><div class="card"><table><thead><tr><th>Saved</th><th>Items</th><th>Transport</th><th>In/Out rows</th><th>Picked</th><th></th><th>WhatsApp again</th><th></th></tr></thead><tbody>` +
     s.map((p, i) => `<tr><td>${fmtDate(p.created_at)} ${timeOf(p.created_at)}</td><td>${p.items.map((i) => `${esc(i.sku)} × ${num(+i.qty)}`).join(", ")}</td>
       <td>${esc([p.transport, p.city].filter(Boolean).join(" · "))}</td>
       <td>${p.status === "sent" ? (p.rows === 1 ? p.first_row : `${p.first_row}–${p.first_row + p.rows - 1}`) : `<span class="chip bad">${esc(p.status)}</span>`}</td>
+      <td>${!p.picked ? "" : p.picked.done >= p.picked.items ? `<span class="chip ok">✓ Picked</span>` : `<span class="chip grey">${p.picked.done} of ${p.picked.items}</span>`}${p.picked?.by ? ` <span class="hint">${esc(p.picked.by)}</span>` : ""}</td>
       <td>${p.over_stock ? `<span class="chip dym">over stock</span>` : ""}</td><td>${waBtns(p, i)}</td>
       <td>${p.status === "sent" && p.first_row && me.role !== "accounts" ? `<button data-pkedit="${i}" style="padding:2px 8px;font-size:13px" title="Change this dispatch in In/Out (client, PO, date, SKU, qty, price)">✎ Edit</button> ` +
         `<button data-pkdel="${i}" style="padding:2px 8px;font-size:13px" title="Delete items or the whole dispatch from In/Out (a copy is kept)">🗑 Delete</button>` : ""}</td></tr>`).join("") + `</tbody></table></div>` : "";
@@ -6102,7 +6122,8 @@ function waMessage(kind, saved) {
   }
   const note = saved ? String(saved.message || "").trim() : $("pk_message").value.trim();
   if (note) tail.push("", `*Note:* ${note}`);
-  if (pickLinks[kind]) tail.push("", `*Live list (updates by itself):* ${location.origin}${pickLinks[kind]}`);
+  const live = pickLinks.find((w) => w.group === kind);
+  if (live) tail.push("", `*Live list (updates by itself):* ${location.origin}${live.path}`);
   return [...head, ...rows, ...tail].join("\n");
 }
 // The items of a saved picklist for its WhatsApp again: the qty / remark / order qty it saved, the item details of
@@ -6115,27 +6136,26 @@ function savedWaItems(p, kind) {
              oq: it.order_qty == null ? "" : String(Number(it.order_qty)) };
   }).filter((x) => kind === "godown" ? isGodown(x.l.location) : !isGodown(x.l.location));
 }
-let waUrl = "", waGroups = {}, pickLinks = {}, waUpdates = {};
-// The live links of the office / godown groups (a page without login that always shows the saved picklists as they are now)
+let waUrl = "", waGroups = {}, pickLinks = [], waUpdates = {};
+// The live links of the warehouses (a page without login that always shows the saved picklists as they are now)
 async function loadPickLinks() {
-  try { pickLinks = await api("/picklist/links"); } catch { return; }
-  $("pk_links").hidden = !Object.keys(pickLinks).length;
-  $("pk_linkrows").innerHTML = ["office", "godown"].filter((k) => pickLinks[k]).map((k) => `<tr><td><b>${k === "office" ? "Office" : "Godown"}</b></td>
-    <td style="white-space:normal"><button data-plink="open" data-kind="${k}">Open</button> <button data-plink="copy" data-kind="${k}">Copy link</button>
-    <button data-plink="wa" data-kind="${k}">📲 Send to the ${k} group</button>${me.role === "admin" || me.auth === false ? ` <button data-plink="renew" data-kind="${k}" title="Stops this link and makes a new one">New link</button>` : ""}</td></tr>`).join("");
+  try { pickLinks = (await api("/picklist/links")).warehouses; } catch { return; }
+  $("pk_links").hidden = !pickLinks.length;
+  $("pk_linkrows").innerHTML = pickLinks.map((w) => `<tr><td><b>${esc(w.name)}</b></td>
+    <td style="white-space:normal"><button data-plink="open" data-id="${w.id}">Open</button> <button data-plink="copy" data-id="${w.id}">Copy link</button>
+    <button data-plink="wa" data-id="${w.id}">📲 Send on WhatsApp</button></td></tr>`).join("");
 }
 $("pk_linkrows").addEventListener("click", async (e) => {
   const b = e.target.closest("button[data-plink]");
   if (!b) return;
-  const k = b.dataset.kind, url = location.origin + pickLinks[k], say = (t, c) => showMsg("pk_linkmsg", t, c), name = k === "office" ? "Office" : "Godown";
+  const w = pickLinks.find((x) => String(x.id) === b.dataset.id);
+  if (!w) return;
+  const url = location.origin + w.path, say = (t, c) => showMsg("pk_linkmsg", t, c), name = w.name;
   if (b.dataset.plink === "open") window.open(url, "_blank", "noopener");
-  else if (b.dataset.plink === "copy") say((await copyText(url)) ? `✓ ${name} link copied.` : `Copy it here: ${esc(url)}`, "ok");
+  else if (b.dataset.plink === "copy") say((await copyText(url)) ? `✓ ${esc(name)} link copied.` : `Copy it here: ${esc(url)}`, "ok");
   else if (b.dataset.plink === "wa") {
     if (!Object.keys(waGroups).length) { try { waGroups = (await api("/picklist/options")).wa_groups || {}; } catch { /* wa.me below */ } }
-    say(await openWa(k, `*AEE PICKLIST · ${name.toUpperCase()}*\nAlways the latest list. Open:\n${url}`), "ok");
-  } else if (confirm(`Make a new ${name} link?\n\nThe old link stops at once: send the new one to the group.`)) {
-    try { pickLinks = await api(`/picklist/links/${k}/renew`, { method: "POST" }); say(`✓ New ${name} link made. The old one has stopped: send the new one to the group.`, "ok"); }
-    catch (err) { say("Not changed: " + esc(err.message), "err"); }
+    say(esc(await openWa(w.group, `*AEE PICKLIST · ${name.toUpperCase()}*\nAlways the latest list. Open:\n${url}`, name)), "ok");
   }
 });
 // after a save that changed rows of today: one short message for each group it concerns, instead of the whole list again
@@ -6144,19 +6164,21 @@ function makeUpdates(forOrder, customer, r, sent) {
   const clean = (v) => String(v ?? "").replace(/[*`]/g, "");
   const add = (sku, text) => {
     const loc = pick?.lines.find((l) => l.sku.toUpperCase() === String(sku).toUpperCase())?.location || sent?.find((i) => i.sku === sku)?.location;
-    (waUpdates[isGodown(loc) ? "godown" : "office"] ||= []).push(text);
+    const w = whOf(loc);
+    if (w) (waUpdates[w.id] ||= []).push(text);
   };
   for (const x of r.merged || []) add(x.sku, `${clean(x.sku)}: *QTY ${num(x.new)}* (was ${num(x.old)})`);
   for (const i of r.picklist?.items || []) add(i.sku, `${clean(i.sku)}: *QTY ${num(+i.qty)}* (new)`);
-  for (const k in waUpdates) waUpdates[k] = [`*UPDATE ${clean(forOrder)}* · ${clean(customer)}`, ...waUpdates[k],
-    ...(pickLinks[k] ? ["", `Full list: ${location.origin}${pickLinks[k]}`] : [])].join("\n");
-  return Object.keys(waUpdates).map((k) => ` <button data-waupd="${k}">📲 Send update: ${k === "godown" ? "Godown" : "Office"}</button>`).join("");
+  const wh = (k) => pickLinks.find((w) => String(w.id) === k);
+  for (const k in waUpdates) waUpdates[k] = [`*UPDATE ${clean(forOrder)}* · ${clean(customer)}`, ...waUpdates[k], "", `Full list: ${location.origin}${wh(k).path}`].join("\n");
+  return Object.keys(waUpdates).map((k) => ` <button data-waupd="${k}">📲 Send update: ${esc(wh(k).name)}</button>`).join("");
 }
 $("pk_savemsg").addEventListener("click", async (e) => {
   const k = e.target.closest("button[data-waupd]")?.dataset.waupd;
   if (!k || !waUpdates[k]) return;
   $("pk_wabox").hidden = false; $("pk_watext").value = waUpdates[k];
-  $("pk_watitle").textContent = await openWa(k, waUpdates[k]);
+  const w = pickLinks.find((x) => String(x.id) === k);
+  $("pk_watitle").textContent = await openWa(w?.group || "", waUpdates[k], w?.name);
 });
 // With the group's invite link set on the server (WA_OFFICE_GROUP_LINK / WA_GODOWN_GROUP_LINK): the message is
 // copied and THAT group opens in WhatsApp Web (always the same tab): Ctrl+V, Enter. WhatsApp can't fill text into a
@@ -6171,8 +6193,8 @@ async function sendWa(kind, savedPick) {
   $("pk_watitle").textContent = await openWa(kind, text);
 }
 // opens the group with the message (copied / typed); says what to do next
-async function openWa(kind, text) {
-  const name = kind === "godown" ? "godown" : "office", code = waGroups[kind];
+async function openWa(kind, text, whName) {
+  const name = whName || (kind === "godown" ? "godown" : "office"), code = waGroups[kind];
   if (code) {
     waUrl = "https://web.whatsapp.com/accept?code=" + encodeURIComponent(code);
     const copying = copyText(text);         // copy FIRST: once the WhatsApp tab has the focus the browser may refuse it
@@ -6184,7 +6206,7 @@ async function openWa(kind, text) {
   }
   waUrl = "https://wa.me/?text=" + encodeURIComponent(text);
   window.open(waUrl, "_blank", "noopener");
-  return `${kind === "godown" ? "Godown" : "Office group"} message: WhatsApp opens with it typed. Choose the ${name} group and press Enter.`;
+  return `${whName || (kind === "godown" ? "Godown" : "Office group")} message: WhatsApp opens with it typed. Choose the ${name} group and press Enter.`;
 }
 $("pk_wa_godown").addEventListener("click", () => sendWa("godown"));
 $("pk_saved").addEventListener("click", async (e) => {
@@ -6502,7 +6524,7 @@ function usSecretHide() { const box = $("us_secret"); box.hidden = true; box.inn
 function usSecret(who, pw, hasTotp) {
   const box = $("us_secret");
   box.hidden = false;
-  const next = hasTotp ? "At their next login they choose their own password and type the code from their Google Authenticator."
+  const next = hasTotp === "warehouse" ? "They press Login on the picklist link. At their first login they choose their own password (no phone code)." : hasTotp ? "At their next login they choose their own password and type the code from their Google Authenticator."
     : "At their first login they choose their own password and set up Google Authenticator.";
   box.innerHTML = `One-time password for <b>${esc(who)}</b>: <code id="us_pw" style="font-size:17px;user-select:all">${esc(pw)}</code>
     <button id="us_copy" style="margin-left:8px;padding:3px 10px">Copy</button>
@@ -6522,22 +6544,58 @@ let usSeq = 0, usLogSeq = 0;   // only the answer to the LAST search is shown (t
 async function loadUsers() {
   const my = ++usSeq;
   try {
-    const list = (await api(`/admin/users?q=${encodeURIComponent($("us_q").value.trim())}`)).users;
+    const d = await api(`/admin/users?q=${encodeURIComponent($("us_q").value.trim())}`);
     if (my !== usSeq) return;
-    usList = list; renderUsers();
+    usList = d.users; whList = d.warehouses; renderUsers(); renderWhs();
   } catch (e) { if (my === usSeq) $("us_rows").innerHTML = `<tr><td colspan="8" class="hint">${esc(e.message)}</td></tr>`; }
 }
+// ---------- Warehouses: an admin makes them and ticks who works there ----------
+let whList = [];
+const whChips = (attr, on) => whList.filter((w) => w.active).map((w) => `<label class="chip" style="cursor:pointer;display:inline-flex;gap:5px;align-items:center;margin:2px 3px 2px 0"><input type="checkbox" ${attr} value="${w.id}"${on.includes(w.id) ? " checked" : ""}>${esc(w.name)}</label>`).join("");
+function renderWhs() {
+  const ticked = [...document.querySelectorAll("#us_new_wh input:checked")].map((x) => +x.value);
+  $("us_new_wh").innerHTML = whChips("", ticked);
+  $("us_new_wh").hidden = $("us_new_role").value !== "warehouse";
+  $("wh_rows").innerHTML = whList.map((w) => `<tr${w.active ? "" : ' style="opacity:.55"'}><td><b>${esc(w.name)}</b>${w.active ? "" : ' <span class="chip grey">Closed</span>'}</td>
+    <td>${w.is_default ? '<span class="hint">everything else</span>' : esc(w.codes.join(", "))}</td><td>${num(w.products)}</td>
+    <td>${w.staff.length ? esc(w.staff.join(", ")) : '<span class="hint">nobody yet</span>'}</td>
+    <td>${w.active ? `<button data-wh="copy" data-id="${w.id}">Copy link</button> <button data-wh="link" data-id="${w.id}" title="Stops the old link and makes a new one">New link</button>` : ""}</td>
+    <td><button data-wh="name" data-id="${w.id}">Rename</button>${w.is_default ? "" : ` <button data-wh="codes" data-id="${w.id}">Change codes</button> <button data-wh="${w.active ? "off" : "on"}" data-id="${w.id}"${w.active ? ' class="x"' : ""}>${w.active ? "Close" : "Open again"}</button>`}</td></tr>`).join("");
+}
+$("us_new_role").addEventListener("change", renderWhs);
+async function whDo(url, body, done) {
+  try { whList = (await usPost(url, body)).warehouses; renderUsers(); renderWhs(); showMsg("wh_msg", done, "ok"); return true; }
+  catch (e) { showMsg("wh_msg", esc(e.message), "err"); return false; }
+}
+$("wh_add").addEventListener("click", async () => {
+  const n = $("wh_name").value.trim(), b = $("wh_add");
+  b.disabled = true;
+  if (await whDo("/admin/warehouses", { name: n, codes: $("wh_codes").value }, `✓ ${esc(n)} added. Now tick its staff above.`)) $("wh_name").value = $("wh_codes").value = "";
+  b.disabled = false;
+});
+$("wh_rows").addEventListener("click", async (e) => {
+  const b = e.target.closest("button[data-wh]"), w = b && whList.find((x) => String(x.id) === b.dataset.id);
+  if (!w) return;
+  const url = `/admin/warehouses/${w.id}`;
+  if (b.dataset.wh === "copy") { const u = location.origin + w.path; showMsg("wh_msg", (await copyText(u)) ? `✓ ${esc(w.name)} link copied.` : `Copy it here: ${esc(u)}`, "ok"); }
+  else if (b.dataset.wh === "link") { if (confirm(`Make a new link for ${w.name}?\n\nThe old link stops at once: send the new one to the group.`)) whDo(url + "/new-link", {}, `✓ New link for ${esc(w.name)}. The old one has stopped: send the new one to the group.`); }
+  else if (b.dataset.wh === "name") { const n = prompt("Warehouse name:", w.name); if (n !== null && n.trim() !== w.name) whDo(url, { name: n }, "✓ Renamed."); }
+  else if (b.dataset.wh === "codes") { const c = prompt(`Location codes of ${w.name} (separate with a comma):`, w.codes.join(", ")); if (c !== null) whDo(url, { codes: c }, "✓ Codes changed: its items moved at once."); }
+  else if (b.dataset.wh === "off") { if (confirm(`Close ${w.name}?\n\nIts link stops and its items go to Office.`)) whDo(url, { active: false }, `✓ ${esc(w.name)} closed.`); }
+  else whDo(url, { active: true }, `✓ ${esc(w.name)} open again.`);
+});
 function renderUsers() {
   $("us_count").textContent = `${usList.length} user${usList.length === 1 ? "" : "s"} · ${usList.filter((u) => u.is_active).length} active`;
   $("us_rows").innerHTML = usList.map((u) => `<tr${u.is_active ? "" : ' style="opacity:.55"'}>
     <td><b>${esc(u.username)}</b>${u.username === me.username ? ' <span class="chip blue">you</span>' : ""}</td><td>${esc(u.full_name)}</td>
     <td><select data-usrole="${u.id}" class="po-in" style="width:auto;padding:3px 6px"${u.username === me.username ? ' disabled title="Your own role can only be changed by another admin"' : ""}>
       <option value="staff"${u.role === "staff" ? " selected" : ""}>Staff</option><option value="accounts"${u.role === "accounts" ? " selected" : ""}>Accounts</option>
-      <option value="admin"${u.role === "admin" ? " selected" : ""}>Admin</option></select></td>
+      <option value="warehouse"${u.role === "warehouse" ? " selected" : ""}>Warehouse</option>
+      <option value="admin"${u.role === "admin" ? " selected" : ""}>Admin</option></select>${u.role === "warehouse" ? `<div style="white-space:normal;max-width:260px">${whChips(`data-uswh="${u.id}"`, u.warehouses || [])}${(u.warehouses || []).length ? "" : '<div class="hint" style="color:#b3261e">Tick a warehouse</div>'}</div>` : ""}</td>
     <td>${!u.is_active ? '<span class="chip grey">Disabled</span>' : u.locked ? '<span class="chip bad">Locked (wrong tries)</span>'
       : u.must_change_password ? (u.last_login_at || u.totp_enabled ? '<span class="chip dym">Password reset: new one pending</span>' : '<span class="chip dym">First login pending</span>')
       : '<span class="chip ok">Active</span>'}</td>
-    <td>${u.totp_enabled ? '<span class="chip ok">On</span>' : '<span class="chip grey">Not set up</span>'}</td>
+    <td>${u.totp_enabled ? '<span class="chip ok">On</span>' : u.role === "warehouse" ? '<span class="hint">not needed</span>' : '<span class="chip grey">Not set up</span>'}</td>
     <td>${usWhen(u.last_login_at)}</td><td class="hint">${esc(u.created_by)}</td>
     <td class="us-acts">${u.username === me.username ? `<span class="hint">Your account: use ☻ → Change password</span>` :
       `${u.locked ? `<button data-usact="unlock" data-id="${u.id}" class="primary" title="Forget the wrong tries: they can log in again now">Unlock</button>` : ""}<button data-usact="pw" data-id="${u.id}" title="A new one-time password; they choose their own at the next login">Reset password</button><button data-usact="2fa" data-id="${u.id}" title="For a lost or new phone: they set up Google Authenticator again">Reset 2-step</button><button data-usact="out" data-id="${u.id}" title="Log them out on every computer and phone">Log out</button><button data-usact="${u.is_active ? "off" : "on"}" data-id="${u.id}" ${u.is_active ? 'class="x"' : ""}>${u.is_active ? "Disable" : "Enable"}</button>`}</td></tr>`).join("")
@@ -6552,10 +6610,13 @@ async function usAdd() {
   if (!username) { usMsg("Type a username.", "err"); $("us_new_user").focus(); return; }
   // the same question as changing a role to admin in the table
   if (role === "admin" && !confirm(`Add ${username} as an ADMIN (can add users, remove orders, change settings)?`)) return;
+  const warehouses = role === "warehouse" ? [...document.querySelectorAll("#us_new_wh input:checked")].map((x) => +x.value) : [];
+  if (role === "warehouse" && !warehouses.length) { usMsg("Tick the warehouse this person works in.", "err"); return; }
   btn.disabled = true;
   try {
-    const r = await usPost("/admin/users", { username, full_name: $("us_new_name").value.trim(), role });
-    usSecret(r.user.username, r.temp_password, false); usMsg("");
+    const r = await usPost("/admin/users", { username, full_name: $("us_new_name").value.trim(), role, warehouses });
+    usSecret(r.user.username, r.temp_password, role === "warehouse" ? "warehouse" : false); usMsg("");
+    document.querySelectorAll("#us_new_wh input").forEach((x) => { x.checked = false; });
     $("us_new_user").value = ""; $("us_new_name").value = ""; $("us_new_role").value = "staff";
     await Promise.all([loadUsers(), loadUsLog()]);
   } catch (e) { usMsg(e.message, "err"); } finally { btn.disabled = false; }
@@ -6563,10 +6624,18 @@ async function usAdd() {
 $("us_add").addEventListener("click", usAdd);
 for (const id of ["us_new_user", "us_new_name"]) $(id).addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); usAdd(); } });
 $("us_rows").addEventListener("change", async (e) => {
+  const wu = e.target.dataset.uswh;
+  if (wu) {
+    const ids = [...document.querySelectorAll(`#us_rows input[data-uswh="${wu}"]:checked`)].map((x) => +x.value);
+    try { await usPost(`/admin/users/${wu}/warehouses`, { warehouses: ids }); usMsg("✓ Saved.", "ok"); }
+    catch (err) { usMsg(err.message, "err"); }
+    loadUsers(); return;
+  }
   const id = e.target.dataset.usrole; if (!id) return;
   const u = usList.find((x) => String(x.id) === id);
   const what = { admin: "an ADMIN (can add users, remove orders, change settings)", staff: "Staff",
-    accounts: "Accounts (sees ONLY the Accounts page: enter in Tally)" }[e.target.value];
+    accounts: "Accounts (sees ONLY the Accounts page: enter in Tally)",
+    warehouse: "Warehouse (sees ONLY the warehouse page: marks orders as picked; then tick the warehouse)" }[e.target.value];
   if (!confirm(`Make ${u.username} ${what}?`)) { e.target.value = u.role; return; }
   try { await usPost(`/admin/users/${id}`, { role: e.target.value }); usMsg(`✓ ${u.username} is now ${e.target.value}. They are logged out once.`, "ok"); }
   catch (err) { usMsg(err.message, "err"); }
@@ -6581,7 +6650,7 @@ $("us_rows").addEventListener("click", async (e) => {
     on: `Enable ${u.username} again?`, unlock: `Unlock ${u.username}? Their wrong tries are forgotten and they can log in again now.` }[act];
   if (!confirm(ask)) return;
   try {
-    if (act === "pw") { const r = await usPost(`/admin/users/${u.id}/reset-password`); usSecret(u.username, r.temp_password, u.totp_enabled); usMsg(""); }
+    if (act === "pw") { const r = await usPost(`/admin/users/${u.id}/reset-password`); usSecret(u.username, r.temp_password, u.role === "warehouse" && !u.totp_enabled ? "warehouse" : u.totp_enabled); usMsg(""); }
     else if (act === "2fa") { await usPost(`/admin/users/${u.id}/reset-2fa`); usMsg(`✓ ${u.username} sets up the two-step code again at the next login.`, "ok"); }
     else if (act === "unlock") { await usPost(`/admin/users/${u.id}/unlock`); usMsg(`✓ ${u.username} is unlocked.`, "ok"); }
     else if (act === "out") { const r = await usPost(`/admin/users/${u.id}/logout`); usMsg(`✓ ${u.username} logged out (${r.sessions} session${r.sessions === 1 ? "" : "s"}).`, "ok"); }

@@ -23,7 +23,7 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Resp
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
-from app import auth
+from app import auth, warehouse
 from app.config import get_settings
 from app.picklist_link import PUBLIC_PATH
 
@@ -31,7 +31,7 @@ STATIC_DIR = Path(__file__).parent / "static"
 PUBLIC = {"/login", "/auth/login", "/health"}
 HALF_LOGIN = {"/auth/totp", "/auth/setup", "/auth/logout", "/auth/me"}
 # Actions only an admin may do (method, path pattern). Everything under /admin/ is admin-only too.
-ADMIN_ONLY = [("POST", re.compile(r"^/picklist/links/")), ("POST", re.compile(r"^/orders/\d+/delete-platform$")), ("POST", re.compile(r"^/dashboard/decision$")),
+ADMIN_ONLY = [("POST", re.compile(r"^/orders/\d+/delete-platform$")), ("POST", re.compile(r"^/dashboard/decision$")),
               ("POST", re.compile(r"^/import(/csv)?$")), ("POST", re.compile(r"^/parts/approve$")),
               ("POST", re.compile(r"^/bom/import$")), ("POST", re.compile(r"^/quotations/\d+/(approve|return|reopen)$")),
               ("POST", re.compile(r"^/pricelists/(preview|save|remove)$")),
@@ -43,6 +43,8 @@ SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 # what an Accounts login may open besides /accounts/... (the page itself, its own login actions, the "as of" time)
 ACCOUNTS_PATHS = {"/", "/auth/me", "/auth/logout", "/auth/password", "/auth/logout-all", "/auth/totp", "/auth/setup",
                   "/sync/status", "/edits/purchase-invoice", "/edits/purchase-price", "/edits/undo"}
+# what a Warehouse login may open besides /warehouse... (app/warehouse.py)
+WAREHOUSE_PATHS = {"/auth/me", "/auth/logout", "/auth/password", "/auth/totp", "/auth/setup"}
 # POSTs that only read (search, stock figures, reading a document): not written to the "who saved what" log
 READ_ONLY_POSTS = {"/products/stock", "/products/search/bulk", "/match", "/documents/extract-text",
                    "/invoices/extract", "/parts/suggest", "/purchase/reload", "/quotation/prices",
@@ -100,7 +102,7 @@ def _security_headers(request: Request, response: Response) -> Response:
 
 
 def _deny(request: Request, status: int, msg: str) -> Response:
-    if request.method == "GET" and request.url.path == "/":
+    if request.method == "GET" and request.url.path in ("/", "/warehouse"):
         return RedirectResponse("/login", status_code=303)
     return JSONResponse({"detail": msg}, status_code=status)
 
@@ -145,7 +147,18 @@ class PasswordIn(BaseModel):
 class NewUserIn(BaseModel):
     username: str = Field(max_length=40)
     full_name: str = Field(default="", max_length=80)
-    role: str = Field(default="staff", max_length=10)   # admin / staff / accounts
+    role: str = Field(default="staff", max_length=10)   # admin / staff / accounts / warehouse
+    warehouses: list[int] = Field(default_factory=list, max_length=50)   # role warehouse: where they work
+
+
+class WarehouseIn(BaseModel):
+    name: str | None = Field(default=None, max_length=80)
+    codes: str | None = Field(default=None, max_length=300)
+    active: bool | None = None
+
+
+class AssignIn(BaseModel):
+    warehouses: list[int] = Field(max_length=50)
 
 
 class UserChangeIn(BaseModel):
@@ -186,6 +199,15 @@ def install(app: FastAPI) -> None:
         # the Accounts role sees ONLY the Accounts page; the Accounts page is for accounts + admin
         if sess["role"] == "accounts" and not (path in ACCOUNTS_PATHS or path.startswith("/accounts/")):
             return JSONResponse({"detail": "Your login is for the Accounts page only."}, 403)
+        # the Warehouse role sees ONLY the warehouse page; that page is for warehouse staff + admins
+        if sess["role"] == "warehouse" and not (path in WAREHOUSE_PATHS or path == "/warehouse" or path.startswith("/warehouse/")):
+            if method == "GET" and path == "/":
+                return _security_headers(request, RedirectResponse("/warehouse", status_code=303))
+            return JSONResponse({"detail": "Your login is for the warehouse page only."}, 403)
+        if (path == "/warehouse" or path.startswith("/warehouse/")) and sess["role"] not in ("admin", "warehouse"):
+            if method == "GET" and path == "/warehouse":
+                return _security_headers(request, RedirectResponse("/", status_code=303))
+            return JSONResponse({"detail": "This page is for warehouse staff and admins."}, 403)
         if path.startswith("/accounts/") and sess["role"] not in ("admin", "accounts"):
             return JSONResponse({"detail": "The Accounts page is for the accountant (Accounts role) and admins."}, 403)
         t0 = time.monotonic()
@@ -305,14 +327,20 @@ def install(app: FastAPI) -> None:
     def admin_users(request: Request, q: str = "") -> dict:
         _admin(request)
         with _connect() as conn:
-            return {"users": auth.list_users(conn, q[:60])}
+            mine = warehouse.assigned(conn)
+            return {"users": [{**u, "warehouses": mine.get(u["id"], [])} for u in auth.list_users(conn, q[:60])],
+                    "warehouses": warehouse.listing(conn)}
 
     @app.post("/admin/users")
     def admin_add_user(body: NewUserIn, request: Request) -> dict:
         me = _admin(request)
         try:
             with _connect() as conn:
+                if body.role == "warehouse" and not body.warehouses:
+                    raise auth.AuthError("Tick the warehouse this person works in.")
                 user, pw = auth.create_user(conn, body.username, body.full_name, body.role, me["username"])
+                if body.role == "warehouse":
+                    warehouse.assign(conn, user["id"], body.warehouses)
         except auth.AuthError as exc:
             _err(exc)
         return {"user": user, "temp_password": pw}
@@ -323,6 +351,48 @@ def install(app: FastAPI) -> None:
         try:
             with _connect() as conn:
                 return {"user": auth.update_user(conn, user_id, me, body.full_name, body.role, body.active)}
+        except auth.AuthError as exc:
+            _err(exc)
+
+    @app.post("/admin/users/{user_id}/warehouses")
+    def admin_assign(user_id: int, body: AssignIn, request: Request) -> dict:
+        me = _admin(request)
+        try:
+            with _connect() as conn:
+                u = auth.get_user(conn, user_id)
+                warehouse.assign(conn, user_id, body.warehouses)
+                auth.log_auth(conn, "user_changed", u["username"], detail=f"warehouses by {me['username']}")
+        except auth.AuthError as exc:
+            _err(exc)
+        return {"ok": True}
+
+    @app.post("/admin/warehouses")
+    def admin_add_warehouse(body: WarehouseIn, request: Request) -> dict:
+        me = _admin(request)
+        try:
+            with _connect() as conn:
+                warehouse.add(conn, body.name, body.codes, me["username"])
+                return {"warehouses": warehouse.listing(conn)}
+        except auth.AuthError as exc:
+            _err(exc)
+
+    @app.post("/admin/warehouses/{wid}")
+    def admin_change_warehouse(wid: int, body: WarehouseIn, request: Request) -> dict:
+        _admin(request)
+        try:
+            with _connect() as conn:
+                warehouse.change(conn, wid, body.name, body.codes, body.active)
+                return {"warehouses": warehouse.listing(conn)}
+        except auth.AuthError as exc:
+            _err(exc)
+
+    @app.post("/admin/warehouses/{wid}/new-link")
+    def admin_warehouse_link(wid: int, request: Request) -> dict:
+        _admin(request)
+        try:
+            with _connect() as conn:
+                warehouse.new_link(conn, wid)
+                return {"warehouses": warehouse.listing(conn)}
         except auth.AuthError as exc:
             _err(exc)
 

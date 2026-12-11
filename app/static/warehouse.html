@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow"><title>AEE Warehouse</title>
+<style>
+*{box-sizing:border-box}[hidden]{display:none!important}body{margin:0;font:15px/1.4 "Segoe UI",Arial,sans-serif;background:#f8f7f4;color:#1c1a17}
+button,input,select{font:inherit}button{cursor:pointer;border:1px solid #d6d2c8;background:#fff;border-radius:8px;padding:8px 14px;min-height:42px;color:inherit}button:disabled{opacity:.5;cursor:default}
+button.ok{background:#1b7a3d;border-color:#1b7a3d;color:#fff;font-weight:700}
+input,select{border:1px solid #cfcabf;border-radius:8px;padding:8px 10px;min-height:42px;background:#fff;color:inherit}
+.bar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;background:#161310;color:#fff;padding:10px 14px}.bar b.l{background:#f7b50f;color:#161310;border-radius:8px;padding:6px 8px}.bar .r{margin-left:auto;display:flex;gap:8px;align-items:center}.bar button{background:transparent;color:#fff;border-color:#57524a;min-height:36px;padding:4px 12px}
+.badge{background:#f7b50f;color:#161310;border-radius:99px;padding:2px 10px;font-weight:700;font-size:13px}
+.in{max-width:1150px;margin:0 auto;padding:14px}h2{font-size:18px;margin:0}.mut{color:#6a655b;font-size:14px}
+.tiles{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin:0 0 12px}.tile{border:1px solid #e3dfd6;padding:10px 12px;text-align:left}.tile b{display:block;font-size:26px;line-height:1.1}.tile.on{outline:2px solid #f7b50f}.tile.w b{color:#a15400}.tile.g b{color:#1b7a3d}
+.tools{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;align-items:center}.tools input{flex:1;min-width:200px}
+#upd{font-size:13px;color:#6a655b}#upd.bad{color:#b3261e;font-weight:700}
+.ord{background:#fff;border:1px solid #d9d5cb;border-radius:10px;margin-bottom:14px;overflow:hidden}.ord.chg{border-color:#e0a106}.oh{padding:10px 12px;display:flex;gap:4px 14px;flex-wrap:wrap;align-items:center}.oh .r{margin-left:auto;display:flex;gap:6px}
+.warn{background:#fff2cc;padding:7px 12px;font-weight:600;color:#7a4100}.donemsg{background:#e6f4ea;padding:7px 12px;color:#14602f}.remark{padding:0 12px 8px;color:#7a4100;font-size:14px}
+.tw{overflow-x:auto}table{border-collapse:collapse;width:100%}th,td{border:1px solid #dcd8ce;padding:7px 9px;text-align:left;white-space:nowrap}th{background:#188038;color:#fff;font-weight:600;font-size:14px}.gd th{background:#1a56b0}
+td.q{font-weight:700;font-size:17px;text-align:right}td small{display:block;font-size:12px;font-weight:400;color:#8a4b00}td.c{text-align:center;width:60px}td.c input{width:24px;height:24px;min-height:0;accent-color:#1b7a3d;cursor:pointer}td.c label{display:block;margin:-7px -9px;padding:7px 9px}
+tr.y td{background:#fff2cc}tr.d td{background:#e6f4ea}tr.x td{background:#f5f5f5;color:#80868b}tr.x td:not(.q){text-decoration:line-through}
+#toast{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);background:#1c1a17;color:#fff;padding:10px 16px;border-radius:8px;max-width:92vw;z-index:9}#toast.bad{background:#b3261e}
+.none{padding:30px 6px;color:#6a655b;text-align:center}#phead{display:none}
+@media(max-width:560px){.in{padding:10px}.tile{padding:8px}.tile b{font-size:22px}.tile span{font-size:13px}.oh .r{margin-left:0;width:100%}.oh .r button.ok{flex:1}}
+@page{size:A4 landscape;margin:8mm}
+@media print{body{background:#fff;font-size:11px;-webkit-print-color-adjust:exact;print-color-adjust:exact}.bar,.tiles,.tools,.oh .r,#toast{display:none!important}#phead{display:block;margin-bottom:6px}.in{padding:0;max-width:none}.ord{break-inside:avoid;border-radius:0}.tw{overflow:visible}th,td{white-space:normal;padding:3px 5px}td.c input{appearance:none;border:1px solid #333;width:14px;height:14px}}
+</style></head><body>
+<div class="bar"><b class="l">AEE</b><b>Warehouse</b><span class="badge" id="wb" hidden></span><select id="ws" hidden aria-label="Warehouse" style="min-height:36px;padding:4px 8px;color:#1c1a17"></select><span class="r"><span id="who"></span><button id="home" hidden>Platform</button><button id="out">Log out</button></span></div>
+<div class="in">
+<div class="tiles"><button class="tile on" data-t="todo"><b id="n_todo">–</b><span>To pick</span></button><button class="tile w" data-t="chg"><b id="n_chg">–</b><span>Changed after picking</span></button><button class="tile g" data-t="done"><b id="n_done">–</b><span>Picked</span></button></div>
+<div class="tools"><input id="f" type="search" placeholder="🔍 Search order no. or party" aria-label="Search order number or party"><button id="pr">🖨 Print</button><span id="upd">Loading…</span></div>
+<div id="phead"></div><div id="list"></div></div>
+<div id="toast" hidden role="status"></div>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id), num = (v) => String(+(+v).toFixed(3));
+const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const when = (iso) => { const h = +iso.slice(11, 13); return `${iso.slice(8, 10)}/${iso.slice(5, 7)} ${h % 12 || 12}:${iso.slice(14, 16)} ${h < 12 ? "am" : "pm"}`; };
+const clock = () => { const n = new Date(); return `${n.getHours() % 12 || 12}:${String(n.getMinutes()).padStart(2, "0")} ${n.getHours() < 12 ? "am" : "pm"}`; };
+let data = null, last = "", tab = "todo", busy = false, saving = false, orders = [];
+const ticked = new Set();            // "picklist|warehouse|SKU" ticked by hand, kept while the list reads itself again
+const key = (o, r) => `${o.pick}|${o.wid}|${r.sku.toUpperCase()}`;
+function toast(t, bad) { $("toast").textContent = t; $("toast").className = bad ? "bad" : ""; $("toast").hidden = false; clearTimeout(toast.t); toast.t = setTimeout(() => { $("toast").hidden = true; }, bad ? 6000 : 3000); }
+
+// one order = one picklist in one warehouse. chg: picked already, and then its qty / items changed
+function group() {
+  const m = new Map();
+  for (const r of data.rows) {
+    const k = r.pick + "|" + r.wid;
+    if (!m.has(k)) m.set(k, { pick: r.pick, wid: r.wid, order: r.order, client: r.client, transport: r.transport, city: r.city, at: r.at, rows: [] });
+    m.get(k).rows.push(r);
+  }
+  orders = [...m.values()];
+  for (const o of orders) {
+    const left = o.rows.filter((r) => r.left !== 0);
+    o.state = left.some((r) => r.picked !== 0) ? "chg" : left.length ? "todo" : o.rows.some((r) => r.picked > 0) ? "done" : "none";
+    o.undo = o.rows.some((r) => r.undo);
+    const by = o.rows.filter((r) => r.picked_at).sort((a, b) => (a.picked_at < b.picked_at ? 1 : -1))[0];
+    o.by = by?.by || ""; o.byAt = by?.picked_at || "";
+  }
+}
+function draw() {
+  if (!data) return;
+  const ws = $("ws").hidden ? "" : $("ws").value, q = $("f").value.trim().toLowerCase();
+  const mine = orders.filter((o) => !ws || String(o.wid) === ws);
+  for (const t of ["todo", "chg", "done"]) $("n_" + t).textContent = mine.filter((o) => o.state === t).length;
+  // the search looks in all three lists (an order is found whatever its state)
+  const list = mine.filter((o) => (q ? o.state !== "none" && `${o.order} ${o.client}`.toLowerCase().includes(q) : o.state === tab));
+  document.querySelectorAll(".tile").forEach((b) => b.classList.toggle("on", !q && b.dataset.t === tab));
+  const names = Object.fromEntries(data.warehouses.map((w) => [w.id, w.name]));
+  $("list").innerHTML = list.map((o) => {
+    const done = o.state === "done", open = o.rows.filter((r) => r.left !== 0), remarks = o.rows.filter((r) => r.remark && r.state !== "gone").map((r) => `${r.sku}: ${r.remark}`);
+    const back = open.length && open.every((r) => r.left < 0);
+    return `<div class="ord ${o.state}"><div class="oh"><h2>${esc(o.order)}</h2><b>${esc(o.client)}</b><span class="mut">${esc([o.transport, o.city].filter(Boolean).join(" · "))}</span><span class="mut">${when(o.at)}</span>${!ws && data.warehouses.length > 1 ? `<span class="badge">${esc(names[o.wid])}</span>` : ""}
+      <span class="r">${o.undo ? `<button data-undo="${o.pick}|${o.wid}">Undo</button>` : ""}${open.length ? `<button class="ok" data-mark="${o.pick}|${o.wid}">${back ? "✓ Put back" : "✓ Mark as picked"}</button>` : ""}</span></div>` +
+      (o.state === "chg" ? `<div class="warn">${back ? "The office changed this after you picked it: put these back." : "The office changed this after you picked it. Pick only what is shown."}</div>` : done ? `<div class="donemsg">✓ Picked by ${esc(o.by)}, ${when(o.byAt)}</div>` : "") +
+      (remarks.length ? `<div class="remark">${esc(remarks.join(" · "))}</div>` : "") +
+      `<div class="tw gd"><table><thead><tr><th>Picked</th><th>SKU</th><th>QTY</th><th>Location</th><th>Part no.</th><th>Description</th><th>Make</th></tr></thead><tbody>` +
+      o.rows.map((r) => {
+        const gone = r.state === "gone" && r.left >= 0, b = r.left < 0, full = r.left === 0 && !gone, t = full || ticked.has(key(o, r));
+        const qty = b ? `${num(-r.left)}<small>PUT BACK</small>` : gone ? `<s>${num(r.qty)}</s><small>removed</small>` : full ? num(r.qty)
+          : `${num(r.left)}${r.picked > 0 ? `<small>${num(r.left)} more (${num(r.picked)} picked, total ${num(r.qty)})</small>` : r.was !== "" ? `<small>was ${esc(r.was)}</small>` : ""}`;
+        return `<tr class="${gone ? "x" : full ? "d" : t ? "d" : b || r.picked > 0 || r.state === "changed" ? "y" : ""}"><td class="c">${gone ? "" : `<label><input type="checkbox" aria-label="Picked ${esc(r.sku)}" data-tick="${esc(key(o, r))}"${t ? " checked" : ""}${full ? " disabled" : ""}></label>`}</td>
+          <td><b>${esc(r.sku)}</b></td><td class="q">${qty}</td><td>${esc(r.location)}</td><td>${esc(r.part)}</td><td>${esc(r.description)}</td><td>${esc(r.make)}</td></tr>`;
+      }).join("") + `</tbody></table></div></div>`;
+  }).join("") || `<div class="none">${!data.warehouses.length ? "No warehouse is assigned to you yet. Ask the admin." : q ? "No order or party found." : { todo: "Nothing to pick. All done.", chg: "Nothing changed after picking.", done: "Nothing picked yet." }[tab]}</div>`;
+}
+function show(d) {
+  const text = JSON.stringify(d);
+  if (text === last) return;
+  last = text; data = d;
+  $("who").textContent = d.user; $("home").hidden = !d.admin;
+  const many = d.warehouses.length > 1, sel = $("ws").value;
+  $("wb").hidden = many || !d.warehouses.length; $("wb").textContent = d.warehouses[0]?.name || "";
+  $("ws").hidden = !many;
+  if (many) {
+    $("ws").innerHTML = `<option value="">All warehouses</option>` + d.warehouses.map((w) => `<option value="${w.id}">${esc(w.name)}</option>`).join("");
+    if (d.warehouses.some((w) => String(w.id) === sel)) $("ws").value = sel;
+  }
+  group(); draw();
+}
+async function call(url, body) {
+  const res = await fetch(url, body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : { cache: "no-store", headers: call.auto ? { "X-Auto": "1" } : {} });
+  if (res.status === 401) { location.href = "/login"; throw new Error("Please log in."); }
+  const d = await res.json().catch(() => ({}));
+  if (!res.ok) throw Object.assign(new Error(typeof d.detail === "string" ? d.detail : "It did not work. Try again."), { status: res.status });
+  return d;
+}
+async function load(auto) {
+  if (busy || saving) return;
+  busy = true;
+  try {
+    call.auto = !!auto;
+    const d = await call("/warehouse/data");
+    if (!saving) show(d);
+    $("upd").className = ""; $("upd").textContent = `Updated ${clock()}`;
+  } catch (e) { $("upd").className = "bad"; $("upd").textContent = e.status ? e.message : "No connection: this may be old."; }
+  finally { busy = false; }
+}
+async function save(url, body, ok) {
+  if (saving) return;
+  saving = true;
+  document.querySelectorAll("#list button").forEach((b) => { b.disabled = true; });
+  try {
+    const d = await call(url, body);
+    for (const k of [...ticked]) if (k.startsWith(`${body.pick}|${body.warehouse}|`)) ticked.delete(k);
+    last = ""; show(d); toast(ok);
+  } catch (e) {
+    toast(e.status ? e.message : "No connection: check whether it is marked, then try again.", true);
+    saving = false; last = ""; await load();
+  } finally { saving = false; draw(); }
+}
+document.addEventListener("click", (e) => {
+  const b = e.target.closest("button");
+  if (!b) return;
+  if (b.dataset.t) { tab = b.dataset.t; $("f").value = ""; draw(); return; }
+  const o = orders.find((x) => `${x.pick}|${x.wid}` === (b.dataset.mark || b.dataset.undo));
+  if (!o) return;
+  if (b.dataset.undo) { if (confirm(`Undo "picked" for ${o.order}?`)) save("/warehouse/undo", { pick: o.pick, warehouse: o.wid }, "Put back in the list"); return; }
+  const left = o.rows.filter((r) => r.left !== 0), some = left.filter((r) => ticked.has(key(o, r))), list = some.length ? some : left;
+  if (confirm(`Mark as picked: ${o.order}\n${o.client}\n\n${list.map((r) => `${r.sku}: ${r.left < 0 ? "put back " : ""}${num(Math.abs(r.left))}`).join("\n")}${some.length && some.length < left.length ? `\n\n(only the ${some.length} ticked of ${left.length})` : ""}`))
+    save("/warehouse/picked", { pick: o.pick, warehouse: o.wid, items: list.map((r) => ({ sku: r.sku, left: r.left })) }, `✓ ${o.order} marked as picked`);
+});
+document.addEventListener("change", (e) => {
+  const k = e.target.dataset.tick;
+  if (k) { if (e.target.checked) ticked.add(k); else ticked.delete(k); draw(); } else if (e.target.id === "ws") draw();
+});
+$("f").addEventListener("input", draw);
+$("home").addEventListener("click", () => { location.href = "/"; });
+$("out").addEventListener("click", async () => { try { await fetch("/auth/logout", { method: "POST" }); } finally { location.href = "/login"; } });
+const printHead = () => { $("phead").textContent = `AEE warehouse · ${$("wb").hidden ? ($("ws").hidden ? "" : $("ws").selectedOptions[0].textContent) : $("wb").textContent} · printed ${new Date().toLocaleDateString("en-GB")} ${clock()}`; };
+addEventListener("beforeprint", printHead);
+$("pr").addEventListener("click", () => window.print());
+setInterval(() => { if (!document.hidden) load(true); }, 20000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) load(true); });
+load();
+</script></body></html>

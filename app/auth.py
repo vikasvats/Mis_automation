@@ -43,7 +43,8 @@ _DUMMY = PH.hash("not-a-password-" + secrets.token_hex(8))   # same work for unk
 _COMMON = {"password", "password1", "password123", "1234567890", "12345678910", "qwertyuiop", "aee12345678",
            "admin12345", "welcome123", "iloveyou12", "abcdefghij", "0987654321"}
 USERNAME_RE = re.compile(r"^[a-z0-9._-]{3,40}$")
-ROLES = ("admin", "staff", "accounts")   # accounts: the Accounts page only ("entered in Tally")
+# accounts: the Accounts page only ("entered in Tally"); warehouse: the warehouse page only (app/warehouse.py)
+ROLES = ("admin", "staff", "accounts", "warehouse")
 
 
 class AuthError(Exception):
@@ -100,6 +101,8 @@ def temp_password() -> str:
 
 
 def needs_2fa(role: str) -> bool:
+    if role == "warehouse":      # the user's decision of 2026-12-11: username + password (no prices, only "picked")
+        return False
     mode = get_settings().require_2fa
     return mode == "all" or (mode == "admin" and role == "admin")
 
@@ -118,7 +121,7 @@ def create_user(conn, username: str, full_name: str, role: str, by: str) -> tupl
     if not USERNAME_RE.match(username):
         raise AuthError("Username: 3-40 characters, only a-z, 0-9, dot, dash or underscore (e.g. ramesh.k).")
     if role not in ROLES:
-        raise AuthError("Role must be admin, staff or accounts.")
+        raise AuthError("Role must be admin, staff, accounts or warehouse.")
     if conn.execute("SELECT 1 FROM users WHERE username = %s", (username,)).fetchone():
         conn.rollback()
         raise AuthError(f'The username "{username}" is taken.', 409)
@@ -152,7 +155,7 @@ def update_user(conn, user_id: int, by: dict[str, Any], full_name: str | None = 
                 active: bool | None = None) -> dict[str, Any]:
     u = get_user(conn, user_id)
     if role is not None and role not in ROLES:
-        raise AuthError("Role must be admin, staff or accounts.")
+        raise AuthError("Role must be admin, staff, accounts or warehouse.")
     demote = role is not None and role != "admin"
     if user_id == by["id"] and (demote or active is False):
         raise AuthError("You can't remove your own admin rights or disable yourself (another admin can).")

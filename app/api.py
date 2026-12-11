@@ -175,7 +175,16 @@ def picklist_orders_api(q: str = "", limit: int = 60, state: str = "", include_c
 
 
 def _picklist(order: str) -> dict:
-    from app.dashboard import DashboardError, picklist, sync_order_log
+    from app.dashboard import DashboardError, sync_order_log
+    from app.dashboard import picklist as _picklist_of
+    from app.warehouse import pick_status
+
+    def picklist(conn, order: str) -> dict:
+        res = _picklist_of(conn, order)
+        done = pick_status(conn, [p["id"] for p in res["saved"] if p["status"] == "sent"])
+        for p in res["saved"]:
+            p["picked"] = done.get(p["id"])       # what the warehouses marked as picked
+        return res
     with connect() as conn:
         try:
             return picklist(conn, order)
@@ -324,20 +333,56 @@ PUBLIC_HEADERS = {"Cache-Control": "no-store", "X-Robots-Tag": "noindex, nofollo
 
 @app.get("/picklist/links")
 def picklist_links() -> dict:
+    """The warehouses and their live links."""
     from app.picklist_link import links
     with connect() as conn:
-        return links(conn)
+        return {"warehouses": links(conn)}
 
 
-@app.post("/picklist/links/{kind}/renew")
-def picklist_link_renew(kind: str, request: Request) -> dict:
-    """A new address for this link; the old one stops (admins)."""
-    from app.picklist_link import KINDS, links, renew
-    if kind not in KINDS:
-        raise HTTPException(status_code=404, detail="No such link.")
-    with connect() as conn:
-        renew(conn, kind, (_user_of(request) or {}).get("username") or "(no login)")
-        return links(conn)
+# ---------- The warehouse page (role warehouse + admins): see app/warehouse.py ----------
+class PickedItemIn(BaseModel):
+    sku: str = Field(min_length=1, max_length=40)
+    left: float
+
+
+class PickedIn(BaseModel):
+    pick: int
+    warehouse: int
+    items: list[PickedItemIn] = Field(default_factory=list, max_length=300)
+
+
+@app.get("/warehouse", include_in_schema=False)
+def warehouse_page() -> FileResponse:
+    return FileResponse(STATIC_DIR / "warehouse.html", headers={"Cache-Control": "no-cache"})
+
+
+def _warehouse(request: Request, do) -> dict:
+    from app import warehouse
+    from app.auth import AuthError
+    user = _user_of(request) or {"id": 0, "username": "(no login)", "full_name": "", "role": "admin"}
+    try:
+        with connect() as conn:
+            do(warehouse, conn, user)
+            return warehouse.dashboard(conn, user)
+    except AuthError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc))
+
+
+@app.get("/warehouse/data")
+def warehouse_data(request: Request) -> dict:
+    return _warehouse(request, lambda w, conn, user: None)
+
+
+@app.post("/warehouse/picked")
+def warehouse_picked(body: PickedIn, request: Request) -> dict:
+    if not body.items:
+        raise HTTPException(status_code=422, detail="Nothing to mark.")
+    return _warehouse(request, lambda w, conn, user: w.mark(conn, user, body.pick, body.warehouse, [i.model_dump() for i in body.items]))
+
+
+@app.post("/warehouse/undo")
+def warehouse_undo(body: PickedIn, request: Request) -> dict:
+    return _warehouse(request, lambda w, conn, user: w.undo(conn, user, body.pick, body.warehouse))
 
 
 @app.get("/live-picklist/{token}", include_in_schema=False)
@@ -348,13 +393,14 @@ def live_picklist_page(token: str) -> FileResponse:
 
 @app.get("/live-picklist/{token}/data", include_in_schema=False)
 def live_picklist_data(token: str, response: Response) -> dict:
-    from app.picklist_link import IST, kind_of, rows
+    from app.picklist_link import IST, rows, warehouse_of
     response.headers.update(PUBLIC_HEADERS)
     with connect() as conn:
-        kind = kind_of(conn, token)
-        if not kind:
+        w = warehouse_of(conn, token)
+        if not w:
             raise HTTPException(status_code=404, detail="This link has stopped.", headers=PUBLIC_HEADERS)
-        return {"kind": kind, "today": datetime.now(IST).date().isoformat(), "rows": rows(conn, kind)}
+        return {"name": w["name"], "default": w["is_default"], "today": datetime.now(IST).date().isoformat(),
+                "rows": rows(conn, w["id"])}
 
 
 @app.get("/picklist")
