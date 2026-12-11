@@ -241,6 +241,28 @@ def test_delete_from_platform_number_reused_by_the_same_client(db, products):
         orders.delete_from_platform(db, new["id"], read, ADMIN)
 
 
+def test_client_and_po_changed_with_edit_in_order_log_is_still_this_order(db, products):
+    """Edit in Order_Log changed BOTH the client and the PO (the platform's record keeps the punched ones): the rows
+    are still this order's, so it is In Order_Log and Delete from platform refuses (review of 2026-12-11)."""
+    sheet = FakeSheet()
+    o = orders.create_and_send(db, sheet, order(products), CLIENTS)
+    for f, col, new in (("customer", "D", "NEW CLIENT LTD"), ("po_number", "E", "NEW-PO-9")):
+        db.execute("""INSERT INTO sheet_edits (username, request_id, tab, sheet_row, col, field, ref, old_value, new_value, status)
+                      VALUES ('boss', %s, 'Order_Log', 3899, %s, %s, %s, 'x', %s, 'written')""",
+                   (uuid.uuid4(), col, f, o["order_number"], new))
+    db.commit()
+    read = _log([(3899, o["order_number"], "New Client Ltd", "NEW-PO-9")])
+    read(db)
+    db.execute("""INSERT INTO sync_status (name, last_ok_at) VALUES ('orderlog', now() + interval '1 minute')
+                  ON CONFLICT (name) DO UPDATE SET last_ok_at = excluded.last_ok_at"""); db.commit()
+    assert orders.recent(db)[0]["in_sheet"] is True
+    with pytest.raises(OrderError, match="still in Order_Log"):
+        orders.delete_from_platform(db, o["id"], read, ADMIN)
+    # a change that was NOT written (refused by the sheet) does not count
+    db.execute("UPDATE sheet_edits SET status = 'failed'"); db.commit()
+    assert orders.recent(db)[0]["in_sheet"] is False
+
+
 def test_only_a_punched_order_can_be_deleted_from_the_platform(db, products):
     sheet = FakeSheet()
     sheet.down = True

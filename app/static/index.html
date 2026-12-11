@@ -3507,6 +3507,7 @@ function orderSheetBar(o) {
   if (!(o.status === "sent" && o.order_number) && !isRemoved(o)) return "";
   const ss = poSheet.get(o.id) || {};
   const inS = isRemoved(o) ? false : ss.in_sheet;
+  const num = ss.sheet_number || o.order_number;   // renumbered in the sheet by hand: open it under its number there
   const when = ss.sheet_read_at ? new Date(ss.sheet_read_at).toLocaleString("en-IN", { day: "2-digit", month: "2-digit", hour: "numeric", minute: "2-digit" }) : "";
   const line = inS === true ? `<span class="chip ok">✓ In Order_Log</span> ${esc(ss.sheet_rows || "")}`
     : inS === false ? `<span class="chip bad">✕ Not in Order_Log</span> its rows were deleted from the sheet`
@@ -3514,8 +3515,8 @@ function orderSheetBar(o) {
   return `<div class="bar" style="margin:10px 0 0"><span><b>Google Sheet:</b> ${line}</span>
       ${when ? `<span class="hint">(Order_Log read ${esc(when)})</span>` : ""}</div>
     <div class="bar" style="margin:6px 0 0">
-      ${inS === true ? `<button class="primary" data-oedit="${esc(o.order_number)}" title="Change the client, PO, items, cancel or add items: written straight to Order_Log">✎ Edit in Order_Log</button>` : ""}
-      <button data-sheetdel="${esc(o.order_number)}" ${inS === true ? "" : "disabled"} style="${inS === true ? "color:var(--bad)" : ""}"
+      ${inS !== false ? `<button class="primary" data-oedit="${esc(num)}" title="Change the client, PO, items, cancel or add items: written straight to Order_Log">✎ Edit in Order_Log</button>` : ""}
+      <button data-sheetdel="${esc(num)}" ${inS === true ? "" : "disabled"} style="${inS === true ? "color:var(--bad)" : ""}"
         title="${inS === true ? "Deletes this order's rows from Order_Log (and its Out rows from In/Out, you choose), then from the platform. Shows what goes first; a copy is kept." : "Only when the order is in Order_Log."}">🗑 Delete from Google Sheet</button>
       <button data-platdel="${o.id}" ${inS === false ? "" : "disabled"} style="${inS === false ? "color:var(--bad)" : ""}"
         title="${inS === false ? "Its rows are not in Order_Log any more: delete this order from the platform too. Order_Log is read again first; the sheets are not touched; a copy is kept." : "Only when the order is no longer in Order_Log (deleted from the sheet by hand)."}">🗑 Delete from platform</button>
@@ -3542,7 +3543,7 @@ async function loadRecent() {
     if (!r.ok) throw new Error(detailText(r.data.detail));
     // "Order_Log" = written to the sheet (not goods sent). Delivery = what went out (same marks as the Picklist).
     const label = { sent: ["ok", "✓ In Order_Log"], failed: ["bad", "Not saved"], sending: ["dym", "Saving…"], pending: ["dym", "Waiting"], cancelled: ["grey", "Cancelled"] };
-    r.data.orders.forEach((o) => poSheet.set(o.id, { in_sheet: o.in_sheet, sheet_rows: o.sheet_rows, sheet_read_at: o.sheet_read_at }));
+    r.data.orders.forEach((o) => poSheet.set(o.id, { in_sheet: o.in_sheet, sheet_rows: o.sheet_rows, sheet_read_at: o.sheet_read_at, sheet_number: o.sheet_number }));
     const deliv = new Map();
     try { (await api("/picklist/orders?limit=300&include_cancelled=true")).orders.forEach((x) => deliv.set(x.order_number, x)); } catch { /* shown as – */ }
     // returns / replacements of these orders (Return Order, Replacement Order)

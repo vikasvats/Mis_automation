@@ -229,13 +229,20 @@ def _drop_picklist_items(conn, rid, u, num: str, gone: dict[int, str], reason: s
 def _drop_platform_records(conn, rid, u, num: str, deleted: list[dict[str, Any]], whole: bool, reason: str) -> None:
     """The punched order (orders + order_lines) and the "won't deliver" decisions follow the deleted Order_Log rows."""
     # only the platform's records of THIS order: an old order with the same number but another client and another PO
-    # (the sheet gives a deleted order's number to the next order) is another order and stays
+    # (the sheet gives a deleted order's number to the next order) is another order and stays. A client / PO changed
+    # with Edit in Order_Log counts as this order's (the platform's record keeps the punched ones).
+    from app.orders import known_names
     cust = {str(r["customer"] or "").strip().upper() for r in deleted}
     pos = {str(r["po_number"] or "").strip().upper() for r in deleted}
-    same = " AND (upper(trim(o.customer)) = ANY(%s) OR upper(trim(o.po_number)) = ANY(%s))"
+    mine = []
+    for o in conn.execute("SELECT * FROM orders WHERE upper(order_number) = upper(%s)", (num,)).fetchall():
+        c_, p_ = known_names(conn, o)
+        if c_ & cust or p_ & pos:
+            mine.append(o["id"])
+    same = " AND o.id = ANY(%s::bigint[])"
     if whole:
         for o in conn.execute("SELECT o.* FROM orders o WHERE upper(o.order_number) = upper(%s)" + same,
-                              (num, list(cust), list(pos))).fetchall():
+                              (num, mine)).fetchall():
             lines = conn.execute("SELECT * FROM order_lines WHERE order_id = %s ORDER BY line_no", (o["id"],)).fetchall()
             _keep(conn, rid, u, "orders", o["sheet_first_row"], num, "", {"order": dict(o), "lines": lines}, reason)
             conn.execute("DELETE FROM orders WHERE id = %s", (o["id"],))      # its lines go with it
@@ -247,13 +254,13 @@ def _drop_platform_records(conn, rid, u, num: str, deleted: list[dict[str, Any]]
             ln = conn.execute(
                 """SELECT l.*, o.sheet_first_row FROM order_lines l JOIN orders o ON o.id = l.order_id
                    WHERE upper(o.order_number) = upper(%s) AND o.status = 'sent' AND upper(l.sku) = upper(%s)""" + same + """
-                   ORDER BY (l.received_qty = %s) DESC, l.line_no LIMIT 1""", (num, r["sku"], list(cust), list(pos), r["ordered_qty"])).fetchone()
+                   ORDER BY (l.received_qty = %s) DESC, l.line_no LIMIT 1""", (num, r["sku"], mine, r["ordered_qty"])).fetchone()
             if ln:
                 _keep(conn, rid, u, "order_lines", r["sheet_row"], num, r["sku"], dict(ln), reason)
                 conn.execute("DELETE FROM order_lines WHERE id = %s", (ln["id"],))
         for o in conn.execute("""SELECT o.* FROM orders o WHERE upper(o.order_number) = upper(%s) AND o.status = 'sent'
                                  AND NOT EXISTS (SELECT 1 FROM order_lines l WHERE l.order_id = o.id)""" + same,
-                              (num, list(cust), list(pos))).fetchall():
+                              (num, mine)).fetchall():
             _keep(conn, rid, u, "orders", o["sheet_first_row"], num, "", {"order": dict(o), "lines": []}, reason)
             conn.execute("DELETE FROM orders WHERE id = %s", (o["id"],))
     left = {base_sku(r["sku"]) for r in conn.execute(

@@ -189,6 +189,24 @@ def test_whole_order_and_the_platform_records(data):
     assert actions(data, ref="AEE/ORD/1")["actions"][0]["title"] == "deleted the whole order AEE/ORD/1"
 
 
+def test_whole_order_with_client_and_po_changed_removes_the_platform_record(data):
+    """The punched record says OLD CLIENT / OLD-PO; Edit in Order_Log changed both to what Order_Log row 4 now has
+    (AEE/ORD/2): the whole-order delete still removes the record (review of 2026-12-11)."""
+    o = data.execute("""INSERT INTO orders (request_id, status, order_number, order_date, customer, po_number, po_date,
+                        enquiry_number, sheet_first_row, created_at) VALUES (%s, 'sent', 'AEE/ORD/2', '2026-11-20',
+                        'OLD CLIENT', 'OLD-PO', '2026-11-20', '', 4, now() - interval '1 day') RETURNING id""",
+                     (uuid.uuid4(),)).fetchone()["id"]
+    r4 = data.execute("SELECT customer, po_number FROM order_log_lines WHERE sheet_row = 4").fetchone()
+    for f, col, new in (("customer", "D", r4["customer"]), ("po_number", "E", r4["po_number"])):
+        data.execute("""INSERT INTO sheet_edits (username, request_id, tab, sheet_row, col, field, ref, old_value, new_value, status)
+                        VALUES ('boss', %s, 'Order_Log', 4, %s, %s, 'AEE/ORD/2', 'x', %s, 'written')""", (uuid.uuid4(), col, f, new))
+    data.commit()
+    out, ol, pk = run(data, {"request_id": rid(), "order_number": "AEE/ORD/2", "whole": True, "reason": "other",
+                             "note": "wrong", "out_rows": [], "confirm_rows": [4]})
+    assert out["order_rows"] == 1
+    assert not data.execute("SELECT 1 FROM orders WHERE id = %s", (o,)).fetchone()
+
+
 def test_order_log_fails_after_the_out_rows(data):
     body = {"request_id": rid(), "order_number": "AEE/ORD/1", "rows": [3], "reason": "item_removed",
             "out_rows": [14, 18], "confirm_rows": [3]}

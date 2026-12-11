@@ -371,6 +371,29 @@ def _order_no(number: str | None) -> int | None:
     return int(m.group(1)) if m else None
 
 
+def _up(v: Any) -> str:
+    return str(v or "").strip().upper()
+
+
+def known_names(conn, order: dict[str, Any]) -> tuple[set[str], set[str]]:
+    """The clients and PO numbers this order has had: as punched, and every client / PO change written to Order_Log
+    with Edit in Order_Log since (Edit history; the platform's record keeps the punched ones). Only changes made
+    before another order punched here got the same number."""
+    custs, pos = {_up(order["customer"])}, {_up(order["po_number"])}
+    if order.get("order_number") and order.get("created_at"):
+        for e in conn.execute(
+                """SELECT field, new_value FROM sheet_edits
+                   WHERE tab = 'Order_Log' AND field IN ('customer', 'po_number') AND status = 'written'
+                     AND upper(ref) = upper(%(num)s) AND at >= %(at)s
+                     AND at < coalesce((SELECT min(created_at) FROM orders WHERE upper(order_number) = upper(%(num)s)
+                                        AND id > %(id)s), 'infinity')""",
+                {"num": order["order_number"], "at": order["created_at"], "id": order["id"]}).fetchall():
+            (custs if e["field"] == "customer" else pos).add(_up(e["new_value"]))
+    custs.discard("")
+    pos.discard("")
+    return custs, pos
+
+
 def sheet_rows(conn, order: dict[str, Any]) -> tuple[list[dict[str, Any]], list[str]]:
     """Where this order is in the platform's copy of Order_Log: (still, kept). still = its rows, one group per order
     number; kept = other orders with the same client + PO that are NOT this order. Read only (the copy as last read).
@@ -383,15 +406,16 @@ def sheet_rows(conn, order: dict[str, Any]) -> tuple[list[dict[str, Any]], list[
         punched again (same client + PO) after this one was deleted from the sheet by hand (the 784 / 785 case of
         2026-12-09), or the next order of the same client that got this deleted order's number."""
     num = order["order_number"]
+    custs, pos = known_names(conn, order)
     found = conn.execute(
         """SELECT order_number, min(sheet_row) AS first_row, max(sheet_row) AS last_row, count(*) AS n,
                   array_agg(DISTINCT upper(trim(customer))) AS custs, array_agg(DISTINCT upper(trim(po_number))) AS pos
            FROM order_log_lines
            WHERE (upper(order_number) = upper(%(num)s)
-                  AND (upper(trim(po_number)) = upper(trim(%(po)s)) OR upper(trim(customer)) = upper(trim(%(cust)s))))
-              OR (upper(trim(po_number)) = upper(trim(%(po)s)) AND upper(trim(customer)) = upper(trim(%(cust)s)))
+                  AND (upper(trim(po_number)) = ANY(%(pos)s) OR upper(trim(customer)) = ANY(%(custs)s)))
+              OR (upper(trim(po_number)) = ANY(%(pos)s) AND upper(trim(customer)) = ANY(%(custs)s))
            GROUP BY order_number ORDER BY min(sheet_row)""",
-        {"num": num, "po": order["po_number"], "cust": order["customer"]}).fetchall()
+        {"num": num, "pos": list(pos), "custs": list(custs)}).fetchall()
     # orders punched here AFTER this one, still sent: rows with their number and their client or PO are theirs
     newer = conn.execute(
         """SELECT upper(order_number) AS n, upper(trim(customer)) AS c, upper(trim(po_number)) AS p FROM orders
@@ -419,7 +443,7 @@ def sheet_state(conn, order: dict[str, Any], read_at) -> dict[str, Any]:
         return {"in_sheet": None, "sheet_rows": ""}
     still, _ = sheet_rows(conn, order)
     if still:
-        return {"in_sheet": True, "sheet_rows": "; ".join(
+        return {"in_sheet": True, "sheet_number": still[0]["order_number"], "sheet_rows": "; ".join(
             (f"{r['order_number']}: " if (r["order_number"] or "").upper() != order["order_number"].upper() else "")
             + f"row {r['first_row']}" + (f"–{r['last_row']}" if r["last_row"] != r["first_row"] else "") for r in still)}
     sent = order.get("sent_at") or order.get("created_at")
