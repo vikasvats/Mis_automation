@@ -5,12 +5,12 @@ from __future__ import annotations
 import csv
 import io
 import logging
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
 from uuid import UUID
 
-from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
@@ -316,6 +316,45 @@ def picklist_save(body: PicklistSaveIn, request: Request) -> dict:
     if res.get("status") == "ok" and not res.get("check_only") and (not res.get("already") or "merged" in res):
         _refresh_after_save()
     return res
+
+
+# ---------- The live picklist links (office / godown): see app/picklist_link.py ----------
+PUBLIC_HEADERS = {"Cache-Control": "no-store", "X-Robots-Tag": "noindex, nofollow", "Referrer-Policy": "no-referrer"}
+
+
+@app.get("/picklist/links")
+def picklist_links() -> dict:
+    from app.picklist_link import links
+    with connect() as conn:
+        return links(conn)
+
+
+@app.post("/picklist/links/{kind}/renew")
+def picklist_link_renew(kind: str, request: Request) -> dict:
+    """A new address for this link; the old one stops (admins)."""
+    from app.picklist_link import KINDS, links, renew
+    if kind not in KINDS:
+        raise HTTPException(status_code=404, detail="No such link.")
+    with connect() as conn:
+        renew(conn, kind, (_user_of(request) or {}).get("username") or "(no login)")
+        return links(conn)
+
+
+@app.get("/live-picklist/{token}", include_in_schema=False)
+def live_picklist_page(token: str) -> FileResponse:
+    """No login. The page itself has no data; a wrong address is told so when it asks for the data."""
+    return FileResponse(STATIC_DIR / "live-picklist.html", headers=PUBLIC_HEADERS)
+
+
+@app.get("/live-picklist/{token}/data", include_in_schema=False)
+def live_picklist_data(token: str, response: Response) -> dict:
+    from app.picklist_link import IST, kind_of, rows
+    response.headers.update(PUBLIC_HEADERS)
+    with connect() as conn:
+        kind = kind_of(conn, token)
+        if not kind:
+            raise HTTPException(status_code=404, detail="This link has stopped.", headers=PUBLIC_HEADERS)
+        return {"kind": kind, "today": datetime.now(IST).date().isoformat(), "rows": rows(conn, kind)}
 
 
 @app.get("/picklist")

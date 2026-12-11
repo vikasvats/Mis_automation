@@ -505,6 +505,7 @@ def _picklists_follow_edit(conn, new: dict[int, dict[str, Any]], client: str | N
                            new_date: date | None = None) -> None:
     """A platform picklist's items follow the edit (SKU / qty / price), so "WhatsApp again" sends the right thing.
     A new client / PO / date too: its Edit / Delete buttons check that the rows they open are still this picklist's."""
+    from app.picklist_link import qty_changed
     if not new:
         return
     for p in _picklists(conn, list(new)):
@@ -517,7 +518,7 @@ def _picklists_follow_edit(conn, new: dict[int, dict[str, Any]], client: str | N
             if n is None or str(it.get("sku", "")).upper() != str(n.get("old_sku", it.get("sku", ""))).upper():
                 continue
             hit = True
-            items[i] = {**it, "sku": n["sku"], "qty": float(n["qty"]),
+            items[i] = {**qty_changed(it, n["qty"]), "sku": n["sku"], "qty": float(n["qty"]),
                         "unit_price": None if n["price"] is None else float(n["price"])}
         if hit:
             conn.execute("""UPDATE picklists SET items = %s, sheet_client = coalesce(%s, sheet_client),

@@ -1,7 +1,7 @@
 """Staff login on the web side: the gatekeeper in front of every page and action, the /auth/* and /admin/* endpoints.
 
 Gatekeeper (every request):
-  * public: the login page, /auth/login, /health
+  * public: the login page, /auth/login, /health, the live picklist links (/live-picklist/<secret>, GET only)
   * a half-finished login (password OK, code / setup still to do) may only use /auth/totp, /auth/setup, /auth/logout
   * everything else needs a full login; pages redirect to /login, API calls get 401
   * actions that change something must come from this site's own pages (Origin / Referer check, against CSRF)
@@ -25,12 +25,13 @@ from starlette.concurrency import run_in_threadpool
 
 from app import auth
 from app.config import get_settings
+from app.picklist_link import PUBLIC_PATH
 
 STATIC_DIR = Path(__file__).parent / "static"
 PUBLIC = {"/login", "/auth/login", "/health"}
 HALF_LOGIN = {"/auth/totp", "/auth/setup", "/auth/logout", "/auth/me"}
 # Actions only an admin may do (method, path pattern). Everything under /admin/ is admin-only too.
-ADMIN_ONLY = [("POST", re.compile(r"^/orders/\d+/delete-platform$")), ("POST", re.compile(r"^/dashboard/decision$")),
+ADMIN_ONLY = [("POST", re.compile(r"^/picklist/links/")), ("POST", re.compile(r"^/orders/\d+/delete-platform$")), ("POST", re.compile(r"^/dashboard/decision$")),
               ("POST", re.compile(r"^/import(/csv)?$")), ("POST", re.compile(r"^/parts/approve$")),
               ("POST", re.compile(r"^/bom/import$")), ("POST", re.compile(r"^/quotations/\d+/(approve|return|reopen)$")),
               ("POST", re.compile(r"^/pricelists/(preview|save|remove)$")),
@@ -164,7 +165,8 @@ def install(app: FastAPI) -> None:
             return _security_headers(request, JSONResponse({"detail": READ_ONLY_MSG}, 423))
         if not s.auth_required:
             return await call_next(request)
-        if path in PUBLIC:
+        # the live picklist links (office / godown) open from WhatsApp without a login: reading only
+        if path in PUBLIC or (method in ("GET", "HEAD") and PUBLIC_PATH.match(path)):
             return _security_headers(request, await call_next(request))
         if s.service_token and path in SERVICE_PATHS and secrets.compare_digest(
                 request.headers.get("x-service-token", ""), s.service_token):

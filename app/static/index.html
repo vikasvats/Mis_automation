@@ -1027,6 +1027,12 @@
       </div>
     </div>
     <div id="pk_saved" hidden></div>
+    <div class="panel" id="pk_links" hidden>
+      <div class="panel-head"><h2>Live picklist links</h2>
+        <div class="legend">Pin each link in its WhatsApp group once. It opens without login, shows the last 30 days and updates by itself.</div></div>
+      <div class="card"><table><tbody id="pk_linkrows"></tbody></table></div>
+      <div id="pk_linkmsg" class="msg" hidden></div>
+    </div>
     <div class="panel">
       <div class="panel-head">
         <h2><span id="pk_listtitle">Choose an order to pick</span>
@@ -5667,7 +5673,7 @@ async function openPick() {
   const q = $("pk_q").value.trim();
   loadPickList(pick && q.toUpperCase() === pick.order_number.toUpperCase() ? "" : q);
   if (!pick) setTimeout(() => $("pk_q").focus(), 0);
-  loadDsp();
+  loadDsp(); loadPickLinks();
 }
 async function loadPickList(q) {
   try {
@@ -6011,12 +6017,15 @@ async function savePick(confirmRecent) {
     }
     if (r.merged) {   // rows of today updated (and maybe new rows too)
       const q = r.picklist, up = r.merged.map((x) => `<b>${esc(x.sku)}</b> ${num(x.old)} → ${num(x.new)} (row ${x.inout_row})`).join(", ");
+      const forCust = pick?.customer;
       if (pick?.order_number === forOrder) await pickAgain();
+      const updBtns = makeUpdates(forOrder, forCust, r, q?.items);
       pickMsg((up ? `✓ Updated in In/Out (Manual)1: ${up}.` : "") +
         (q ? ` ✓ New: ${q.rows === 1 ? `row ${q.first_row}` : `rows ${q.first_row}–${q.first_row + q.rows - 1}`}.` : "") +
         (q?.warning ? `<div class="warn">${esc(q.warning)}</div>` : "") +
         (r.merge_error ? `<div class="warn">⚠ The new rows are saved, but the rows of today were NOT updated: ${esc(r.merge_error)}</div>` : "") +
-        `<div class="hint">To send the full picklist again: <b>📲</b> under "Picklists saved for this order". The stock updates in about a minute.</div>`, r.merge_error ? "err" : "ok");
+        `<div style="margin:6px 0">${updBtns}</div>` +
+        `<div class="hint">The live links already show it. To send the full picklist again: <b>📲</b> under "Picklists saved for this order". The stock updates in about a minute.</div>`, r.merge_error ? "err" : "ok");
       return;
     }
     const p = r.picklist, rows = p.rows === 1 ? `row ${p.first_row}` : `rows ${p.first_row}–${p.first_row + p.rows - 1}`;
@@ -6093,6 +6102,7 @@ function waMessage(kind, saved) {
   }
   const note = saved ? String(saved.message || "").trim() : $("pk_message").value.trim();
   if (note) tail.push("", `*Note:* ${note}`);
+  if (pickLinks[kind]) tail.push("", `*Live list (updates by itself):* ${location.origin}${pickLinks[kind]}`);
   return [...head, ...rows, ...tail].join("\n");
 }
 // The items of a saved picklist for its WhatsApp again: the qty / remark / order qty it saved, the item details of
@@ -6105,7 +6115,49 @@ function savedWaItems(p, kind) {
              oq: it.order_qty == null ? "" : String(Number(it.order_qty)) };
   }).filter((x) => kind === "godown" ? isGodown(x.l.location) : !isGodown(x.l.location));
 }
-let waUrl = "", waGroups = {};
+let waUrl = "", waGroups = {}, pickLinks = {}, waUpdates = {};
+// The live links of the office / godown groups (a page without login that always shows the saved picklists as they are now)
+async function loadPickLinks() {
+  try { pickLinks = await api("/picklist/links"); } catch { return; }
+  $("pk_links").hidden = !Object.keys(pickLinks).length;
+  $("pk_linkrows").innerHTML = ["office", "godown"].filter((k) => pickLinks[k]).map((k) => `<tr><td><b>${k === "office" ? "Office" : "Godown"}</b></td>
+    <td style="white-space:normal"><button data-plink="open" data-kind="${k}">Open</button> <button data-plink="copy" data-kind="${k}">Copy link</button>
+    <button data-plink="wa" data-kind="${k}">📲 Send to the ${k} group</button>${me.role === "admin" || me.auth === false ? ` <button data-plink="renew" data-kind="${k}" title="Stops this link and makes a new one">New link</button>` : ""}</td></tr>`).join("");
+}
+$("pk_linkrows").addEventListener("click", async (e) => {
+  const b = e.target.closest("button[data-plink]");
+  if (!b) return;
+  const k = b.dataset.kind, url = location.origin + pickLinks[k], say = (t, c) => showMsg("pk_linkmsg", t, c), name = k === "office" ? "Office" : "Godown";
+  if (b.dataset.plink === "open") window.open(url, "_blank", "noopener");
+  else if (b.dataset.plink === "copy") say((await copyText(url)) ? `✓ ${name} link copied.` : `Copy it here: ${esc(url)}`, "ok");
+  else if (b.dataset.plink === "wa") {
+    if (!Object.keys(waGroups).length) { try { waGroups = (await api("/picklist/options")).wa_groups || {}; } catch { /* wa.me below */ } }
+    say(await openWa(k, `*AEE PICKLIST · ${name.toUpperCase()}*\nAlways the latest list. Open:\n${url}`), "ok");
+  } else if (confirm(`Make a new ${name} link?\n\nThe old link stops at once: send the new one to the group.`)) {
+    try { pickLinks = await api(`/picklist/links/${k}/renew`, { method: "POST" }); say(`✓ New ${name} link made. The old one has stopped: send the new one to the group.`, "ok"); }
+    catch (err) { say("Not changed: " + esc(err.message), "err"); }
+  }
+});
+// after a save that changed rows of today: one short message for each group it concerns, instead of the whole list again
+function makeUpdates(forOrder, customer, r, sent) {
+  waUpdates = {};
+  const clean = (v) => String(v ?? "").replace(/[*`]/g, "");
+  const add = (sku, text) => {
+    const loc = pick?.lines.find((l) => l.sku.toUpperCase() === String(sku).toUpperCase())?.location || sent?.find((i) => i.sku === sku)?.location;
+    (waUpdates[isGodown(loc) ? "godown" : "office"] ||= []).push(text);
+  };
+  for (const x of r.merged || []) add(x.sku, `${clean(x.sku)}: *QTY ${num(x.new)}* (was ${num(x.old)})`);
+  for (const i of r.picklist?.items || []) add(i.sku, `${clean(i.sku)}: *QTY ${num(+i.qty)}* (new)`);
+  for (const k in waUpdates) waUpdates[k] = [`*UPDATE ${clean(forOrder)}* · ${clean(customer)}`, ...waUpdates[k],
+    ...(pickLinks[k] ? ["", `Full list: ${location.origin}${pickLinks[k]}`] : [])].join("\n");
+  return Object.keys(waUpdates).map((k) => ` <button data-waupd="${k}">📲 Send update: ${k === "godown" ? "Godown" : "Office"}</button>`).join("");
+}
+$("pk_savemsg").addEventListener("click", async (e) => {
+  const k = e.target.closest("button[data-waupd]")?.dataset.waupd;
+  if (!k || !waUpdates[k]) return;
+  $("pk_wabox").hidden = false; $("pk_watext").value = waUpdates[k];
+  $("pk_watitle").textContent = await openWa(k, waUpdates[k]);
+});
 // With the group's invite link set on the server (WA_OFFICE_GROUP_LINK / WA_GODOWN_GROUP_LINK): the message is
 // copied and THAT group opens in WhatsApp Web (always the same tab): Ctrl+V, Enter. WhatsApp can't fill text into a
 // group by link, and a web page can't press Send in WhatsApp. Without a link: WhatsApp opens with the text typed.
@@ -6114,21 +6166,25 @@ async function sendWa(kind, savedPick) {
   const saved = savedPick || (pick.saved || []).some((p) => p.status === "sent" && Date.now() - new Date(p.created_at) < 6 * 3600e3)
     || pickItems(kind).every((x) => x.wa);   // only items already sent: they are in In/Out already
   if (!saved && !confirm("This picklist is not saved yet (the stock is not updated).\n\nSend the WhatsApp message anyway?")) return;
-  const text = waMessage(kind, savedPick), name = kind === "godown" ? "godown" : "office", code = waGroups[kind];
+  const text = waMessage(kind, savedPick);
   $("pk_wabox").hidden = false; $("pk_watext").value = text;
+  $("pk_watitle").textContent = await openWa(kind, text);
+}
+// opens the group with the message (copied / typed); says what to do next
+async function openWa(kind, text) {
+  const name = kind === "godown" ? "godown" : "office", code = waGroups[kind];
   if (code) {
     waUrl = "https://web.whatsapp.com/accept?code=" + encodeURIComponent(code);
     const copying = copyText(text);         // copy FIRST: once the WhatsApp tab has the focus the browser may refuse it
     window.open(waUrl, "aee_whatsapp");   // the same WhatsApp tab every time
     const ok = await copying;
-    $("pk_watitle").textContent = ok
+    return ok
       ? `✓ Message copied. The ${name} group opens in WhatsApp Web: click in the message box, press Ctrl+V, then Enter.`
       : `The ${name} group opens in WhatsApp Web. Copy the message below (Copy button), paste it there (Ctrl+V) and press Enter.`;
-    return;
   }
   waUrl = "https://wa.me/?text=" + encodeURIComponent(text);
-  $("pk_watitle").textContent = `${kind === "godown" ? "Godown" : "Office group"} message: WhatsApp opens with it typed. Choose the ${name} group and press Enter.`;
   window.open(waUrl, "_blank", "noopener");
+  return `${kind === "godown" ? "Godown" : "Office group"} message: WhatsApp opens with it typed. Choose the ${name} group and press Enter.`;
 }
 $("pk_wa_godown").addEventListener("click", () => sendWa("godown"));
 $("pk_saved").addEventListener("click", async (e) => {

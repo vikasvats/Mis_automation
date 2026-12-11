@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow"><title>AEE picklist</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font:14px Arial,sans-serif;color:#202124;background:#fff;height:100dvh;display:flex;flex-direction:column}
+.top{display:flex;gap:8px 12px;align-items:center;flex-wrap:wrap;padding:10px 12px}h1{font-size:18px;margin:0}
+#upd{color:#5f6368;font-size:13px}#upd.bad{color:#b3261e;font-weight:700}
+.ctl{display:flex;gap:8px;margin-left:auto;flex-wrap:wrap}.ctl>*{font:inherit;padding:8px 10px;border:1px solid #bbb;border-radius:6px;background:#fff;color:inherit;min-height:40px}
+.ctl input{min-width:0;width:210px}.ctl button{background:#202124;color:#fff;border-color:#202124;font-weight:700;cursor:pointer}
+.wrap{overflow:auto;border-top:1px solid #c0c0c0;flex:1;min-height:0}
+table{border-collapse:separate;border-spacing:0;min-width:100%}
+th,td{border-right:1px solid #d5d5d5;border-bottom:1px solid #d5d5d5;padding:7px 9px;text-align:left;background:#fff;white-space:nowrap}
+td.w2{white-space:normal;min-width:90px;max-width:220px;overflow-wrap:break-word}
+td.wr{white-space:normal;min-width:120px;max-width:320px;overflow-wrap:break-word}
+thead tr.l th{background:#f1f3f4;color:#5f6368;font-weight:400;text-align:center;padding:2px;font-size:12px;line-height:16px;height:21px;position:sticky;top:0;z-index:2}
+thead tr.h th{background:#188038;color:#fff;position:sticky;top:21px;z-index:2}body.godown thead tr.h th{background:#1a56b0}
+th.n,td.n,body.godown thead th.n,thead tr.h th.n{background:#f1f3f4;color:#5f6368;text-align:center;position:sticky;left:0;z-index:1;min-width:34px;font-weight:400}thead tr th.n{z-index:3}
+td.q{text-align:right;font-weight:700;font-size:16px}tr.first td{border-top:2px solid #7a7a7a}
+tr.added td:not(.n){background:#e6f4ea}tr.changed td:not(.n){background:#fff2cc}
+small{display:block;font-size:12px;font-weight:400;color:#8a4b00}small.g{color:#5f6368}
+.key{padding:7px 12px;font-size:13px;color:#5f6368;border-top:1px solid #d5d5d5}.key i{display:inline-block;width:12px;height:12px;border:1px solid #bbb;margin:0 4px 0 10px;vertical-align:-2px}
+.none{padding:28px 14px;color:#5f6368}.done{display:none}#phead{display:none}
+@page{size:A4 landscape;margin:8mm}
+@media print{body{display:block;height:auto;font-size:9.5px;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+.top,.key,thead tr.l{display:none}#phead{display:block;font-size:13px;margin-bottom:5px}.wrap{overflow:visible;border:0}
+table{width:100%;border-collapse:collapse}th,td{white-space:normal!important;padding:3px 4px;min-width:0!important;border:1px solid #999;position:static!important}
+td.nb{white-space:nowrap!important}td.q{font-size:12px}td.wr,td.w2{max-width:none}small{font-size:8.5px}.done{display:table-cell;width:26px}thead{display:table-header-group}tr{break-inside:avoid}}
+</style></head><body>
+<div class="top"><h1 id="t">AEE picklist</h1><span id="upd">Loading…</span>
+<div class="ctl"><input id="f" type="search" placeholder="Find order, client or SKU" aria-label="Find order, client or SKU"><select id="day" aria-label="Day"></select><button id="pr">🖨 Print</button></div></div>
+<div id="phead"></div>
+<div class="wrap" id="wrap"><table><thead></thead><tbody></tbody></table><div class="none" id="none" hidden></div></div>
+<div class="key"><i style="background:#fff2cc"></i>Qty changed today<i style="background:#e6f4ea"></i>Added today after the first picklist</div>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const COLS = [["Order no.", "order", "nb"], ["SKU", "sku", "nb"], ["QTY", "qty", "q"], ["Location", "location", ""], ["Part no.", "part", ""],
+  ["Description", "description", "w2"], ["Make", "make", ""], ["Client", "client", ""], ["Transport", "transport", "w2"], ["City", "city", ""],
+  ["Customer req.", "req", ""], ["Remark", "remark", "wr"], ["PO no.", "po", ""], ["Date", "at", "nb"]];
+const d2 = (n) => String(n).padStart(2, "0"), dayText = (d) => d.split("-").reverse().join("/");
+const when = (iso) => { const h = +iso.slice(11, 13); return `${iso.slice(8, 10)}/${iso.slice(5, 7)} ${h % 12 || 12}:${iso.slice(14, 16)} ${h < 12 ? "am" : "pm"}`; };
+const clock = () => { const n = new Date(); return `${n.getHours() % 12 || 12}:${d2(n.getMinutes())} ${n.getHours() < 12 ? "am" : "pm"}`; };
+let all = [], shown = [], last = "", today = "", busy = false;
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+function head() {
+  const a = el("tr", "l"), h = el("tr", "h");
+  a.append(el("th", "n")); h.append(el("th", "n", "1"), el("th", "done", "✓")); a.append(el("th", "done"));
+  COLS.forEach(([c], i) => { a.append(el("th", "", String.fromCharCode(65 + i))); h.append(el("th", "", c)); });
+  document.querySelector("thead").replaceChildren(a, h);
+}
+function days() {
+  const was = $("day").value, list = [...new Set(all.map((r) => r.day))].sort().reverse();
+  $("day").replaceChildren(new Option("All 30 days", ""), ...list.map((d) => new Option(d === today ? "Today" : dayText(d), d)));
+  if (list.includes(was)) $("day").value = was;
+}
+function draw() {
+  const q = $("f").value.trim().toLowerCase(), day = $("day").value;
+  shown = all.filter((r) => (!day || r.day === day) && (!q || `${r.order} ${r.client} ${r.sku} ${r.part} ${r.po}`.toLowerCase().includes(q)));
+  let prev = null;
+  document.querySelector("tbody").replaceChildren(...shown.map((r, i) => {
+    const tr = el("tr", [r.state, prev !== null && prev !== r.order ? "first" : ""].filter(Boolean).join(" "));
+    prev = r.order;
+    tr.append(el("td", "n", i + 2), el("td", "done"));
+    for (const [, k, cls] of COLS) {
+      const td = el("td", cls, k === "at" ? when(r.at) : r[k]);
+      if (k === "qty" && r.was !== "") td.append(el("small", "", "was " + r.was));
+      if (k === "part" && r.repl) td.append(el("small", "g", r.repl.length > 34 ? r.repl.slice(0, 32) + "…" : r.repl));
+      tr.append(td);
+    }
+    return tr;
+  }));
+  $("none").hidden = !!shown.length;
+  $("none").textContent = all.length ? "Nothing found. Clear the search or choose All 30 days." : "No picklists in the last 30 days.";
+}
+async function load() {
+  if (busy) return;
+  busy = true;
+  try {
+    const res = await fetch(location.pathname.replace(/\/$/, "") + "/data", { cache: "no-store" });
+    if (res.status === 404) {
+      all = []; last = ""; draw(); $("none").hidden = true;
+      $("upd").className = "bad"; $("upd").textContent = "This link has stopped. Ask the office for the new one."; clearInterval(timer); return;
+    }
+    if (!res.ok) throw new Error();
+    const text = await res.text(), d = JSON.parse(text);
+    if (text !== last) {           // redrawn only when something changed: the scroll stays
+      last = text; all = d.rows; today = d.today;
+      document.body.className = d.kind; $("t").textContent = document.title = "AEE picklist · " + d.kind.toUpperCase();
+      days(); draw();
+    }
+    $("upd").className = ""; $("upd").textContent = `Updated ${clock()} · updates by itself`;
+  } catch (e) { $("upd").className = "bad"; $("upd").textContent = "No connection: this may be old. Trying again…"; }
+  finally { busy = false; }
+}
+const timer = setInterval(() => { if (!document.hidden) load(); }, 20000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) load(); });
+$("f").addEventListener("input", draw); $("day").addEventListener("change", draw);
+function printHead() {
+  const n = new Date(), q = $("f").value.trim(), day = $("day").value;
+  $("phead").textContent = `${$("t").textContent} · ${day ? dayText(day) : "last 30 days"}${q ? " · " + q : ""} · ${shown.length} item${shown.length === 1 ? "" : "s"} · printed ${d2(n.getDate())}/${d2(n.getMonth() + 1)}/${n.getFullYear()} ${clock()}`;
+}
+addEventListener("beforeprint", printHead);
+$("pr").addEventListener("click", () => {
+  if (!shown.length) return;
+  if (!$("f").value.trim() && !$("day").value && shown.length > 40 &&
+      !confirm(`Print all ${shown.length} items of the last 30 days?\n\nTo print less: press Cancel, then choose a day or type an order number.`)) return;
+  printHead(); window.print();
+});
+head(); load();
+</script></body></html>
