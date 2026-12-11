@@ -3407,10 +3407,10 @@ async function orderAction(act, id) {
 }
 $("po_result").addEventListener("click", (e) => { const b = e.target.closest("button[data-act]"); if (b) orderAction(b.dataset.act, +b.dataset.id); });
 $("po_recent").addEventListener("click", (e) => {
-  const rm = e.target.closest("button[data-removed]");
-  if (rm) { removeOrder(+rm.dataset.removed, rm); return; }
-  const re = e.target.closest("button[data-reenter]");
-  if (re) { reenterOrder(+re.dataset.reenter, re); return; }
+  const pd = e.target.closest("button[data-platdel]");
+  if (pd) { platformDelete(+pd.dataset.platdel, pd); return; }
+  const sd = e.target.closest("button[data-sheetdel]");
+  if (sd) { if (!oe) openOrderEdit(sd.dataset.sheetdel, { del: true }); return; }
   const g = e.target.closest("button[data-topick]");
   if (g) { document.querySelector("#worktabs button[data-tab=pick]").click(); $("pk_q").value = g.dataset.topick; loadPick(g.dataset.topick); window.scrollTo(0, 0); return; }
   const gr = e.target.closest("button[data-toret]");
@@ -3424,10 +3424,13 @@ $("po_recent").addEventListener("click", (e) => {
 });
 $("po_reload").addEventListener("click", async () => {
   const btn = $("po_reload");
-  btn.disabled = true; btn.textContent = "Refreshing…";
+  btn.disabled = true; btn.textContent = "Reading Order_Log…";
+  const rd = await poFetch("/orders/read-sheet", jsonPost({})).catch((e) => ({ ok: false, data: { detail: e.message } }));
+  btn.textContent = "Refreshing…";
   await loadRecent();
   btn.disabled = false; btn.textContent = "Refresh";
-  $("po_recent_upd").textContent = `Updated ${new Date().toLocaleTimeString("en-IN")}. Click an order to see its items.`;
+  $("po_recent_upd").textContent = rd.ok ? `Order_Log read and list updated ${new Date().toLocaleTimeString("en-IN")}. Click an order to see its items.`
+    : `Could not read Order_Log now (${detailText(rd.data.detail) || "error"}): shown as last read. Click an order to see its items.`;
 });
 
 // ---- order details (from this platform's database: what was sent to Order_Log) ----
@@ -3491,65 +3494,46 @@ async function showOrderDetails(id) {
       <td class="num">${money(Number(l.received_qty) * Number(l.unit_price))}</td></tr>`).join("")}
       <tr><td colspan="9" class="num"><b>Total</b></td><td class="num"><b>${money(o.total)}</b></td></tr></tbody></table>
     ${o.error ? `<div class="warn">Last error: ${esc(o.error)}</div>` : ""}${o.warning ? `<div class="warn">⚠ ${esc(o.warning)}</div>` : ""}
-    ${o.status === "sent" && o.order_number ? `<div class="bar" style="margin:10px 0 0">
-      <button class="primary" data-oedit="${esc(o.order_number)}" title="Change the client, PO, items, cancel or add items: written straight to Order_Log">✎ Edit in Order_Log</button>
-      <span class="hint">Shows the order as it is in Order_Log now (it may differ from what was punched here).</span></div>` : ""}
-    ${o.status === "sent" || isRemoved(o) ? `<div class="bar" style="margin:10px 0 0">
-      ${o.status === "sent" ? `<span class="hint"><b>Deleted this order's rows in Order_Log yourself?</b></span>
-      <button data-removed="${o.id}" title="Punched by mistake (e.g. already in the sheet as an older order): Order_Log is read first, then it is marked deleted here">🗑 Remove here (punched by mistake)</button>` : ""}
-      <button data-reenter="${o.id}" title="Order_Log is read first, then Punch Order is filled with this order to correct and punch again">✎ Edit &amp; punch again</button>
-      <span class="hint">${isRemoved(o) ? "Fills Punch Order with this order to correct it." : "Order_Log is read first. The platform never deletes sheet rows."}</span></div>` : ""}
+    ${orderSheetBar(o)}
   </div></td>`;
   orderSentMarks(det, o);
 }
 const isRemoved = (o) => o.status === "cancelled" && /^Deleted from Order_Log/.test(o.warning || "");
-// Punched by mistake and deleted from Order_Log by the user: checked against Order_Log, then marked deleted here.
-async function removeOrder(id, btn) {
-  if (!confirm("Mark this order as deleted from Order_Log?\n\nOrder_Log is read first: if this order's rows are still there, " +
-      "nothing is changed. An OLDER order with the same PO stays as it is.\n\nThe platform never deletes sheet rows.")) return;
-  const label = btn.textContent; btn.disabled = true; btn.textContent = "Reading Order_Log…";
-  try {
-    const r = await poFetch(`/orders/${id}/removed?reenter=false`, { method: "POST" });
-    if (!r.ok) throw new Error(detailText(r.data.detail) || "HTTP " + r.status);
-    showResult("msg ok", `✓ ${esc(r.data.order_number)} marked as deleted from Order_Log. ${esc((r.data.warning || "").replace(/^.*?removed\.\s*/, ""))}`);
-    loadRecent();
-  } catch (e) { alert(e.message); }
-  finally { btn.disabled = false; btn.textContent = label; }
+// Is it in Order_Log (the copy as last read, from Recent orders)? id -> {in_sheet: true/false/null, sheet_rows, sheet_read_at}
+const poSheet = new Map();
+// The user's decision of 2026-12-11: in the sheet -> Delete from Google Sheet (the sheet rows and the platform's record);
+// deleted from the sheet by hand -> Delete from platform. Only one of the two can be pressed.
+function orderSheetBar(o) {
+  if (!(o.status === "sent" && o.order_number) && !isRemoved(o)) return "";
+  const ss = poSheet.get(o.id) || {};
+  const inS = isRemoved(o) ? false : ss.in_sheet;
+  const when = ss.sheet_read_at ? new Date(ss.sheet_read_at).toLocaleString("en-IN", { day: "2-digit", month: "2-digit", hour: "numeric", minute: "2-digit" }) : "";
+  const line = inS === true ? `<span class="chip ok">✓ In Order_Log</span> ${esc(ss.sheet_rows || "")}`
+    : inS === false ? `<span class="chip bad">✕ Not in Order_Log</span> its rows were deleted from the sheet`
+    : `<span class="chip dym">? Not checked yet</span> Order_Log was not read since this order was punched: press <b>Refresh</b>.`;
+  return `<div class="bar" style="margin:10px 0 0"><span><b>Google Sheet:</b> ${line}</span>
+      ${when ? `<span class="hint">(Order_Log read ${esc(when)})</span>` : ""}</div>
+    <div class="bar" style="margin:6px 0 0">
+      ${inS === true ? `<button class="primary" data-oedit="${esc(o.order_number)}" title="Change the client, PO, items, cancel or add items: written straight to Order_Log">✎ Edit in Order_Log</button>` : ""}
+      <button data-sheetdel="${esc(o.order_number)}" ${inS === true ? "" : "disabled"} style="${inS === true ? "color:var(--bad)" : ""}"
+        title="${inS === true ? "Deletes this order's rows from Order_Log (and its Out rows from In/Out, you choose), then from the platform. Shows what goes first; a copy is kept." : "Only when the order is in Order_Log."}">🗑 Delete from Google Sheet</button>
+      <button data-platdel="${o.id}" ${inS === false ? "" : "disabled"} style="${inS === false ? "color:var(--bad)" : ""}"
+        title="${inS === false ? "Its rows are not in Order_Log any more: delete this order from the platform too. Order_Log is read again first; the sheets are not touched; a copy is kept." : "Only when the order is no longer in Order_Log (deleted from the sheet by hand)."}">🗑 Delete from platform</button>
+      <span class="hint">${inS === true ? "Delete from Google Sheet also removes it from the platform." : inS === false ? "The sheet is not touched: Out rows already sent stay in In/Out." : ""}</span></div>`;
 }
-// The user deleted a punched order from Order_Log and wants it again, corrected: the server reads Order_Log first
-// and refuses while the order (its number, or the same client + PO) is still there. Then the form is filled.
-async function reenterOrder(id, btn) {
-  if (!po) resetPunch();
-  if (po.lockedOrder) { alert("Punch Order still has an order waiting (see the message there). Finish or cancel it first."); return; }
-  const filled = $("po_customer").value.trim() || $("po_number").value.trim() || po.lines.some((ln) => ln.product || ln.received || ln.price);
-  if (filled && !confirm("The Punch Order form already has data. Replace it with this order?")) return;
+// Delete from platform: the order's rows were deleted from Order_Log by hand. The server reads Order_Log again first.
+async function platformDelete(id, btn) {
+  const o = await poFetch(`/orders/${id}`).then((r) => r.data).catch(() => ({}));
+  if (!confirm(`Delete ${o.order_number || "this order"} (${o.customer || ""}, PO ${o.po_number || ""}) from the platform?\n\n` +
+      "Order_Log is read again first: if the order is still there, nothing is deleted.\nThe Google Sheets are not touched. A copy is kept.")) return;
   const label = btn.textContent; btn.disabled = true; btn.textContent = "Reading Order_Log…";
-  let o;
   try {
-    const r = await poFetch(`/orders/${id}/removed`, { method: "POST" });
+    const r = await poFetch(`/orders/${id}/delete-platform`, jsonPost({}));
     if (!r.ok) throw new Error(detailText(r.data.detail) || "HTTP " + r.status);
-    o = r.data;
-  } catch (e) { alert(e.message); return; }
-  finally { btn.disabled = false; btn.textContent = label; }
-  resetPunch();
-  $("po_result").hidden = true;
-  $("po_customer").value = o.customer; $("po_number").value = o.po_number; $("po_date").value = o.po_date;
-  $("po_enquiry").value = o.enquiry_number;   // Order date stays today: it is a new punch
-  if (o.quote_id) { po.quoteId = o.quote_id; po.source = o.source || null; }   // punched from a quotation: still that quotation's order
-  poNewClientBox();
-  const lines = await Promise.all(o.lines.map(async (l) => {
-    let p = null;
-    try { p = (await api("/products/search?limit=5&q=" + encodeURIComponent(l.sku))).results.find((x) => (x.sku || "").toUpperCase() === l.sku.toUpperCase()); } catch { /* below */ }
-    p = p || { id: l.product_id, sku: l.sku, part_number: l.part_number, description: l.description, extra: { MAKE: l.make } };
-    return { product: p, quoted: String(Number(l.quoted_qty)), received: String(Number(l.received_qty)), price: String(Number(l.unit_price)), quotedTouched: true };
-  }));
-  po.lines = lines.length ? lines : [blankLine()];
-  renderLines();
-  $("po_fromdoc").innerHTML = `Filled from <b>${esc(o.order_number || "the old order")}</b> (deleted from Order_Log, checked just now): ${lines.length} item${lines.length === 1 ? "" : "s"}. ` +
-    `Correct what was wrong, then press PUNCH ORDER: it is added to Order_Log as a new order. Order date = today.`;
-  $("po_fromdoc").hidden = false;
-  loadRecent();
-  window.scrollTo(0, 0);
+    poOpenOrders.delete(id);
+    showResult("msg ok", `✓ ${esc(r.data.order_number)} deleted from the platform (it was not in Order_Log). A copy is kept.`);
+    loadRecent();
+  } catch (e) { alert(e.message); btn.disabled = false; btn.textContent = label; }
 }
 
 async function loadRecent() {
@@ -3558,6 +3542,7 @@ async function loadRecent() {
     if (!r.ok) throw new Error(detailText(r.data.detail));
     // "Order_Log" = written to the sheet (not goods sent). Delivery = what went out (same marks as the Picklist).
     const label = { sent: ["ok", "✓ In Order_Log"], failed: ["bad", "Not saved"], sending: ["dym", "Saving…"], pending: ["dym", "Waiting"], cancelled: ["grey", "Cancelled"] };
+    r.data.orders.forEach((o) => poSheet.set(o.id, { in_sheet: o.in_sheet, sheet_rows: o.sheet_rows, sheet_read_at: o.sheet_read_at }));
     const deliv = new Map();
     try { (await api("/picklist/orders?limit=300&include_cancelled=true")).orders.forEach((x) => deliv.set(x.order_number, x)); } catch { /* shown as – */ }
     // returns / replacements of these orders (Return Order, Replacement Order)
@@ -3581,11 +3566,13 @@ async function loadRecent() {
     // to the next order (688 deleted -> the next punch is 688 again, another client)
     const sameOrder = (x, o) => x && (up(x.customer) === up(o.customer) || up(x.po_number) === up(o.po_number));
     const delivCell = (o) => {
+      if (o.status === "sent" && o.in_sheet === false)   // its rows were deleted from Order_Log (checked by the server)
+        return `<span class="chip bad">not in Order_Log</span><div class="sup">Deleted from the sheet? Open the order: <b>Delete from platform</b>.</div>`;
       let x = o.order_number && deliv.get(o.order_number), moved = "";
       if (x && !sameOrder(x, o)) x = null;
       if (!x && o.status === "sent" && (x = byPo(o))) moved = x.order_number;   // the number was changed in the sheet: same client + PO
       if (!x && o.status === "sent" && readSince(o))   // read after it was punched, and not there: deleted from the sheet?
-        return `<span class="chip bad">not in Order_Log</span><div class="sup">Deleted from the sheet? Open the order: <b>Remove here</b>.</div>`;
+        return `<span class="chip bad">not in Order_Log</span><div class="sup">Deleted from the sheet? Press <b>Refresh</b>, then open the order.</div>`;
       if (!x && o.status === "sent" && Date.now() - new Date(o.sent_at || o.created_at) < 3 * 3600e3)   // just punched: Order_Log copy not read yet
         return `<span class="deliv">${ORDER_STATE.none()} <span class="chip blue">nothing sent yet · ${rs(o.total)}</span></span>` +
           `<div class="sup">Order_Log is being read again…</div>`;
@@ -3600,7 +3587,8 @@ async function loadRecent() {
     };
     $("po_recent").innerHTML = r.data.orders.length ? r.data.orders.map((o) => {
       const [cls, text] = o.duplicate_po && o.status === "failed" ? ["dym", "Duplicate PO"]
-        : isRemoved(o) ? ["grey", "Deleted from Order_Log"] : label[o.status] || ["grey", o.status];
+        : isRemoved(o) ? ["grey", "Deleted from Order_Log"]
+        : o.status === "sent" && o.in_sheet === false ? ["bad", "✕ Not in Order_Log"] : label[o.status] || ["grey", o.status];
       let act = "";
       if (o.status === "failed" && o.duplicate_po) act = `<button data-act="send-confirm" data-id="${o.id}">Punch anyway</button> <button data-act="cancel" data-id="${o.id}">Cancel</button>`;
       else if (o.status === "failed" && (o.error || "").startsWith(PO_REFUSED))   // nothing was added: can be cancelled
@@ -7423,7 +7411,7 @@ function oeChanged(l, f) {
   return oeClean(l.cur[f]) !== String(l[f] ?? "");
 }
 function oeMsg(html, kind) { showMsg("oe_msg", html, kind); }
-async function openOrderEdit(order) {
+async function openOrderEdit(order, opts = {}) {
   if (!poClients.length) loadClients(false);
   oe = { order, data: null, lines: [], adds: [], rid: newId(), busy: false };
   $("oe_title").textContent = "Edit order " + order; $("oe_sub").textContent = "";
@@ -7432,6 +7420,11 @@ async function openOrderEdit(order) {
   oeMsg(""); $("oe_changes").textContent = "";
   $("oe").hidden = false; document.body.style.overflow = "hidden";
   await oeLoad();
+  // Delete from Google Sheet (Recent orders): straight to Delete whole order (it shows what goes, asks first)
+  if (opts.del && oe && oe.data) {
+    if (!$("oe_delall").hidden) oeDelOpen([], true);
+    else oeMsg("You can't delete this order: " + esc(oe.data.why_not || "only an admin can change an order this old") + ".", "err");
+  }
 }
 async function oeLoad() {
   try {
@@ -7879,7 +7872,7 @@ $("oe_delgo").addEventListener("click", async () => {
         (r.data.out_rows ? `, ${r.data.out_rows} Out row${r.data.out_rows === 1 ? "" : "s"} from In/Out` : "") +
         (r.data.out_left ? ` (${r.data.out_left} unticked Out row${r.data.out_left === 1 ? "" : "s"} left in In/Out)` : "") + ".";
       oeAfterSave();
-      if (d.whole || !p.remaining) { closeAfter = true; oeClose(true); alert(`${msg}\n\n${p.items.length === 1 && !d.whole ? "That was the last item: " : ""}Order ${p.order_number} is no longer in Order_Log.`); return; }
+      if (d.whole || !p.remaining) { closeAfter = true; oeClose(true); alert(`${msg}\n\n${p.items.length === 1 && !d.whole ? "That was the last item: " : ""}Order ${p.order_number} is no longer in Order_Log${d.whole || !p.remaining ? ", nor on the platform (a copy is kept)" : ""}.`); return; }
       oe.rid = newId(); await oeLoad(); oeMsg(esc(msg), "ok");
     } else {
       // no answer / half done: Delete again with the same id finishes it and never deletes twice

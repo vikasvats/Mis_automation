@@ -1997,24 +1997,44 @@ def orders_send(order_id: int, request: Request, req: SendRequest | None = None)
                        (_quote_user(request) or {}).get("username") or "")
 
 
-@app.post("/orders/{order_id}/removed")
-def orders_removed(order_id: int, reenter: bool = True) -> dict:
-    """The order was deleted from Order_Log by hand: read Order_Log again, and if it is really gone mark it here
-    (platform only) so it can be punched again, corrected. Read-only for the sheet."""
-    def read_log(conn):
-        from app import dashboard
-        from app.stock_sync import _run_lock
-        with _run_lock:
-            dashboard.sync_order_log(conn)
+def _read_order_log_now(conn) -> None:
+    from app import dashboard
+    from app.stock_sync import _run_lock
+    with _run_lock:
+        dashboard.sync_order_log(conn)
+
+
+class PlatformDeleteIn(BaseModel):
+    reason: str = ""
+
+
+@app.post("/orders/{order_id}/delete-platform")
+def orders_delete_platform(order_id: int, request: Request, body: PlatformDeleteIn | None = None) -> dict:
+    """Delete from platform: the order's rows were deleted from Order_Log by hand. Order_Log is read again first;
+    while the order is still there nothing is deleted. A copy is kept. The sheets are not touched."""
     try:
         with connect() as conn:
-            return orders.mark_removed(conn, order_id, read_log, reenter)
+            return orders.delete_from_platform(conn, order_id, _read_order_log_now, _quote_user(request),
+                                               body.reason if body else "")
     except OrderError as exc:
         raise HTTPException(status_code=exc.status_code, detail={"message": str(exc), "code": exc.code} if exc.code else str(exc))
     except DatabaseNotConfigured as exc:
         raise HTTPException(status_code=503, detail=str(exc))
-    except Exception as exc:  # Google not reachable, an incomplete read (guard), ...: nothing was marked
-        raise HTTPException(status_code=503, detail=f"Could not read Order_Log to check, nothing was changed: {exc}. Try again in a minute.")
+    except Exception as exc:  # Google not reachable, an incomplete read (guard), ...: nothing was deleted
+        raise HTTPException(status_code=503, detail=f"Could not read Order_Log to check, nothing was deleted: {exc}. Try again in a minute.")
+
+
+@app.post("/orders/read-sheet")
+def orders_read_sheet() -> dict:
+    """Refresh on Recent orders: read Order_Log again now (read only), so the list shows which orders are in it."""
+    try:
+        with connect() as conn:
+            _read_order_log_now(conn)
+            return {"ok": True}
+    except DatabaseNotConfigured as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=f"Could not read Order_Log: {exc}")
 
 
 @app.post("/orders/{order_id}/cancel")

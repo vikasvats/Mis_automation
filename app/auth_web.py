@@ -30,7 +30,7 @@ STATIC_DIR = Path(__file__).parent / "static"
 PUBLIC = {"/login", "/auth/login", "/health"}
 HALF_LOGIN = {"/auth/totp", "/auth/setup", "/auth/logout", "/auth/me"}
 # Actions only an admin may do (method, path pattern). Everything under /admin/ is admin-only too.
-ADMIN_ONLY = [("POST", re.compile(r"^/orders/\d+/removed$")), ("POST", re.compile(r"^/dashboard/decision$")),
+ADMIN_ONLY = [("POST", re.compile(r"^/orders/\d+/delete-platform$")), ("POST", re.compile(r"^/dashboard/decision$")),
               ("POST", re.compile(r"^/import(/csv)?$")), ("POST", re.compile(r"^/parts/approve$")),
               ("POST", re.compile(r"^/bom/import$")), ("POST", re.compile(r"^/quotations/\d+/(approve|return|reopen)$")),
               ("POST", re.compile(r"^/pricelists/(preview|save|remove)$")),
@@ -47,7 +47,7 @@ READ_ONLY_POSTS = {"/products/stock", "/products/search/bulk", "/match", "/docum
                    "/invoices/extract", "/parts/suggest", "/purchase/reload", "/quotation/prices",
                    "/quotation/client-parts", "/quotation/link-candidates", "/pricelists/preview",
                    "/products/extract", "/orders/delete/preview", "/purchase/change/preview",
-                   "/dispatch/change/preview"}
+                   "/dispatch/change/preview", "/orders/read-sheet"}
 # READ_ONLY=yes (a test copy): these POSTs still work - the reading ones above, and refreshing from the sheets
 # (Refresh stock & products, Read the BOM sheet), which only copies the sheets into this platform.
 TEST_COPY_POSTS = READ_ONLY_POSTS | {"/sync/now", "/bom/read"}

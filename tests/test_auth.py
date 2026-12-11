@@ -129,7 +129,7 @@ def test_roles_admin_only_actions(client, db):
     c = client
     make_user(db, c, "staffer")
     assert c.get("/admin/users").status_code == 403
-    assert c.post("/orders/1/removed").status_code == 403
+    assert c.post("/orders/1/delete-platform").status_code == 403
     assert c.post("/dashboard/decision", json={"order_number": "X", "skus": ["A"], "close": True}).status_code == 403
     assert c.post("/import").status_code == 403
     c.post("/auth/logout")

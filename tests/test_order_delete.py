@@ -157,6 +157,11 @@ def test_whole_order_and_the_platform_records(data):
     o2 = data.execute("""INSERT INTO orders (request_id, status, order_number, order_date, customer, po_number, po_date,
                          enquiry_number, sheet_first_row) VALUES (%s, 'sent', 'AEE/ORD/2', '2026-11-20', 'OTHER CO',
                          '4500123', '2026-11-20', '', 4) RETURNING id""", (uuid.uuid4(),)).fetchone()["id"]
+    # an OLD order 1 of another client (deleted from the sheet earlier; the sheet gave its number to this order 1):
+    # another order, it stays (bug found 2026-12-11)
+    old1 = data.execute("""INSERT INTO orders (request_id, status, order_number, order_date, customer, po_number, po_date,
+                          enquiry_number, warning) VALUES (%s, 'cancelled', 'AEE/ORD/1', '2026-10-01', 'OLD CLIENT',
+                          'OLD-PO', '2026-10-01', '', 'Deleted from Order_Log') RETURNING id""", (uuid.uuid4(),)).fetchone()["id"]
     # the picklist of ORD/1 wrote In/Out row 18 (AE2); another order's picklist further down moves up
     data.execute("""INSERT INTO picklists (request_id, status, order_number, customer, pick_date, items, first_row, rows)
                     VALUES (%s, 'sent', 'AEE/ORD/1', 'BIG CUSTOMER LTD', '2026-11-15', %s, 18, 1),
@@ -175,6 +180,7 @@ def test_whole_order_and_the_platform_records(data):
     assert [r["row"] for r in ol.calls[0][1]] == [2, 3] and [r["row"] for r in pk.calls[0][1]] == [11, 12, 14, 18]
     assert lines(data) == [(2, "AEE/ORD/2", "AE3")]
     assert not data.execute("SELECT 1 FROM orders WHERE id = %s", (o,)).fetchone()
+    assert data.execute("SELECT 1 FROM orders WHERE id = %s", (old1,)).fetchone()
     assert data.execute("SELECT sheet_first_row FROM orders WHERE id = %s", (o2,)).fetchone()["sheet_first_row"] == 2
     assert [(p["order_number"], p["first_row"]) for p in data.execute("SELECT * FROM picklists").fetchall()] == [("AEE/ORD/9", 16)]
     assert not data.execute("SELECT 1 FROM order_line_decisions").fetchone()

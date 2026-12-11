@@ -737,10 +737,16 @@ def order_sent(conn, order_id: int, uname: str = "") -> str | None:
 
 
 def _deleted_order(conn, order_no: str) -> bool:
-    """Punched here, then marked deleted from Order_Log, and no order in Order_Log now carries that number."""
+    """Punched here, then deleted from Order_Log (marked deleted here, or its record deleted with a copy kept: Delete
+    from Google Sheet / Delete from platform), and no order punched here now carries that number."""
     r = conn.execute("""SELECT bool_or(status = 'cancelled') AS gone, bool_or(status = 'sent') AS live FROM orders
                         WHERE upper(order_number) = upper(%s)""", (order_no,)).fetchone()
-    return bool(r and r["gone"] and not r["live"])
+    if r and r["live"]:
+        return False
+    if r and r["gone"]:
+        return True
+    return conn.execute("SELECT 1 FROM deleted_rows WHERE what = 'orders' AND upper(ref) = upper(%s) LIMIT 1",
+                        (order_no,)).fetchone() is not None
 
 
 def link_order(conn, qid: int, user: dict[str, Any] | None, order_no: str) -> dict[str, Any]:

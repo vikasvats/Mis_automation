@@ -137,85 +137,132 @@ def test_test_orders_are_kept_but_not_listed(db, products):
     assert orders.get_order(db, demo["id"])["is_test"] is True      # still kept, can be opened
 
 
-def test_reenter_only_after_the_order_is_gone_from_order_log(db, products):
-    """The user deleted a wrong order from Order_Log: it may be punched again only when Order_Log (read again
-    first) no longer has its number, nor the same client + PO. The platform never deletes sheet rows."""
-    sheet = FakeSheet()
-    o = orders.create_and_send(db, sheet, order(products), CLIENTS)
+ADMIN = {"username": "boss", "role": "admin"}
+
+
+def _log(rows):
+    """A fake Order_Log read: rows = [(sheet_row, order_number, customer, po)]."""
     reads = []
 
-    def log_with(rows):
-        def read(conn):
-            reads.append(1)
-            conn.execute("DELETE FROM order_log_lines")
-            for i, (num, cust, po) in enumerate(rows):
-                conn.execute("INSERT INTO order_log_lines (sheet_row, order_number, customer, po_number, sku) "
-                             "VALUES (%s, %s, %s, %s, 'AE11248')", (3899 + i, num, cust, po))
-            conn.commit()
-        return read
+    def read(conn):
+        reads.append(1)
+        conn.execute("DELETE FROM order_log_lines")
+        for row, num, cust, po in rows:
+            conn.execute("INSERT INTO order_log_lines (sheet_row, order_number, customer, po_number, sku) "
+                         "VALUES (%s, %s, %s, %s, 'AE11248')", (row, num, cust, po))
+        conn.commit()
+    read.reads = reads
+    return read
 
+
+def test_delete_from_platform_only_after_the_order_is_gone_from_order_log(db, products):
+    """The user deleted a wrong order from Order_Log by hand: Delete from platform reads Order_Log again first and
+    deletes the platform's record only when the order is really gone (a copy is kept). The sheets are not touched."""
+    sheet = FakeSheet()
+    o = orders.create_and_send(db, sheet, order(products), CLIENTS)
+    po, cust = o["po_number"], "G R Infraprojects Ltd"
     with pytest.raises(OrderError, match=r"still in Order_Log \(AEE/ORD/656: row 3899–3900\)") as e:
-        orders.mark_removed(db, o["id"], log_with([("AEE/ORD/656", "G R Infraprojects Ltd", o["po_number"])] * 2))
+        orders.delete_from_platform(db, o["id"], _log([(3899, "AEE/ORD/656", cust, po), (3900, "AEE/ORD/656", cust, po)]), ADMIN)
     assert e.value.code == "still_in_sheet" and orders.get_order(db, o["id"])["status"] == "sent"
-    # renumbered in the sheet, same client + PO: still the same order
+    # renumbered in the sheet by hand, same client + PO: still the same order
     with pytest.raises(OrderError, match="AEE/ORD/700"):
-        orders.mark_removed(db, o["id"], log_with([("AEE/ORD/700", "G R INFRAPROJECTS LTD ", o["po_number"])]))
-    # gone: marked here (platform only) and returned with its lines to fill the form
-    gone = orders.mark_removed(db, o["id"], log_with([("AEE/ORD/657", "Other Client", "X-1")]))
-    assert gone["status"] == "cancelled" and gone["warning"].startswith(orders.REMOVED_NOTE)
-    assert [ln["sku"] for ln in gone["lines"]] == ["AE11248", "AE11538"] and len(reads) == 3
-    assert orders.mark_removed(db, o["id"], log_with([]))["id"] == o["id"] and len(reads) == 3   # asked again: no new read
-    # the corrected order is punched as a new order
-    again = orders.create_and_send(db, sheet, order(products, po_number="3400233539-B"), CLIENTS)
-    assert again["status"] == "sent" and again["order_number"] == "AEE/ORD/657"
+        orders.delete_from_platform(db, o["id"], _log([(3899, "AEE/ORD/700", "G R INFRAPROJECTS LTD ", po)]), ADMIN)
+    read = _log([(3899, "AEE/ORD/657", "Other Client", "X-1")])
+    gone = orders.delete_from_platform(db, o["id"], read, ADMIN, "wrong client")
+    assert gone["deleted"] and len(read.reads) == 1
+    with pytest.raises(OrderError, match="not found"):
+        orders.get_order(db, o["id"])
+    assert db.execute("SELECT count(*) AS n FROM order_lines WHERE order_id = %s", (o["id"],)).fetchone()["n"] == 0
+    copy = db.execute("SELECT * FROM deleted_rows WHERE what = 'orders' AND ref = %s", (o["order_number"],)).fetchone()
+    assert copy["username"] == "boss" and "wrong client" in copy["reason"]
+    assert [ln["sku"] for ln in copy["data"]["lines"]] == ["AE11248", "AE11538"]
+    assert len(sheet.rows) == 2 and sheet.calls == 1                 # the sheet was not touched
 
 
-def test_punched_by_mistake_older_order_with_same_po_is_kept(db, products):
+def test_delete_from_platform_older_order_with_same_po_is_kept(db, products):
     """688 was a mistaken repeat of 634 (same client + PO). The user deleted 688's rows: 634 is an older order
     (lower number, higher up in the sheet), so it doesn't block. 688's own rows still there do block."""
     sheet = FakeSheet()
     sheet.next = 688
     o = orders.create_and_send(db, sheet, order(products), CLIENTS)
     db.execute("UPDATE orders SET sheet_first_row = 3899 WHERE id = %s", (o["id"],)); db.commit()
-
-    def log_with(rows):
-        def read(conn):
-            conn.execute("DELETE FROM order_log_lines")
-            for row, num in rows:
-                conn.execute("INSERT INTO order_log_lines (sheet_row, order_number, customer, po_number, sku) "
-                             "VALUES (%s, %s, 'G R Infraprojects Ltd', %s, 'AE11248')", (row, num, o["po_number"]))
-            conn.commit()
-        return read
-
-    with pytest.raises(OrderError, match="AEE/ORD/688: row 3899"):      # 688 not deleted yet
-        orders.mark_removed(db, o["id"], log_with([(3668, "AEE/ORD/634"), (3899, "AEE/ORD/688")]), reenter=False)
-    gone = orders.mark_removed(db, o["id"], log_with([(3668, "AEE/ORD/634"), (3669, "AEE/ORD/634")]), reenter=False)
-    assert gone["status"] == "cancelled" and "punched by mistake" in gone["warning"]
-    assert "stays in Order_Log as AEE/ORD/634 (an older order)" in gone["warning"]
+    c, po = "G R Infraprojects Ltd", o["po_number"]
+    with pytest.raises(OrderError, match="AEE/ORD/688: row 3899"):
+        orders.delete_from_platform(db, o["id"], _log([(3668, "AEE/ORD/634", c, po), (3899, "AEE/ORD/688", c, po)]), ADMIN)
+    assert orders.delete_from_platform(db, o["id"], _log([(3668, "AEE/ORD/634", c, po), (3669, "AEE/ORD/634", c, po)]), ADMIN)["deleted"]
 
 
-def test_a_reused_order_number_is_not_the_deleted_order(db, products):
+def test_delete_from_platform_when_corrected_order_has_the_same_po(db, products):
+    """Bug of 2026-12-09 (784 / 785): the wrong 784 was punched again corrected as 785 with the SAME client + PO, then
+    784's rows were deleted by hand. 785 is a newer order punched here: it must not block deleting 784."""
+    sheet = FakeSheet()
+    sheet.next = 784
+    wrong = orders.create_and_send(db, sheet, order(products), CLIENTS)
+    sheet.next = 785
+    right = orders.create_and_send(db, sheet, order(products), CLIENTS)    # same PO: stopped as a duplicate
+    right = orders.send(db, sheet, right["id"], True)                      # Punch anyway
+    assert right["order_number"] == "AEE/ORD/785"
+    c, po = "G R Infraprojects Ltd", wrong["po_number"]
+    rows = _log([(4001, "AEE/ORD/785", c, po), (4002, "AEE/ORD/785", c, po)])
+    assert orders.delete_from_platform(db, wrong["id"], rows, ADMIN)["deleted"]
+    # 785 itself is still in the sheet: it can't be deleted from the platform
+    with pytest.raises(OrderError, match="still in Order_Log"):
+        orders.delete_from_platform(db, right["id"], rows, ADMIN)
+
+
+def test_delete_from_platform_a_reused_order_number_is_not_the_deleted_order(db, products):
     """688 (one client) was deleted from Order_Log; the sheet gave 688 to the next order of ANOTHER client.
-    That new 688 must not block removing the deleted one."""
+    That new 688 must not block deleting the old one."""
     sheet = FakeSheet()
     sheet.next = 688
     o = orders.create_and_send(db, sheet, order(products), CLIENTS)
-
-    def read(conn):
-        conn.execute("DELETE FROM order_log_lines")
-        conn.execute("INSERT INTO order_log_lines (sheet_row, order_number, customer, po_number, sku) "
-                     "VALUES (3899, 'AEE/ORD/688', 'APCO INFRATECH PVT LTD', '2100141196', 'AE1230')")
-        conn.commit()
-    gone = orders.mark_removed(db, o["id"], read, reenter=False)
-    assert gone["status"] == "cancelled"
+    read = _log([(3899, "AEE/ORD/688", "APCO INFRATECH PVT LTD", "2100141196")])
+    assert orders.delete_from_platform(db, o["id"], read, ADMIN)["deleted"]
 
 
-def test_only_a_punched_order_can_be_reentered(db, products):
+def test_delete_from_platform_number_reused_by_the_same_client(db, products):
+    """801 (PO A) was deleted from Order_Log by hand; the next order of the SAME client (PO B) got 801 again. Those
+    rows are the new order's: the old 801 shows Not in Order_Log and can be deleted from the platform; the new one
+    stays In Order_Log."""
+    sheet = FakeSheet()
+    sheet.next = 801
+    old = orders.create_and_send(db, sheet, order(products, po_number="PO-A"), CLIENTS)
+    sheet.next = 801
+    new = orders.create_and_send(db, sheet, order(products, po_number="PO-B"), CLIENTS)
+    assert old["order_number"] == new["order_number"] == "AEE/ORD/801"
+    read = _log([(4501, "AEE/ORD/801", "G R Infraprojects Ltd", "PO-B"), (4502, "AEE/ORD/801", "G R Infraprojects Ltd", "PO-B")])
+    read(db)
+    db.execute("""INSERT INTO sync_status (name, last_ok_at) VALUES ('orderlog', now() + interval '1 minute')
+                  ON CONFLICT (name) DO UPDATE SET last_ok_at = excluded.last_ok_at"""); db.commit()
+    state = {r["id"]: r["in_sheet"] for r in orders.recent(db)}
+    assert state == {old["id"]: False, new["id"]: True}
+    assert orders.delete_from_platform(db, old["id"], read, ADMIN)["deleted"]
+    with pytest.raises(OrderError, match="still in Order_Log"):
+        orders.delete_from_platform(db, new["id"], read, ADMIN)
+
+
+def test_only_a_punched_order_can_be_deleted_from_the_platform(db, products):
     sheet = FakeSheet()
     sheet.down = True
     o = orders.create_and_send(db, sheet, order(products), CLIENTS)   # failed: never in the sheet
     with pytest.raises(OrderError, match="Only an order that was punched"):
-        orders.mark_removed(db, o["id"], lambda conn: None)
+        orders.delete_from_platform(db, o["id"], lambda conn: None, ADMIN)
+
+
+def test_recent_says_if_the_order_is_in_order_log(db, products):
+    """Recent orders: in_sheet True (with its rows) / False (read since, not there) / None (not read since punched)."""
+    sheet = FakeSheet()
+    o = orders.create_and_send(db, sheet, order(products), CLIENTS)
+    db.execute("DELETE FROM sync_status WHERE name = 'orderlog'"); db.commit()
+    assert [(r["id"], r["in_sheet"]) for r in orders.recent(db)] == [(o["id"], None)]
+    _log([(3899, o["order_number"], "G R Infraprojects Ltd", o["po_number"]),
+          (3900, o["order_number"], "G R Infraprojects Ltd", o["po_number"])])(db)
+    db.execute("""INSERT INTO sync_status (name, last_ok_at) VALUES ('orderlog', now() + interval '1 minute')
+                  ON CONFLICT (name) DO UPDATE SET last_ok_at = excluded.last_ok_at"""); db.commit()
+    r = orders.recent(db)[0]
+    assert r["in_sheet"] is True and r["sheet_rows"] == "row 3899–3900"
+    _log([])(db)
+    assert orders.recent(db)[0]["in_sheet"] is False
 
 
 def test_same_request_twice_is_one_order(db, products):

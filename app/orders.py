@@ -371,50 +371,95 @@ def _order_no(number: str | None) -> int | None:
     return int(m.group(1)) if m else None
 
 
-def mark_removed(conn, order_id: int, read_order_log, reenter: bool = True) -> dict[str, Any]:
-    """The user deleted a sent order's rows from Order_Log by hand: to punch it again corrected (reenter), or
-    because it was punched by mistake (e.g. the same PO was already in the sheet as an older order).
-    Order_Log is read again first (read_order_log(conn)); only when the order is really gone is it marked here
-    as deleted, so it can never be in the sheet twice. Still there = its number, or the same client + PO under
-    a number that is not an OLDER order (the sheet renumbered it). An older order with the same PO (lower
-    number, higher up in the sheet) is a different order and is kept. The platform never edits sheet rows."""
-    order = get_order(conn, order_id)
-    if order["status"] == "cancelled" and (order["warning"] or "").startswith(REMOVED_NOTE):
-        return order  # already checked: just open it again
-    if order["status"] != "sent" or not order["order_number"]:
-        raise OrderError("Only an order that was punched to Order_Log can be re-entered or removed.", 409)
-    read_order_log(conn)
-    # Its number counts only with the same client or PO: after a delete the sheet gives the number to the NEXT
-    # order (688 deleted -> the next punch is 688 again, another client): that is not this order.
+def sheet_rows(conn, order: dict[str, Any]) -> tuple[list[dict[str, Any]], list[str]]:
+    """Where this order is in the platform's copy of Order_Log: (still, kept). still = its rows, one group per order
+    number; kept = other orders with the same client + PO that are NOT this order. Read only (the copy as last read).
+
+    Its rows = its number, or the same client + PO under another number (renumbered in the sheet by hand), but NOT:
+      * its number with another client and another PO: the sheet gives a deleted order's number to the NEXT
+        order (688 deleted -> the next punch is 688 again, another client);
+      * an OLDER order (lower number, higher up in the sheet): a different order with the same PO;
+      * an order punched here AFTER this one, with that number and its client or PO: e.g. the corrected order,
+        punched again (same client + PO) after this one was deleted from the sheet by hand (the 784 / 785 case of
+        2026-12-09), or the next order of the same client that got this deleted order's number."""
+    num = order["order_number"]
     found = conn.execute(
-        """SELECT order_number, min(sheet_row) AS first_row, max(sheet_row) AS last_row, count(*) AS n
+        """SELECT order_number, min(sheet_row) AS first_row, max(sheet_row) AS last_row, count(*) AS n,
+                  array_agg(DISTINCT upper(trim(customer))) AS custs, array_agg(DISTINCT upper(trim(po_number))) AS pos
            FROM order_log_lines
            WHERE (upper(order_number) = upper(%(num)s)
                   AND (upper(trim(po_number)) = upper(trim(%(po)s)) OR upper(trim(customer)) = upper(trim(%(cust)s))))
               OR (upper(trim(po_number)) = upper(trim(%(po)s)) AND upper(trim(customer)) = upper(trim(%(cust)s)))
            GROUP BY order_number ORDER BY min(sheet_row)""",
-        {"num": order["order_number"], "po": order["po_number"], "cust": order["customer"]}).fetchall()
-    mine, first = _order_no(order["order_number"]), order["sheet_first_row"]
-
-    def older(r) -> bool:  # an order that was in the sheet before this one: a different order
-        n = _order_no(r["order_number"])
-        return (r["order_number"] or "").upper() != order["order_number"].upper() and n is not None and mine is not None \
-            and n < mine and (first is None or r["first_row"] < first)
-    still = [r for r in found if not older(r)]
-    kept = [r["order_number"] for r in found if older(r)]
-    if still:
-        where = "; ".join(f"{r['order_number'] or '(no number)'}: row {r['first_row']}" +
-                          (f"–{r['last_row']}" if r["last_row"] != r["first_row"] else "") for r in still)
-        raise OrderError(
-            f"{order['order_number']} (PO {order['po_number']}) is still in Order_Log ({where}). Delete those rows in the "
-            "sheet first, then press this button again. Nothing was changed.", 409, code="still_in_sheet")
-    when = conn.execute("SELECT to_char(now() AT TIME ZONE 'Asia/Kolkata', 'DD/MM/YYYY HH24:MI') AS t").fetchone()["t"]
-    why = "re-entered with Edit & punch again" if reenter else "punched by mistake, removed"
-    also = f" The same PO stays in Order_Log as {', '.join(kept)} (an older order)." if kept else ""
-    conn.execute("""UPDATE orders SET status = 'cancelled', updated_at = now(), warning = %s WHERE id = %s""",
-                 (f"{REMOVED_NOTE} (checked {when}): {why}.{also}", order_id))
+        {"num": num, "po": order["po_number"], "cust": order["customer"]}).fetchall()
+    # orders punched here AFTER this one, still sent: rows with their number and their client or PO are theirs
+    newer = conn.execute(
+        """SELECT upper(order_number) AS n, upper(trim(customer)) AS c, upper(trim(po_number)) AS p FROM orders
+           WHERE id > %s AND status = 'sent' AND order_number IS NOT NULL""", (order["id"],)).fetchall()
     conn.commit()
-    return get_order(conn, order_id)
+    mine, first = _order_no(num), order["sheet_first_row"]
+
+    def other(r) -> bool:
+        rn = (r["order_number"] or "").upper()
+        if any(o["n"] == rn and (o["c"] in (r["custs"] or []) or o["p"] in (r["pos"] or [])) for o in newer):
+            return True
+        n = _order_no(rn)
+        return rn != num.upper() and n is not None and mine is not None and n < mine \
+            and (first is None or r["first_row"] < first)
+    return [r for r in found if not other(r)], [r["order_number"] for r in found if other(r)]
+
+
+def sheet_state(conn, order: dict[str, Any], read_at) -> dict[str, Any]:
+    """For the page: is this punched order in Order_Log (the copy as last read)? in_sheet: True / False / None (the
+    copy was not read since it was punched, or it never reached the sheet)."""
+    removed = order["status"] == "cancelled" and (order["warning"] or "").startswith(REMOVED_NOTE)
+    if removed:
+        return {"in_sheet": False, "sheet_rows": ""}
+    if order["status"] != "sent" or not order["order_number"]:
+        return {"in_sheet": None, "sheet_rows": ""}
+    still, _ = sheet_rows(conn, order)
+    if still:
+        return {"in_sheet": True, "sheet_rows": "; ".join(
+            (f"{r['order_number']}: " if (r["order_number"] or "").upper() != order["order_number"].upper() else "")
+            + f"row {r['first_row']}" + (f"–{r['last_row']}" if r["last_row"] != r["first_row"] else "") for r in still)}
+    sent = order.get("sent_at") or order.get("created_at")
+    if read_at is None or (sent is not None and read_at <= sent):
+        return {"in_sheet": None, "sheet_rows": ""}   # just punched: not read since
+    return {"in_sheet": False, "sheet_rows": ""}
+
+
+def delete_from_platform(conn, order_id: int, read_order_log, user: dict[str, Any] | None,
+                         reason: str = "") -> dict[str, Any]:
+    """Delete from platform (the user's decision of 2026-12-11): the order's rows were deleted from Order_Log by
+    hand, so the platform's record of it goes too. Order_Log is read again first (read_order_log(conn)); while the
+    order is still there nothing is deleted (use Delete from Google Sheet). A copy is kept (deleted_rows). The
+    sheets are not touched: Out rows already sent stay in In/Out."""
+    import json
+    import uuid
+    order = get_order(conn, order_id)
+    removed = order["status"] == "cancelled" and (order["warning"] or "").startswith(REMOVED_NOTE)
+    if not removed and (order["status"] != "sent" or not order["order_number"]):
+        raise OrderError("Only an order that was punched to Order_Log can be deleted from the platform here.", 409)
+    if not removed:
+        read_order_log(conn)
+        still, _ = sheet_rows(conn, order)
+        if still:
+            where = "; ".join(f"{r['order_number'] or '(no number)'}: row {r['first_row']}" +
+                              (f"–{r['last_row']}" if r["last_row"] != r["first_row"] else "") for r in still)
+            raise OrderError(
+                f"{order['order_number']} (PO {order['po_number']}) is still in Order_Log ({where}). Use Delete from "
+                "Google Sheet instead. Nothing was deleted.", 409, code="still_in_sheet")
+    uname = (user or {}).get("username") or ""
+    why = "Deleted from platform: not in Order_Log any more" + (f" · {reason.strip()[:300]}" if reason.strip() else "")
+    with conn.transaction():
+        conn.execute("""INSERT INTO deleted_rows (username, request_id, what, sheet_row, ref, sku, data, reason)
+                        VALUES (%s, %s, 'orders', %s, %s, '', %s, %s)""",
+                     (uname, uuid.uuid4(), order["sheet_first_row"], (order["order_number"] or "")[:80],
+                      json.dumps({"order": {k: v for k, v in order.items() if k not in ("lines", "total")},
+                                  "lines": order["lines"]}, default=str), why))
+        conn.execute("DELETE FROM orders WHERE id = %s", (order_id,))     # its lines go with it
+    return {"id": order_id, "order_number": order["order_number"], "customer": order["customer"],
+            "po_number": order["po_number"], "deleted": True}
 
 
 def get_order(conn, order_id: int) -> dict[str, Any]:
@@ -432,7 +477,7 @@ def recent(conn, limit: int = 20) -> list[dict[str, Any]]:
     """The newest orders punched from here. log_cancelled: every item of it is cancelled in Order_Log (with why)."""
     rows = conn.execute(
         """SELECT o.id, o.status, o.order_number, o.customer, o.po_number, o.po_date, o.order_date,
-                  o.duplicate_po, o.error, o.warning, o.created_at, o.sent_at,
+                  o.duplicate_po, o.error, o.warning, o.created_at, o.sent_at, o.sheet_first_row,
                   count(l.id) AS items, coalesce(sum(l.received_qty * l.unit_price), 0) AS total
            FROM orders o LEFT JOIN order_lines l ON l.order_id = o.id
            WHERE NOT o.is_test                      -- demo / test orders are kept but not listed
@@ -446,4 +491,10 @@ def recent(conn, limit: int = 20) -> list[dict[str, Any]]:
         c = cx.get((r["order_number"] or "").upper())
         r["log_cancelled"] = bool(c and c["all_cx"])
         r["cancel_reason"] = c["why"].split(" · ", 1)[1] if r["log_cancelled"] and " · " in (c["why"] or "") else ""
+    # in Order_Log or not (the copy as last read): which Delete button the page offers
+    st = conn.execute("SELECT last_ok_at FROM sync_status WHERE name = 'orderlog'").fetchone()
+    read_at = st["last_ok_at"] if st else None
+    for r in rows:
+        r.update(sheet_state(conn, r, read_at))
+        r["sheet_read_at"] = read_at
     return rows

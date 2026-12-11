@@ -168,8 +168,7 @@ def test_won_order_deleted_and_punched_again(db, products, api):  # noqa: F811
     def gone(conn):   # Order_Log read again: the order's rows were deleted by hand
         conn.execute("DELETE FROM order_log_lines")
         conn.commit()
-    old = orders.mark_removed(db, o["id"], gone)
-    assert old["quote_id"] == q["id"]                       # the page carries it into the punch form again
+    assert orders.delete_from_platform(db, o["id"], gone, {"username": "boss", "role": "admin"})["deleted"]
     again = client.post("/orders", json=punch_body(products, q["id"], po="PO-77B")).json()
     w = qt.get(db, q["id"])
     assert w["status"] == "won" and w["won_order_no"] == again["order_number"] != o["order_number"]
