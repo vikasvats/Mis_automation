@@ -107,3 +107,63 @@ def test_new_link_stops_the_old_one(db, client):
     assert new != old and pl.PUBLIC_PATH.match(new)
     assert client.get(old + "/data").status_code == 404 and client.get(new + "/data").status_code == 200
     assert client.get(other + "/data").json()["kind"] == "office"
+
+
+def out(db, row, sku, qty, po="PO-9", party="CLIENT <b>", day=TODAY):
+    db.execute("""INSERT INTO stock_moves (source, sheet_row, sku, direction, move_date, date_text, qty, qty_text, ref, party)
+                  VALUES ('manual', %s, %s, 'Out', %s, '', %s, %s, %s, %s)""", (row, sku, day, qty, str(qty), po, party))
+    db.commit()
+
+
+def synced(db):
+    db.execute("""INSERT INTO sync_status (name, last_ok_at) VALUES ('moves', now())
+                  ON CONFLICT (name) DO UPDATE SET last_ok_at = now()""")
+    db.commit()
+
+
+def test_follows_what_the_sheet_has_now(db):
+    old = datetime.now(pl.IST) - timedelta(minutes=30)
+    add(db, "AEE/ORD/1", [item("AE1", 6, ""), item("AE2", 2, ""), item("AE3", 1, "")], at=old)
+    add(db, "AEE/ORD/2", [item("AE1", 6, "")], at=old + timedelta(minutes=5), first_row=20)
+    out(db, 10, "AE1", 9)                    # changed by hand 6 -> 9
+    out(db, 11, "AE2", 2, po="OTHER")        # the PO typed differently: the client is the same
+    out(db, 12, "AE3", 1, po="X", party="SOMEBODY ELSE")
+    out(db, 20, "AE1", 6)                    # order 2's row: same SKU, client and PO
+    synced(db)
+    r = {(x["order"][-1], x["sku"]): (x["qty"], x["was"], x["state"]) for x in pl.rows(db, "office")}
+    assert r[("2", "AE1")][0] + r[("1", "AE1")][0] == 15 and r[("1", "AE2")] == (2, "", "")
+    assert r[("1", "AE3")] == (1, "", "gone")                # no such Out row of this client any more
+
+
+def test_saved_after_the_last_read_is_not_removed(db):
+    synced(db)
+    add(db, "AEE/ORD/1", [item("AE1", 6, "")])
+    assert pl.rows(db, "office")[0]["state"] == ""
+
+
+def test_changed_and_put_back_is_not_marked(db):
+    add(db, "AEE/ORD/1", [item("AE1", 6, "")])
+    for sku, q in (("AE1", 10), ("AE7", 10), ("AE1", 6)):
+        was = db.execute("SELECT items FROM picklists").fetchone()["items"][0]["sku"]
+        de._picklists_follow_edit(db, {10: {"sku": sku, "qty": q, "price": 5, "old_sku": was}})
+        db.commit()
+        r = pl.rows(db, "office")[0]
+        assert (r["sku"], r["qty"], r["was"]) == (sku, q, {"AE7": "AE1 × 6"}.get(sku, "6" if q == 10 else ""))
+    assert r["state"] == ""
+
+
+def test_undo_in_edit_history_brings_the_picklist_back(db):
+    from app import picklist_merge as pm
+    from app import sheet_edit as se
+    from tests.test_purchase_edit import STAFF, FakeLP
+    add(db, "AEE/ORD/1", [item("AE1", 6, "")])
+    out(db, 10, "AE1", 6)
+    d = {"request_id": str(uuid.uuid4()), "order_number": "AEE/ORD/1", "items": [{"sku": "AE1", "qty": 4, "row": 2}]}
+    pm._top_up(db, FakeLP(), d, [{"row": 2, "inout_row": 10, "old": 6, "new": 10}], STAFF)
+    db.commit()
+    assert pl.rows(db, "office")[0]["qty"] == 10
+    rid = db.execute("SELECT request_id FROM sheet_edits").fetchone()["request_id"]
+    se.undo(db, str(rid), STAFF, None, lambda: FakeLP())
+    db.commit()
+    r = pl.rows(db, "office")[0]
+    assert (r["qty"], r["state"]) == (6, "") and db.execute("SELECT qty FROM stock_moves").fetchone()["qty"] == 6

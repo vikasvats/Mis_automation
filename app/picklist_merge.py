@@ -166,7 +166,7 @@ def _picklists_follow(conn, data: dict[str, Any], shown: list[dict[str, Any]], m
     """The picklist that wrote the row says the new qty (its "over stock" mark too), and takes the transport / message
     typed now: its "WhatsApp again" is the whole, up-to-date picklist."""
     from app.dispatch_edit import _picklists
-    from app.picklist_link import qty_changed
+    from app.picklist_link import item_changed
     from app.stock_sync import stock_for
     raw = {it.get("row"): it for it in data.get("items") or []}
     stock = stock_for(conn, [moves[s["inout_row"]]["sku"] for s in shown])
@@ -182,7 +182,7 @@ def _picklists_follow(conn, data: dict[str, Any], shown: list[dict[str, Any]], m
             hit = True
             more, st = raw.get(s["row"]) or {}, stock.get(moves[s["inout_row"]]["sku"].upper())
             over = st is None or _dec(more.get("qty")) > st
-            items[i] = {**qty_changed(it, _dec(s["new"])), "qty": str(_n(_dec(s["new"]))), "remark": (more.get("remark") or it.get("remark") or "")[:200],
+            items[i] = {**item_changed(it, _dec(s["new"])), "qty": str(_n(_dec(s["new"]))), "remark": (more.get("remark") or it.get("remark") or "")[:200],
                         "over": bool(it.get("over")) or over}
         if hit:
             t = {k: " ".join(str(data.get(k) or "").split())[:n] or p[k] for k, n in

@@ -797,7 +797,23 @@ def undo(conn, request_id: str, user: dict[str, Any] | None, get_order_sheet, ge
             else:
                 conn.execute("UPDATE stock_moves SET ref = %s WHERE source = 'manual' AND sheet_row = %s",
                              (c["old_value"], c["sheet_row"]))
+        if tab == INOUT_TAB and any(c["field"].startswith("out_") for c in back):
+            _picklists_follow_undo(conn, [c for c in back if c["field"].startswith("out_")])
     return {"status": "ok", "cells": len(ids), "tab": tab}
+
+
+def _picklists_follow_undo(conn, cells: list[dict[str, Any]]) -> None:
+    """A dispatch change undone: the saved picklist goes back too (its WhatsApp again and the live links)."""
+    from app.dispatch_edit import _picklists_follow_edit
+    from app.purchase_edit import parse_date_text
+    rows = sorted({c["sheet_row"] for c in cells})
+    had = {c["sheet_row"]: c["new_value"] for c in cells if c["field"] == "out_sku"}
+    old = {c["field"]: c["old_value"] for c in cells}
+    new = {m["sheet_row"]: {"sku": m["sku"], "qty": m["qty"], "price": m["unit_price"],
+                            "old_sku": had.get(m["sheet_row"], m["sku"])}
+           for m in conn.execute("SELECT * FROM stock_moves WHERE source = 'manual' AND sheet_row = ANY(%s)", (rows,)).fetchall()
+           if m["qty"] is not None}
+    _picklists_follow_edit(conn, new, old.get("out_client") or None, old.get("out_po") or None, parse_date_text(old.get("out_date") or ""))
 
 
 def _undo_bom(conn, cells: list[dict[str, Any]], u: dict[str, Any], src: uuid.UUID) -> dict[str, Any]:

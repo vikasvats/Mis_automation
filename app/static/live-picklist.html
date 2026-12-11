@@ -16,6 +16,7 @@ thead tr.l th{background:#f1f3f4;color:#5f6368;font-weight:400;text-align:center
 thead tr.h th{background:#188038;color:#fff;position:sticky;top:21px;z-index:2}body.godown thead tr.h th{background:#1a56b0}
 th.n,td.n,body.godown thead th.n,thead tr.h th.n{background:#f1f3f4;color:#5f6368;text-align:center;position:sticky;left:0;z-index:1;min-width:34px;font-weight:400}thead tr th.n{z-index:3}
 td.q{text-align:right;font-weight:700;font-size:16px}tr.first td{border-top:2px solid #7a7a7a}
+tr.gone td:not(.n){color:#80868b;background:#f5f5f5;text-decoration:line-through}tr.gone small{text-decoration:none;display:inline-block;color:#b3261e}
 tr.added td:not(.n){background:#e6f4ea}tr.changed td:not(.n){background:#fff2cc}
 small{display:block;font-size:12px;font-weight:400;color:#8a4b00}small.g{color:#5f6368}
 .key{padding:7px 12px;font-size:13px;color:#5f6368;border-top:1px solid #d5d5d5}.key i{display:inline-block;width:12px;height:12px;border:1px solid #bbb;margin:0 4px 0 10px;vertical-align:-2px}
@@ -30,7 +31,7 @@ td.nb{white-space:nowrap!important}td.q{font-size:12px}td.wr,td.w2{max-width:non
 <div class="ctl"><input id="f" type="search" placeholder="Find order, client or SKU" aria-label="Find order, client or SKU"><select id="day" aria-label="Day"></select><button id="pr">🖨 Print</button></div></div>
 <div id="phead"></div>
 <div class="wrap" id="wrap"><table><thead></thead><tbody></tbody></table><div class="none" id="none" hidden></div></div>
-<div class="key"><i style="background:#fff2cc"></i>Qty changed today<i style="background:#e6f4ea"></i>Added today after the first picklist</div>
+<div class="key"><i style="background:#fff2cc"></i>Qty changed today<i style="background:#f5f5f5"></i><s>Removed</s> = do not send<i style="background:#e6f4ea"></i>Added today after the first picklist</div>
 <script>
 "use strict";
 const $ = (id) => document.getElementById(id);
@@ -64,6 +65,7 @@ function draw() {
     for (const [, k, cls] of COLS) {
       const td = el("td", cls, k === "at" ? when(r.at) : r[k]);
       if (k === "qty" && r.was !== "") td.append(el("small", "", "was " + r.was));
+      if (k === "qty" && r.state === "gone") td.append(el("br"), el("small", "", "removed"));
       if (k === "part" && r.repl) td.append(el("small", "g", r.repl.length > 34 ? r.repl.slice(0, 32) + "…" : r.repl));
       tr.append(td);
     }
