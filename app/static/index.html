@@ -1029,7 +1029,7 @@
     <div id="pk_saved" hidden></div>
     <div class="panel" id="pk_links" hidden>
       <div class="panel-head"><h2>Live picklist links</h2>
-        <div class="legend">Pin each link in its WhatsApp group once. It opens without login, shows each day's orders and updates by itself. Warehouse staff log in there to mark orders as picked.</div></div>
+        <div class="legend">One link for the office and the godown: pin it in the WhatsApp groups once. It opens without login (view only), shows the orders of each day as sheets and updates by itself. Warehouse staff press Login there to mark items as picked.</div></div>
       <div class="card"><table><tbody id="pk_linkrows"></tbody></table></div>
       <div id="pk_linkmsg" class="msg" hidden></div>
     </div>
@@ -6122,8 +6122,8 @@ function waMessage(kind, saved) {
   }
   const note = saved ? String(saved.message || "").trim() : $("pk_message").value.trim();
   if (note) tail.push("", `*Note:* ${note}`);
-  const live = pickLinks.find((w) => w.group === kind);
-  if (live) tail.push("", `*Live list (updates by itself):* ${location.origin}${live.path}`);
+  const live = pickAll || pickLinks.find((w) => w.group === kind)?.path;
+  if (live) tail.push("", `*Live list (updates by itself):* ${location.origin}${live}`);
   return [...head, ...rows, ...tail].join("\n");
 }
 // The items of a saved picklist for its WhatsApp again: the qty / remark / order qty it saved, the item details of
@@ -6136,21 +6136,27 @@ function savedWaItems(p, kind) {
              oq: it.order_qty == null ? "" : String(Number(it.order_qty)) };
   }).filter((x) => kind === "godown" ? isGodown(x.l.location) : !isGodown(x.l.location));
 }
-let waUrl = "", waGroups = {}, pickLinks = [], waUpdates = {};
+let waUrl = "", waGroups = {}, pickLinks = [], pickAll = "", waUpdates = {};
 // The live links of the warehouses (a page without login that always shows the saved picklists as they are now)
 async function loadPickLinks() {
-  try { pickLinks = (await api("/picklist/links")).warehouses; } catch { return; }
-  $("pk_links").hidden = !pickLinks.length;
-  $("pk_linkrows").innerHTML = pickLinks.map((w) => `<tr><td><b>${esc(w.name)}</b></td>
-    <td style="white-space:normal"><button data-plink="open" data-id="${w.id}">Open</button> <button data-plink="copy" data-id="${w.id}">Copy link</button>
-    <button data-plink="wa" data-id="${w.id}">📲 Send on WhatsApp</button></td></tr>`).join("");
+  try { const d = await api("/picklist/links"); pickLinks = d.warehouses; pickAll = d.all || ""; } catch { return; }
+  $("pk_links").hidden = !pickAll;
+  $("pk_linkrows").innerHTML = `<tr><td><b>All orders</b><div class="hint">office + godown, one link</div></td>
+    <td style="white-space:normal"><button data-plink="open" data-id="all">Open</button> <button data-plink="copy" data-id="all">Copy link</button>
+    <button data-plink="wa" data-id="all">📲 Send on WhatsApp</button>${me.role === "admin" || me.auth === false ? ` <button data-plink="renew" data-id="all" title="Stops this link and makes a new one">New link</button>` : ""}</td></tr>`;
 }
 $("pk_linkrows").addEventListener("click", async (e) => {
   const b = e.target.closest("button[data-plink]");
   if (!b) return;
-  const w = pickLinks.find((x) => String(x.id) === b.dataset.id);
+  const w = b.dataset.id === "all" ? { name: "All orders", path: pickAll, group: "office" } : pickLinks.find((x) => String(x.id) === b.dataset.id);
   if (!w) return;
   const url = location.origin + w.path, say = (t, c) => showMsg("pk_linkmsg", t, c), name = w.name;
+  if (b.dataset.plink === "renew") {
+    if (!confirm("Make a new link for all orders?\n\nThe old link stops at once: send the new one to the groups.")) return;
+    try { pickAll = (await api("/admin/picklist-share/new-link", { method: "POST" })).all; say("✓ New link made. The old one has stopped: send the new one to the groups.", "ok"); }
+    catch (err) { say("Not changed: " + esc(err.message), "err"); }
+    return;
+  }
   if (b.dataset.plink === "open") window.open(url, "_blank", "noopener");
   else if (b.dataset.plink === "copy") say((await copyText(url)) ? `✓ ${esc(name)} link copied.` : `Copy it here: ${esc(url)}`, "ok");
   else if (b.dataset.plink === "wa") {
@@ -6170,7 +6176,7 @@ function makeUpdates(forOrder, customer, r, sent) {
   for (const x of r.merged || []) add(x.sku, `${clean(x.sku)}: *QTY ${num(x.new)}* (was ${num(x.old)})`);
   for (const i of r.picklist?.items || []) add(i.sku, `${clean(i.sku)}: *QTY ${num(+i.qty)}* (new)`);
   const wh = (k) => pickLinks.find((w) => String(w.id) === k);
-  for (const k in waUpdates) waUpdates[k] = [`*UPDATE ${clean(forOrder)}* · ${clean(customer)}`, ...waUpdates[k], "", `Full list: ${location.origin}${wh(k).path}`].join("\n");
+  for (const k in waUpdates) waUpdates[k] = [`*UPDATE ${clean(forOrder)}* · ${clean(customer)}`, ...waUpdates[k], "", `Full list: ${location.origin}${pickAll || wh(k).path}`].join("\n");
   return Object.keys(waUpdates).map((k) => ` <button data-waupd="${k}">📲 Send update: ${esc(wh(k).name)}</button>`).join("");
 }
 $("pk_savemsg").addEventListener("click", async (e) => {

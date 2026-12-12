@@ -147,8 +147,11 @@ button.pw-eye[aria-pressed="true"] .eye-off { display:block; }
     return d;
   }
   function busy(btn, on, label) { btn.disabled = on; if (label) btn.textContent = on ? "Please wait…" : label; }
+  // ?next=: back to the live picklist link (its Login button) or the warehouse page after logging in; nowhere else
+  const back = new URLSearchParams(location.search).get("next") || "";
+  const home = /^\/(live-picklist\/[a-f0-9]{32}|warehouse)$/.test(back) ? back : "/";
   async function next(stage) {
-    if (stage === "ok") { location.replace("/"); return; }
+    if (stage === "ok") { location.replace(home); return; }
     if (stage === "totp") { show("f_code"); $("c").value = ""; $("c").focus(); return; }
     const s = await call("/auth/setup");
     const reset = !!s.need_code;   // the password was reset; Google Authenticator was set up before

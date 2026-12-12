@@ -336,7 +336,8 @@ def picklist_links() -> dict:
     """The warehouses and their live links."""
     from app.picklist_link import links
     with connect() as conn:
-        return {"warehouses": links(conn)}
+        from app.picklist_link import share_path
+        return {"warehouses": links(conn), "all": share_path(conn)}
 
 
 # ---------- The warehouse page (role warehouse + admins): see app/warehouse.py ----------
@@ -393,13 +394,18 @@ def live_picklist_page(token: str) -> FileResponse:
 
 @app.get("/live-picklist/{token}/data", include_in_schema=False)
 def live_picklist_data(token: str, response: Response) -> dict:
-    from app.picklist_link import IST, rows, warehouse_of
+    from app.picklist_link import IST, is_share, links, rows, warehouse_of
     response.headers.update(PUBLIC_HEADERS)
     with connect() as conn:
+        if is_share(conn, token):          # the one link of every warehouse
+            whs = [{k: w[k] for k in ("id", "name", "codes", "default")} for w in links(conn)]
+            return {"name": "All orders", "all": True, "default": True, "warehouses": whs,
+                    "today": datetime.now(IST).date().isoformat(), "rows": rows(conn, None)}
         w = warehouse_of(conn, token)
         if not w:
             raise HTTPException(status_code=404, detail="This link has stopped.", headers=PUBLIC_HEADERS)
-        return {"name": w["name"], "default": w["is_default"], "today": datetime.now(IST).date().isoformat(),
+        return {"name": w["name"], "all": False, "default": w["is_default"], "today": datetime.now(IST).date().isoformat(),
+                "warehouses": [{"id": w["id"], "name": w["name"], "codes": w["codes"], "default": w["is_default"]}],
                 "rows": rows(conn, w["id"])}
 
 

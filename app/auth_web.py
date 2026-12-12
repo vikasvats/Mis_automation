@@ -386,6 +386,14 @@ def install(app: FastAPI) -> None:
         except auth.AuthError as exc:
             _err(exc)
 
+    @app.post("/admin/picklist-share/new-link")
+    def admin_share_link(request: Request) -> dict:
+        from app.picklist_link import new_share, share_path
+        me = _admin(request)
+        with _connect() as conn:
+            new_share(conn, me["username"])
+            return {"all": share_path(conn)}
+
     @app.post("/admin/warehouses/{wid}/new-link")
     def admin_warehouse_link(wid: int, request: Request) -> dict:
         _admin(request)

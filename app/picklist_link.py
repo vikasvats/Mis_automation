@@ -49,6 +49,27 @@ def links(conn) -> list[dict[str, Any]]:
     return out
 
 
+def share_path(conn) -> str:
+    """The ONE link of every warehouse (migration 047)."""
+    r = conn.execute("SELECT token FROM picklist_share WHERE id = 1").fetchone()
+    return f"/live-picklist/{r['token']}" if r else ""
+
+
+def new_share(conn, by: str) -> None:
+    """A new address for the one link; the old one stops at once."""
+    conn.execute("""INSERT INTO picklist_share (id, token, changed_by) VALUES (1, replace(gen_random_uuid()::text, '-', ''), %s)
+                    ON CONFLICT (id) DO UPDATE SET token = EXCLUDED.token, changed_at = now(), changed_by = EXCLUDED.changed_by""", (by,))
+    conn.commit()
+
+
+def is_share(conn, token: str) -> bool:
+    if not TOKEN.match(token):
+        return False
+    ok = conn.execute("SELECT 1 FROM picklist_share WHERE token = %s", (token,)).fetchone() is not None
+    conn.commit()
+    return ok
+
+
 def warehouse_of(conn, token: str) -> dict[str, Any] | None:
     if not TOKEN.match(token):
         return None
@@ -138,6 +159,17 @@ def _rows(conn, wid: int | None, today: date) -> list[dict[str, Any]]:
     prods = {r["key"]: r for r in conn.execute(
         """SELECT DISTINCT ON (upper(sku)) upper(sku) AS key, part_number, description, extra FROM products
            WHERE upper(sku) = ANY(%s) ORDER BY upper(sku), is_active DESC, id DESC""", (skus,)).fetchall()}
+    stock = {r["sku"]: r["closing_stock"] for r in conn.execute(
+        "SELECT upper(sku) AS sku, closing_stock FROM product_stock WHERE upper(sku) = ANY(%s)", (skus,)).fetchall()}
+    # the client's own part no. of an item: from its price list, else from its saved quotations
+    pkeys = sorted({k for p in picks for k in (party_key(p["customer"] or ""), party_key(p["sheet_client"] or "")) if k})
+    cust: dict[tuple[str, str], str] = {}
+    for r in conn.execute("""SELECT party_key, upper(sku) AS sku, client_part, 1 AS o FROM quote_client_parts
+                             WHERE party_key = ANY(%s) AND upper(sku) = ANY(%s) AND client_part <> ''
+                             UNION ALL SELECT party_key, upper(sku), client_part, 2 FROM price_list
+                             WHERE party_key = ANY(%s) AND upper(sku) = ANY(%s) AND client_part <> '' ORDER BY o""",
+                          (pkeys, skus, pkeys, skus)).fetchall():
+        cust[(r["party_key"], r["sku"])] = r["client_part"]        # the price list (read last) wins
     lines = {(r["num"], r["sku"].upper()): r for r in conn.execute(
         """SELECT upper(order_number) AS num, sku, part_number, description, make FROM order_log_lines
            WHERE upper(order_number) = ANY(%s)""", (sorted({p["order_number"].upper() for p in picks}),)).fetchall()}
@@ -176,6 +208,11 @@ def _rows(conn, wid: int | None, today: date) -> list[dict[str, Any]]:
                 top = max(top, datetime.fromisoformat(it["changed_at"]))
             added = not gone and not changed and p["pick_date"] == today and p["at"] > first.get(num, p["at"])
             oq = it.get("order_qty")
+            # "not in stock": the stock was less than the qty when the office saved it (In/Out lowers the stock at
+            # once, so the stock of now can't tell: the goods are still on the shelf until they are picked)
+            saved = it.get("stock")
+            st = Decimal(str(saved)) if saved not in (None, "") else stock.get(sku)
+            pk2 = party_key(p["customer"] or ""), party_key(p["sheet_client"] or "")
             mine.append({
                 "pick": p["id"], "wid": w["id"], "tracked": p["pick_date"] >= start, "order": p["order_number"], "sku": it.get("sku", ""), "qty": _n(qty),
                 "was": was, "state": "gone" if gone else "changed" if changed else "added" if added else "",
@@ -184,6 +221,8 @@ def _rows(conn, wid: int | None, today: date) -> list[dict[str, Any]]:
                 "make": ln.get("make") or ex.get("MAKE") or "", "client": p["customer"],
                 "transport": " · ".join(x for x in (p["transport"], p["manual_transport"] and "Emergency: " + p["manual_transport"]) if x),
                 "city": p["city"], "req": p["customer_req"], "po": p["po_number"],
+                "date": p["pick_date"].isoformat(), "cust": cust.get((pk2[0], sku)) or cust.get((pk2[1], sku)) or "",
+                "stock": None if st is None else _n(st), "short": bool(it.get("over")) or (st is not None and st < qty),
                 "remark": " · ".join(x for x in (it.get("remark"), f"Order qty: {_n(Decimal(str(oq)))}" if oq else "") if x),
                 "day": (today if changed else p["pick_date"]).isoformat(), "at": p["at"].astimezone(IST).isoformat()})
         if mine:
@@ -228,6 +267,7 @@ def _picked(conn, groups: list[tuple[datetime, list[dict[str, Any]]]], whs: list
         if w is None or (wid is not None and w["id"] != wid):
             continue
         row = {"pick": pid, "wid": w["id"], "tracked": True, "order": g["num"], "sku": sku, "qty": 0, "was": "", "state": "gone",
+               "date": g["at"].astimezone(IST).date().isoformat(), "cust": "", "stock": None, "short": False,
                "location": str(ex.get("LOCATION") or ""), "part": prod.get("part_number") or "", "repl": "",
                "description": prod.get("description") or "", "make": ex.get("MAKE") or "", "client": g["customer"],
                "transport": "", "city": "", "req": "", "po": "", "remark": "", "day": today.isoformat(),

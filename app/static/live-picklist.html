@@ -2,151 +2,304 @@
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex,nofollow"><title>AEE picklist</title>
 <style>
-*{box-sizing:border-box}body{margin:0;font:14px Arial,sans-serif;color:#202124;background:#fff;height:100dvh;display:flex;flex-direction:column}
-.top{display:flex;gap:8px 12px;align-items:center;flex-wrap:wrap;padding:10px 12px}h1{font-size:18px;margin:0}
-#upd{color:#5f6368;font-size:13px}#upd.bad{color:#b3261e;font-weight:700}
-.ctl{display:flex;gap:8px;margin-left:auto;flex-wrap:wrap}.ctl>*{font:inherit;padding:8px 10px;border:1px solid #bbb;border-radius:6px;background:#fff;color:inherit;min-height:40px}
-.ctl input{min-width:0;width:250px}.dn{display:flex;gap:4px;border:0!important;padding:0!important}.dn>*{font:inherit;padding:8px 10px;border:1px solid #bbb;border-radius:6px;background:#fff;min-height:40px;font-weight:700;cursor:pointer}.dn button:disabled{opacity:.35;cursor:default}
-.login{border:1px solid #202124;border-radius:6px;padding:9px 14px;color:inherit;text-decoration:none;font-weight:700;min-height:40px;margin-left:auto;order:3}.ctl{order:2}
-#old{background:#fff2cc;color:#7a4100;padding:7px 12px;border-top:1px solid #e0c36a}#old button{font:inherit;padding:4px 12px;border:1px solid #c9a94a;border-radius:6px;background:#fff;cursor:pointer}
-tr.dayrow td{background:#e8e6e1!important;font-weight:700;position:sticky;left:0}tr.picked td:not(.n){background:#e6f4ea}
-@media(max-width:700px){.login{order:1}.ctl{order:2;width:100%}.ctl input{width:100%}#upd{order:1;width:100%;order:3}.top{padding:8px 10px}}
-.ctl>button{background:#202124;color:#fff;border-color:#202124;font-weight:700;cursor:pointer}
-.wrap{overflow:auto;border-top:1px solid #c0c0c0;flex:1;min-height:0}
-table{border-collapse:separate;border-spacing:0;min-width:100%}
-th,td{border-right:1px solid #d5d5d5;border-bottom:1px solid #d5d5d5;padding:7px 9px;text-align:left;background:#fff;white-space:nowrap}
-td.w2{white-space:normal;min-width:90px;max-width:220px;overflow-wrap:break-word}
-td.wr{white-space:normal;min-width:120px;max-width:320px;overflow-wrap:break-word}
-thead tr.l th{background:#f1f3f4;color:#5f6368;font-weight:400;text-align:center;padding:2px;font-size:12px;line-height:16px;height:21px;position:sticky;top:0;z-index:2}
-thead tr.h th{background:#188038;color:#fff;position:sticky;top:21px;z-index:2}body.godown thead tr.h th{background:#1a56b0}
-th.n,td.n,body.godown thead th.n,thead tr.h th.n{background:#f1f3f4;color:#5f6368;text-align:center;position:sticky;left:0;z-index:1;min-width:34px;font-weight:400}thead tr th.n{z-index:3}
-td.q{text-align:right;font-weight:700;font-size:16px}tr.first td{border-top:2px solid #7a7a7a}
-tr.gone td:not(.n){color:#80868b;background:#f5f5f5;text-decoration:line-through}tr.gone small{text-decoration:none;display:inline-block;color:#b3261e}
-tr.added td:not(.n){background:#e8f0fe}tr.changed td:not(.n){background:#fff2cc}
-small{display:block;font-size:12px;font-weight:400;color:#8a4b00}small.g{color:#5f6368}
-.key{padding:7px 12px;font-size:13px;color:#5f6368;border-top:1px solid #d5d5d5}.key i{display:inline-block;width:12px;height:12px;border:1px solid #bbb;margin:0 4px 0 10px;vertical-align:-2px}
-.none{padding:28px 14px;color:#5f6368}.done{display:none}#phead{display:none}
+*{box-sizing:border-box}[hidden]{display:none!important}
+html,body{height:100%}body{margin:0;font:13px Arial,sans-serif;color:#202124;background:#fff;display:flex;flex-direction:column}
+button,input,select{font:inherit;color:inherit}button{cursor:pointer;border:1px solid #c7c7c7;background:#fff;border-radius:6px;padding:5px 12px;min-height:32px}
+button.ok{background:#188038;border-color:#188038;color:#fff;font-weight:700}button:disabled{opacity:.45;cursor:default}
+.top{display:flex;gap:10px;align-items:center;background:#161310;color:#fff;padding:7px 12px}.top b.l{background:#f7b50f;color:#161310;border-radius:6px;padding:3px 7px}
+.top button{background:transparent;color:#fff;border-color:#57524a;min-height:28px;padding:2px 10px}.top .r{margin-left:auto;display:flex;gap:8px;align-items:center}
+.top .vo{font-size:12px;opacity:.85}.top a.login{background:#f7b50f;color:#161310;font-weight:700;border-radius:6px;padding:4px 14px;text-decoration:none}
+.vbar{background:#e8f0fe;color:#174ea6;padding:6px 12px;font-size:13px;border-bottom:1px solid #d2e3fc}
+.tool{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:6px 10px;border-bottom:1px solid #e0e0e0;background:#f9fbfd}
+.tool input[type=search]{border:1px solid #c7c7c7;border-radius:6px;padding:5px 9px;min-height:32px;width:240px}
+.tool select{border:1px solid #c7c7c7;border-radius:6px;padding:5px 8px;min-height:32px;background:#fff}
+.tool .st{margin-left:auto;font-size:12px;color:#5f6368}.tool .st.bad{color:#c5221f;font-weight:700}
+.seg{display:inline-flex;border:1px solid #c7c7c7;border-radius:6px;overflow:hidden}.seg button{border:0;border-radius:0;border-right:1px solid #c7c7c7;min-height:32px;padding:4px 11px}.seg button:last-child{border-right:0}
+.seg button.on{background:#188038;color:#fff;font-weight:700}#stk button[data-stk=out].on{background:#c5221f}.seg small{opacity:.8;font-weight:400}
+.main{flex:1;display:flex;min-height:0}.work{flex:1;display:flex;flex-direction:column;min-width:0}
+aside{width:290px;flex:none;border-right:1px solid #e0e0e0;background:#fafafa;display:flex;flex-direction:column;min-height:0}
+aside .rg{padding:10px;border-bottom:1px solid #e0e0e0;background:#fff}
+aside .qb{display:grid;grid-template-columns:repeat(4,1fr);gap:4px;margin-bottom:8px}aside .qb button{padding:4px 2px;min-height:30px;font-size:12px}aside .qb button.on{background:#188038;border-color:#188038;color:#fff;font-weight:700}
+aside .dt{display:flex;gap:6px;align-items:center}aside .dt input{flex:1;min-width:0;border:1px solid #c7c7c7;border-radius:6px;padding:4px 6px;min-height:30px}
+aside .cnt{padding:7px 10px;font-size:12px;color:#5f6368;border-bottom:1px solid #e0e0e0;display:flex;gap:10px}aside .cnt b{color:#202124}
+aside .ol{flex:1;overflow:auto}
+aside .dh{position:sticky;top:0;background:#eef1f4;color:#3c4043;font-weight:700;font-size:12px;padding:5px 10px;border-bottom:1px solid #e0e0e0}
+aside .o{display:block;width:100%;text-align:left;border:0;border-bottom:1px solid #ececec;border-radius:0;background:transparent;padding:8px 10px;min-height:0}
+aside .o:hover{background:#f1f3f4}aside .o.on{background:#e6f4ea;box-shadow:inset 4px 0 0 #188038}
+aside .o .l1{display:flex;gap:6px;align-items:center;font-weight:700}aside .o .l1 small{margin-left:auto;font-weight:400;color:#5f6368}
+aside .o .l2{color:#3c4043;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin:2px 0 3px 15px}
+aside .o .l3{display:flex;gap:6px;align-items:center;margin-left:15px;font-size:12px;color:#5f6368;flex-wrap:wrap}.mini{width:70px;height:5px;background:#e3e3e3;border-radius:9px;overflow:hidden}.mini i{display:block;height:100%;background:#188038}
+aside .none{padding:20px 12px;color:#5f6368}
+.dot{width:9px;height:9px;border-radius:50%;background:#f7b50f;display:inline-block;flex:none}.dot.g{background:#188038}.dot.w{background:#e37400}.dot.n{background:#bdc1c6}
+.fx{display:flex;align-items:stretch;border-bottom:1px solid #e0e0e0;min-height:28px}.fx .ref{width:70px;border-right:1px solid #e0e0e0;padding:5px 8px;color:#5f6368;text-align:center}.fx .fi{width:32px;border-right:1px solid #e0e0e0;padding:5px 8px;color:#5f6368;font-style:italic}.fx .val{flex:1;padding:5px 8px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.grid{flex:1;overflow:auto;min-height:0}
+table{border-collapse:separate;border-spacing:0}
+th,td{border-right:1px solid #e2e2e2;border-bottom:1px solid #e2e2e2;padding:3px 6px;height:24px;white-space:nowrap;background:#fff;max-width:260px;overflow:hidden;text-overflow:ellipsis}
+thead th{background:#f8f9fa;color:#5f6368;font-weight:400;text-align:center;position:sticky;top:0;z-index:3;height:22px}
+.rn{background:#f8f9fa!important;color:#5f6368;text-align:center;min-width:42px;position:sticky;left:0;z-index:2}thead .rn{z-index:4}
+tr.title td{font-weight:700;font-size:15px;border-right-color:transparent}tr.sub td{color:#3c4043;border-right-color:transparent}
+tr.head td{background:#d9ead3;font-weight:700;position:sticky;top:22px;z-index:1}tr.head td.rn{z-index:3}
+td.n{text-align:right}td.q{text-align:right;font-weight:700}td.low{color:#c5221f;font-weight:700}td small{display:block;font-size:11px;font-weight:400;color:#8a4b00}td.low small{color:#a50e0e}
+td.pk{text-align:center}td.pk input{width:16px;height:16px;margin:0;accent-color:#188038;cursor:pointer}
+td.all{text-align:center;font-size:12px;white-space:nowrap;border-right:1px solid #e2e2e2!important}td.all label{display:inline-flex;gap:4px;align-items:center;cursor:pointer;font-weight:700;color:#188038}td.all input{width:16px;height:16px;margin:0;accent-color:#188038;cursor:pointer}
+tr.done td:not(.rn){background:#e6f4ea}tr.done td.pk{font-weight:700;color:#188038}
+tr.nos td:not(.rn):not(.pk){background:#fff7f6}tr.nos.done td:not(.rn){background:#e6f4ea}
+tr.chg td:not(.rn){background:#fff2cc}tr.back td.pk{color:#a50e0e;font-weight:700}
+tr.gone td:not(.rn){color:#9aa0a6;background:#f5f5f5;text-decoration:line-through}tr.gone td.pk{text-decoration:none;color:#c5221f}
+tr.other td:not(.rn){color:#9aa0a6;background:#fafafa}
+td.sel{outline:2px solid #1a73e8;outline-offset:-2px}tr.hide{display:none}
+.empty{padding:40px 20px;color:#5f6368;font-size:15px}
+.tabs{display:flex;align-items:stretch;gap:2px;border-top:1px solid #e0e0e0;background:#f1f3f4;padding:0 6px;overflow-x:auto;min-height:38px}
+.tab{border:0;border-radius:0;background:transparent;padding:6px 14px;min-height:0;white-space:nowrap;color:#3c4043;display:flex;gap:6px;align-items:center;border-bottom:3px solid transparent}
+.tab.on{background:#fff;color:#188038;font-weight:700;border-bottom-color:#188038}
+.foot{display:flex;gap:10px;align-items:center;padding:7px 10px;border-top:1px solid #e0e0e0;background:#fff;flex-wrap:wrap}.foot .sum{font-size:13px;color:#3c4043}
+#toast{position:fixed;left:50%;bottom:60px;transform:translateX(-50%);background:#202124;color:#fff;padding:9px 16px;border-radius:6px;z-index:9;max-width:92vw}#toast.bad{background:#c5221f}
+body.noside aside{display:none}
+@media(max-width:800px){aside{position:fixed;top:0;bottom:0;left:0;z-index:8;box-shadow:2px 0 12px #0003}.tool input[type=search]{width:100%}}
 @page{size:A4 landscape;margin:8mm}
-@media print{body{display:block;height:auto;font-size:9.5px;-webkit-print-color-adjust:exact;print-color-adjust:exact}
-.top,.key,#old,thead tr.l{display:none!important}#phead{display:block;font-size:13px;margin-bottom:5px}.wrap{overflow:visible;border:0}
-table{width:100%;border-collapse:collapse}th,td{white-space:normal!important;padding:3px 4px;min-width:0!important;border:1px solid #999;position:static!important}
-td.nb{white-space:nowrap!important}td.q{font-size:12px}td.wr,td.w2{max-width:none}small{font-size:8.5px}.done{display:table-cell;width:26px}thead{display:table-header-group}tr{break-inside:avoid}}
+@media print{body{display:block;height:auto}.top,.vbar,.tool,.fx,.tabs,.foot,aside,thead,td.all{display:none!important}.main,.work{display:block}.grid{overflow:visible}th,td{max-width:none;white-space:normal;border:1px solid #999;position:static!important}tr.hide,tr.other{display:none}}
 </style></head><body>
-<div class="top"><h1 id="t">AEE picklist</h1><span id="upd">Loading…</span>
-<a class="login" href="/warehouse">Login</a>
-<div class="ctl"><input id="f" type="search" placeholder="🔍 Search order no. or party" aria-label="Search order number or party"><span class="dn"><button id="dprev" aria-label="Day before" title="Day before">◀</button><select id="day" aria-label="Day"></select><button id="dnext" aria-label="Next day" title="Next day">▶</button></span><button id="pr">🖨 Print</button></div></div>
-<div id="old" hidden><span id="oldt"></span> <button id="oldb">Show</button></div>
-<div id="phead"></div>
-<div class="wrap" id="wrap"><table><thead></thead><tbody></tbody></table><div class="none" id="none" hidden></div></div>
-<div class="key"><i style="background:#fff2cc"></i>Qty changed today<i style="background:#f5f5f5"></i><s>Removed</s> = do not send<i style="background:#e6f4ea"></i>Picked<i style="background:#e8f0fe"></i>Added today</div>
+<div class="top"><b class="l">AEE</b><button id="sideb">☰ Orders</button><b id="ttl">AEE picklist</b><span class="r" id="who"></span></div>
+<div class="vbar" id="vbar" hidden>👁 <b>View only.</b> Everybody with this link can see the orders. To tick items and mark them as picked, press <b>Login</b> (top right).</div>
+<div class="tool">
+  <input id="q" type="search" placeholder="🔍 Search order, party, SKU or part no." aria-label="Search">
+  <span class="seg" id="only"></span>
+  <span class="seg" id="stk"><button data-stk="all" class="on">Show all items</button><button data-stk="in">✅ Show stock items <small id="c_in"></small></button><button data-stk="out">⚠ Show out of stock <small id="c_out"></small></button></span>
+  <select id="show" aria-label="Rows"><option value="all">All rows</option><option value="todo">Only to pick</option></select>
+  <button id="print">🖨 Print this sheet</button>
+  <span class="st" id="upd">Loading…</span>
+</div>
+<div class="main"><aside id="side"><div class="rg"><div class="qb"><button data-r="today">Today</button><button data-r="yday">Yesterday</button><button data-r="7">7 days</button><button data-r="30">30 days</button></div>
+<div class="dt"><input type="date" id="from" aria-label="From"><span>to</span><input type="date" id="to" aria-label="To"></div></div><div class="cnt" id="cnt"></div><div class="ol" id="ol"></div></aside>
+<div class="work"><div class="fx"><div class="ref" id="ref">A1</div><div class="fi">fx</div><div class="val" id="val"></div></div>
+<div class="grid" id="grid"><table><thead id="th"></thead><tbody id="tb"></tbody></table></div>
+<div class="foot"><span class="sum" id="sum"></span><span style="margin-left:auto"></span><button id="undo" hidden>Undo</button><button class="ok" id="mark" hidden>✓ Mark as picked</button></div>
+<div class="tabs" id="tabs"></div></div></div>
+<div id="toast" hidden role="status"></div>
 <script>
 "use strict";
+// The live picklist link (the user's decisions of 2026-12-12): every saved picklist of the last 30 days as a sheet, the
+// orders of the chosen days on the left. Without login: view only. Logged in (warehouse staff / admin): tick + Mark as
+// picked, through the warehouse page's own actions (/warehouse/picked, /warehouse/undo).
 const $ = (id) => document.getElementById(id);
-const COLS = [["Order no.", "order", "nb"], ["Party", "client", "w2"], ["SKU", "sku", "nb"], ["QTY", "qty", "q"], ["Location", "location", ""], ["Status", "status", ""], ["Part no.", "part", ""],
-  ["Description", "description", "w2"], ["Make", "make", ""], ["Transport", "transport", "w2"], ["City", "city", ""],
-  ["Customer req.", "req", ""], ["Remark", "remark", "wr"], ["PO no.", "po", ""], ["Date", "at", "nb"]];
-const d2 = (n) => String(n).padStart(2, "0"), dayText = (d) => d.split("-").reverse().join("/");
-const when = (iso) => { const h = +iso.slice(11, 13); return `${iso.slice(8, 10)}/${iso.slice(5, 7)} ${h % 12 || 12}:${iso.slice(14, 16)} ${h < 12 ? "am" : "pm"}`; };
-const clock = () => { const n = new Date(); return `${n.getHours() % 12 || 12}:${d2(n.getMinutes())} ${n.getHours() < 12 ? "am" : "pm"}`; };
-let all = [], shown = [], last = "", today = "", busy = false;
-const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
-function head() {
-  const a = el("tr", "l"), h = el("tr", "h");
-  a.append(el("th", "n")); h.append(el("th", "n", "1"), el("th", "done", "✓")); a.append(el("th", "done"));
-  COLS.forEach(([c], i) => { a.append(el("th", "", String.fromCharCode(65 + i))); h.append(el("th", "", c)); });
-  document.querySelector("thead").replaceChildren(a, h);
-}
-// the day shown: today when the page opens ("all" = the 30 days); typing in the search looks in all 30 days
-let dayNow = null, dayList = [];
-const notPicked = (r) => r.left !== 0 && r.day < today;        // "old": the earlier days' orders with something left to pick
-const dayName = (d) => (d === today ? "Today · " : d === dayBefore(today) ? "Yesterday · " : "") + dayText(d);
-function dayBefore(d) { const x = new Date(d + "T12:00:00Z"); x.setUTCDate(x.getUTCDate() - 1); return x.toISOString().slice(0, 10); }
-function days(newDay) {
-  dayList = [...new Set([today, ...all.map((r) => r.day)])].sort().reverse();
-  if (dayNow === null || newDay || (dayNow !== "all" && dayNow !== "old" && !dayList.includes(dayNow)) || (dayNow === "old" && !all.some(notPicked))) dayNow = today;
-  $("day").replaceChildren(...dayList.map((d) => new Option(dayName(d), d)), new Option("All 30 days", "all"), ...(all.some(notPicked) ? [new Option("Earlier, not picked", "old")] : []));
-  $("day").value = dayNow;
-}
-const statusOf = (r) => (r.left < 0 ? `Put back ${num(-r.left)}` : r.state === "gone" ? "Removed" : !r.tracked ? ""
-  : r.left === 0 ? "✓ Picked" : r.picked > 0 ? `${num(r.left)} more to pick` : "To pick");
+const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const num = (v) => String(+(+v).toFixed(3));
-const rowsOfOrders = (n) => `${n} order${n === 1 ? "" : "s"}`;
+const COLS = ["Customer part number", "SKU", "PART NO.", "REPL. NO.", "DESCRIPTION", "MAKE", "Qty", "Location", "Stock", "Picked"];
+const shift = (d, n) => { const x = new Date(d + "T12:00:00Z"); x.setUTCDate(x.getUTCDate() + n); return x.toISOString().slice(0, 10); };
+const dmy = (d) => d.split("-").reverse().join("/");
+const hm = (iso) => { const h = +iso.slice(11, 13); return `${h % 12 || 12}:${iso.slice(14, 16)} ${h < 12 ? "am" : "pm"}`; };
+const clock = () => { const n = new Date(); return `${n.getHours() % 12 || 12}:${String(n.getMinutes()).padStart(2, "0")} ${n.getHours() < 12 ? "am" : "pm"}`; };
+let D = null, last = "", today = "", from = "", to = "", cur = null, only = "all", stk = "all", busy = false, saving = false;
+let me = null, mine = new Set(), undoable = new Set(), pickedBy = {};    // logged in: their warehouses, what they may undo
+const ticked = new Set();             // "picklist|SKU|left" ticked by hand: kept while the page reads itself again
+let sheets = [];
+const tkey = (r) => `${r.pick}|${r.sku.toUpperCase()}|${r.left}`;
+function toast(t, bad) { $("toast").textContent = t; $("toast").className = bad ? "bad" : ""; $("toast").hidden = false; clearTimeout(toast.t); toast.t = setTimeout(() => { $("toast").hidden = true; }, bad ? 6000 : 3000); }
+const whName = (id) => (D.warehouses.find((w) => w.id === id) || {}).name || "";
+const gone = (r) => r.state === "gone";
+const done = (r) => r.tracked && r.left === 0 && !gone(r);
+const canPick = (r) => me && mine.has(r.wid) && r.tracked && r.left > 0;          // a tick box for this row
+const inView = (r) => only === "all" || String(r.wid) === only;
+
+function group() {
+  const m = new Map();
+  for (const r of D.rows) {
+    if (!m.has(r.pick)) m.set(r.pick, { pick: r.pick, order: r.order, client: r.client, po: r.po, date: r.date, at: r.at, transport: r.transport, city: r.city, req: r.req, rows: [] });
+    m.get(r.pick).rows.push(r);
+  }
+  sheets = [...m.values()];
+  const n = {};                                   // the same order twice on a day: "AEE/ORD/806 (2)"
+  for (const s of [...sheets].reverse()) { const k = s.order + s.date; n[k] = (n[k] || 0) + 1; s.nth = n[k]; }
+}
+const ours = (r) => !me || me.admin || mine.has(r.wid);       // logged in: the counts are of their own warehouse
+const live = (s) => s.rows.filter((r) => inView(r) && !gone(r) && ours(r));
+function stateOf(s) {
+  const l = live(s).filter((r) => r.tracked);
+  if (!l.length) return s.rows.some((r) => r.left < 0) ? "part" : "n";
+  return l.every(done) ? "done" : l.some((r) => r.picked > 0) ? "part" : "todo";
+}
+const inRange = (s) => s.date >= from && s.date <= to;
+const dayName = (d) => (d === today ? "Today" : d === shift(today, -1) ? "Yesterday" : new Date(d + "T12:00:00Z").toLocaleDateString("en-GB", { weekday: "short", timeZone: "UTC" })) + " · " + dmy(d);
+const rangeOf = (k) => (k === "today" ? [today, today] : k === "yday" ? [shift(today, -1), shift(today, -1)] : [shift(today, 1 - +k), today]);
+const hit = (s, q) => !q || `${s.order} ${s.client} ${s.po} ${s.rows.map((r) => `${r.sku} ${r.part} ${r.cust} ${r.repl}`).join(" ")}`.toLowerCase().includes(q);
+const label = (s) => s.order + (s.nth > 1 ? ` (${s.nth})` : "");
+
+function side() {
+  const q = $("q").value.trim().toLowerCase();
+  const list = sheets.filter((s) => inRange(s) && live(s).length + s.rows.filter((r) => r.left < 0).length && hit(s, q));
+  const st = list.map(stateOf);
+  $("cnt").innerHTML = `<span><b>${list.length}</b> order${list.length === 1 ? "" : "s"}</span><span><b>${st.filter((x) => x === "todo" || x === "part").length}</b> to pick</span><span><b>${st.filter((x) => x === "done").length}</b> picked</span>`;
+  let pd = "";
+  $("ol").innerHTML = list.map((s) => {
+    const l = live(s), d = l.filter(done).length, x = stateOf(s), sh = l.filter((r) => r.short && !done(r)).length;
+    const h = s.date !== pd ? `<div class="dh">${dayName(s.date)}</div>` : ""; pd = s.date;
+    return h + `<button class="o ${s.pick === cur ? "on" : ""}" data-o="${s.pick}"><div class="l1"><span class="dot ${x === "done" ? "g" : x === "part" ? "w" : x === "n" ? "n" : ""}"></span>${esc(label(s))}<small>${hm(s.at)}</small></div>
+      <div class="l2">${esc(s.client)}</div><div class="l3"><span class="mini"><i style="width:${l.length ? 100 * d / l.length : 0}%"></i></span>${x === "done" ? "✓ Picked" : x === "n" ? "sent before picking started" : `${d} of ${l.length} picked`} · ${l.length} item${l.length === 1 ? "" : "s"}${sh ? ` · <b style="color:#a50e0e">${sh} not in stock</b>` : ""}</div></button>`;
+  }).join("") || `<div class="none">${q ? "No order found on these days." : from === to ? `No orders on ${dmy(from)}.` : "No orders on these days."}</div>`;
+  document.querySelectorAll("aside .qb button").forEach((b) => b.classList.toggle("on", rangeOf(b.dataset.r).join() === [from, to].join()));
+  $("from").value = from; $("to").value = to; $("from").min = $("to").min = shift(today, -30); $("from").max = $("to").max = today;
+  return list;
+}
+function tabs(list) {
+  $("tabs").innerHTML = list.map((s) => { const x = stateOf(s);
+    return `<button class="tab ${s.pick === cur ? "on" : ""}" data-o="${s.pick}"><span class="dot ${x === "done" ? "g" : x === "part" ? "w" : x === "n" ? "n" : ""}"></span>${esc(s.order.replace(/^AEE\/ORD\//, ""))} · ${esc(s.client.split(" ").slice(0, 2).join(" "))}</button>`; }).join("");
+}
+function picked(r) {          // column J
+  if (r.left < 0) return `Put back ${num(-r.left)}`;
+  if (gone(r)) return "Removed";
+  if (!r.tracked) return "";
+  if (r.left === 0) return "✓ Picked";
+  if (canPick(r)) return `<input type="checkbox" data-tick="${esc(tkey(r))}"${ticked.has(tkey(r)) ? " checked" : ""} aria-label="Picked ${esc(r.sku)}">${r.picked > 0 ? `<small>${num(r.left)} more</small>` : ""}`;
+  return r.picked > 0 ? `${num(r.left)} more` : "";
+}
 function draw() {
-  const q = $("f").value.trim().toLowerCase();
-  const oldPicks = new Set(all.filter(notPicked).map((r) => r.pick));
-  shown = all.filter((r) => (q ? `${r.order} ${r.client} ${r.sku} ${r.part} ${r.po}`.toLowerCase().includes(q) : dayNow === "all" || (dayNow === "old" ? oldPicks.has(r.pick) && r.day < today : r.day === dayNow)))
-    .map((r, i) => [r, i]).sort((a, b) => (a[0].day < b[0].day ? 1 : a[0].day > b[0].day ? -1 : a[1] - b[1])).map(([r]) => r);   // the newest day on top
-  const at = dayList.indexOf(dayNow);
-  $("dprev").disabled = !!q || at < 0 || at >= dayList.length - 1; $("dnext").disabled = !!q || at <= 0;
-  const old = oldPicks.size;
-  $("old").hidden = !old || !!q || dayNow !== today;
-  $("oldt").textContent = `⚠ ${rowsOfOrders(old)} from earlier days ${old === 1 ? "is" : "are"} not picked yet.`;
-  let prev = null, prevDay = null;
-  document.querySelector("tbody").replaceChildren(...shown.flatMap((r, i) => {
-    const out = [];
-    if (r.day !== prevDay) {
-      const h = el("tr", "dayrow"), n = new Set(shown.filter((x) => x.day === r.day).map((x) => x.order)).size;
-      const c = el("td", "", `${dayName(r.day)} · ${rowsOfOrders(n)}`); c.colSpan = COLS.length + 2; h.append(c); out.push(h);
-      prev = null;
-    }
-    prevDay = r.day;
-    r.status = statusOf(r);
-    const picked = r.tracked && r.left === 0 && r.state !== "gone";
-    const tr = el("tr", [r.left < 0 ? "changed" : picked ? "picked" : r.state, prev !== null && prev !== r.order ? "first" : ""].filter(Boolean).join(" "));
-    prev = r.order;
-    tr.append(el("td", "n", i + 2), el("td", "done"));
-    for (const [, k, cls] of COLS) {
-      const td = el("td", cls, k === "at" ? when(r.at) : r[k]);
-      if (k === "sku") td.style.fontWeight = "700";
-      if (k === "qty" && !picked && r.was !== "") td.append(el("small", "", "was " + r.was));
-      if (k === "qty" && r.state === "gone") td.append(el("br"), el("small", "", "removed"));
-      if (k === "part" && r.repl) td.append(el("small", "g", r.repl.length > 34 ? r.repl.slice(0, 32) + "…" : r.repl));
-      tr.append(td);
-    }
-    out.push(tr);
-    return out;
-  }));
-  $("none").hidden = !!shown.length;
-  $("none").textContent = q ? "No order or party found." : dayNow === "all" ? "No picklists in the last 30 days." : dayNow === today ? "No orders today yet." : "No orders on this day.";
+  if (!D) return;
+  who();
+  const list = side();
+  if (!list.some((s) => s.pick === cur)) { cur = list.length ? list[0].pick : null; side(); }
+  tabs(list);
+  const s = sheets.find((x) => x.pick === cur);
+  if (!s) {
+    $("th").innerHTML = ""; $("tb").innerHTML = `<tr><td class="empty">${from === to ? "No orders on " + dmy(from) + "." : "No orders on these days."} Choose other days on the left.</td></tr>`;
+    $("sum").textContent = ""; $("mark").hidden = $("undo").hidden = true; return;
+  }
+  const q = $("q").value.trim().toLowerCase(), show = $("show").value;
+  const vis = (r) => inView(r) && !(q && !`${r.sku} ${r.part} ${r.cust} ${r.repl} ${r.description}`.toLowerCase().includes(q) && !`${s.order} ${s.client} ${s.po}`.toLowerCase().includes(q))
+    && !(show === "todo" && (done(r) || gone(r) || (me && !mine.has(r.wid)))) && !(stk === "in" && r.short) && !(stk === "out" && !r.short);
+  const pickable = s.rows.filter((r) => canPick(r) && !r.short && vis(r));
+  $("th").innerHTML = `<tr><th class="rn"></th>${COLS.map((_, i) => `<th>${String.fromCharCode(65 + i)}</th>`).join("")}</tr>`;
+  const lines = [
+    `<tr class="title"><td class="rn">1</td><td colspan="10">${esc(s.client)}</td></tr>`,
+    `<tr class="sub"><td class="rn">2</td><td colspan="9">${esc(s.po || "–")} &nbsp;·&nbsp; Order ${esc(label(s))} &nbsp;·&nbsp; ${dmy(s.date)} ${hm(s.at)} &nbsp;·&nbsp; ${esc([s.transport, s.city].filter(Boolean).join(" · ") || "–")}${s.req ? " &nbsp;·&nbsp; " + esc(s.req) : ""}</td>${pickable.length ? `<td class="all"><label title="Ticks every item in stock that you can pick"><input type="checkbox" id="selall"${pickable.every((r) => ticked.has(tkey(r))) ? " checked" : ""}>Select all</label></td>` : "<td></td>"}</tr>`,
+    `<tr class="head"><td class="rn">3</td>${COLS.map((c) => `<td>${c}</td>`).join("")}</tr>`];
+  s.rows.forEach((r, i) => {
+    const other = me && !mine.has(r.wid) && !gone(r), cls = [done(r) ? "done" : "", r.short && !gone(r) ? "nos" : "", gone(r) ? "gone" : "", r.left < 0 ? "back" : "",
+      !done(r) && !gone(r) && (r.state === "changed" || r.picked > 0) ? "chg" : "", other ? "other" : "", vis(r) ? "" : "hide"].filter(Boolean).join(" ");
+    const v = [r.cust, r.sku, r.part, r.repl, r.description, r.make];
+    const stock = r.stock == null ? "" : num(r.stock);
+    lines.push(`<tr class="${cls}" data-r="${i}"><td class="rn">${i + 4}</td>` + v.map((c, j) => `<td data-c="${j}"${j === 1 ? ' style="font-weight:700"' : ""}>${esc(c)}</td>`).join("") +
+      `<td class="q" data-c="6">${num(r.qty)}${r.was !== "" ? `<small>was ${esc(r.was)}</small>` : ""}</td><td data-c="7">${esc(r.location)}${D.warehouses.length > 1 && only === "all" ? `<small style="color:#5f6368">${esc(whName(r.wid))}</small>` : ""}</td>` +
+      `<td class="n${r.short && !gone(r) ? " low" : ""}" data-c="8">${stock}${r.short && !gone(r) ? `<small>${+r.stock <= 0 ? "none" : "short " + num(r.qty - r.stock)}</small>` : ""}</td><td class="pk" data-c="9">${picked(r)}</td></tr>`);
+  });
+  $("tb").innerHTML = lines.join("");
+  // the counts on the buttons: this sheet
+  $("only").innerHTML = D.warehouses.length < 2 ? "" : [["all", "All items", s.rows.filter((r) => !gone(r)).length], ...D.warehouses.map((w) => [String(w.id), w.name + " items", s.rows.filter((r) => r.wid === w.id && !gone(r)).length])]
+    .map(([k, n, c]) => `<button data-only="${k}" class="${k === only ? "on" : ""}">${esc(n)} <small>(${c})</small></button>`).join("");
+  $("only").hidden = D.warehouses.length < 2;
+  const L = live(s);
+  $("c_in").textContent = `(${L.filter((r) => !r.short).length})`; $("c_out").textContent = `(${L.filter((r) => r.short).length})`;
+  document.querySelectorAll("#stk button").forEach((b) => b.classList.toggle("on", b.dataset.stk === stk));
+  const T = L.filter((r) => r.tracked), d = T.filter(done), yours = me && !me.admin && s.rows.some((r) => !gone(r) && !mine.has(r.wid)), pcs = (a) => a.reduce((t, r) => t + +r.qty, 0), no = T.filter((r) => r.short && !done(r)).length;
+  const by = pickedBy[s.pick];
+  $("sum").innerHTML = `<b>${esc(label(s))}</b> · ` + (T.length ? `${d.length} of ${T.length} ${yours ? "of your " : ""}items picked · ${num(pcs(d))} of ${num(pcs(T))} pcs` : "sent before picking started") +
+    (no ? ` · <span style="color:#a50e0e;font-weight:700">${no} not in stock</span>` : "") + (by ? ` · picked by ${esc(by)}` : "") + (!me ? ` · <span style="color:#174ea6">View only: Login to mark as picked</span>` : "");
+  const mineLeft = s.rows.filter((r) => canPick(r)), tick = mineLeft.filter((r) => ticked.has(tkey(r))), inStock = mineLeft.filter((r) => !r.short && vis(r));
+  $("mark").hidden = !me || !mine.size; $("undo").hidden = !me || ![...undoable].some((k) => k.startsWith(s.pick + "|"));
+  $("mark").disabled = saving || (!tick.length && !inStock.length);
+  $("mark").textContent = tick.length ? `✓ Mark ${tick.length} ticked as picked` : `✓ Mark all in stock as picked (${inStock.length})`;
+}
+function who() {
+  const login = "/login?next=" + encodeURIComponent(location.pathname);
+  $("who").innerHTML = me ? `<span>${esc(me.name)}</span>${me.admin ? '<button id="plat">Platform</button>' : ""}<button id="logout">Log out</button>`
+    : `<span class="vo">👁 View only</span><a class="login" href="${login}">Login</a>`;
+  $("vbar").hidden = !!me;
+  $("ttl").textContent = D ? "AEE picklist · " + D.name.toUpperCase() : "AEE picklist";
+}
+async function getJson(url) {
+  const r = await fetch(url, { cache: "no-store", headers: { "X-Auto": "1" } });
+  if (!r.ok) throw Object.assign(new Error(), { status: r.status });
+  return r.json();
 }
 async function load() {
-  if (busy) return;
+  if (busy || saving) return;
   busy = true;
   try {
     const res = await fetch(location.pathname.replace(/\/$/, "") + "/data", { cache: "no-store" });
-    if (res.status === 404) {
-      all = []; last = ""; draw(); $("none").hidden = true; $("old").hidden = true;
-      $("upd").className = "bad"; $("upd").textContent = "This link has stopped. Ask the office for the new one."; clearInterval(timer); return;
-    }
+    if (res.status === 404) { $("upd").className = "st bad"; $("upd").textContent = "This link has stopped. Ask the office for the new one."; D = null; $("tb").innerHTML = ""; $("ol").innerHTML = ""; clearInterval(timer); return; }
     if (!res.ok) throw new Error();
-    const text = await res.text(), d = JSON.parse(text);
-    if (text !== last) {           // redrawn only when something changed: the scroll stays
-      const nextDay = today !== "" && today !== d.today && dayNow === today;      // past midnight: on to the new today
-      last = text; all = d.rows; today = d.today;
-      document.body.className = d.default ? "office" : "godown"; $("t").textContent = document.title = "AEE picklist · " + d.name.toUpperCase();
-      days(nextDay); draw();
+    const text = await res.text();
+    // logged in: which warehouses are theirs, what they may undo (the warehouse page's own data)
+    let w = null;
+    if (me) { try { w = await getJson("/warehouse/data"); } catch (e) { if (e.status === 401) me = null; } }
+    const key = text + JSON.stringify(w && [w.warehouses, w.rows.map((r) => [r.pick, r.wid, r.undo, r.by])]);
+    if (key !== last) {
+      const d = JSON.parse(text), newDay = today && today !== d.today && from === today && to === today;
+      last = key; D = d;
+      if (!today || newDay) { from = to = d.today; }
+      today = d.today;
+      mine = new Set(w ? w.warehouses.map((x) => x.id) : []); undoable = new Set(); pickedBy = {};
+      for (const r of w ? w.rows : []) { if (r.undo) undoable.add(`${r.pick}|${r.wid}`); if (r.by) pickedBy[r.pick] = r.by; }
+      group();
+      draw();
     }
-    $("upd").className = ""; $("upd").textContent = `Updated ${clock()} · updates by itself`;
-  } catch (e) { $("upd").className = "bad"; $("upd").textContent = "No connection: this may be old. Trying again…"; }
+    $("upd").className = "st"; $("upd").textContent = `Updated ${clock()} · updates by itself`;
+  } catch { $("upd").className = "st bad"; $("upd").textContent = "No connection: this may be old. Trying again…"; }
   finally { busy = false; }
 }
+async function whoAmI() {
+  try {
+    const m = await getJson("/auth/me");
+    if (m.auth === false) me = { name: "No login (test)", admin: true };
+    else if (m.stage === "ok" && (m.role === "warehouse" || m.role === "admin")) me = { name: m.full_name || m.username, admin: m.role === "admin" };
+  } catch { me = null; }
+}
+async function post(url, body) {
+  const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(typeof d.detail === "string" ? d.detail : "It did not work. Try again.");
+  return d;
+}
+async function act(fn) {
+  saving = true; draw();
+  try { await fn(); } catch (e) { toast(e.message || "No connection: check whether it is marked, then try again.", true); }
+  finally { saving = false; last = ""; await load(); draw(); }
+}
+$("mark").onclick = () => {
+  const s = sheets.find((x) => x.pick === cur), q = $("q").value.trim();
+  const left = s.rows.filter(canPick), t = left.filter((r) => ticked.has(tkey(r)));
+  const list = t.length ? t : left.filter((r) => !r.short && !document.querySelector(`tr[data-r="${s.rows.indexOf(r)}"]`).classList.contains("hide"));
+  if (!list.length) return;
+  if (!confirm(`Mark as picked: ${label(s)}\n${s.client}\n\n${list.length} item${list.length === 1 ? "" : "s"} · ${num(list.reduce((a, r) => a + +r.left, 0))} pcs${q ? "\n(only the rows found by the search)" : ""}`)) return;
+  act(async () => {
+    const byWh = new Map();                     // one call per warehouse; a SKU twice (two prices) is one item to pick
+    for (const r of list) { if (!byWh.has(r.wid)) byWh.set(r.wid, new Map()); byWh.get(r.wid).set(r.sku.toUpperCase(), { sku: r.sku, left: r.left }); }
+    for (const [wid, items] of byWh) await post("/warehouse/picked", { pick: s.pick, warehouse: wid, items: [...items.values()] });
+    for (const r of list) ticked.delete(tkey(r));
+    toast(`✓ ${label(s)}: ${list.length} item${list.length === 1 ? "" : "s"} marked as picked`);
+  });
+};
+$("undo").onclick = () => {
+  const s = sheets.find((x) => x.pick === cur);
+  if (!confirm(`Undo the last "picked" of ${label(s)}?`)) return;
+  act(async () => { for (const k of undoable) if (k.startsWith(s.pick + "|")) await post("/warehouse/undo", { pick: s.pick, warehouse: +k.split("|")[1] }); toast("Undone: back to pick"); });
+};
+document.addEventListener("click", async (e) => {
+  const b = e.target.closest("button");
+  const td = e.target.closest("td[data-c]");
+  if (td && !b) { document.querySelectorAll("td.sel").forEach((x) => x.classList.remove("sel")); td.classList.add("sel");
+    $("ref").textContent = String.fromCharCode(65 + +td.dataset.c) + td.parentElement.querySelector(".rn").textContent; $("val").textContent = td.textContent; }
+  if (!b) return;
+  if (b.dataset.o) { const fromSide = !!b.closest("aside"); cur = +b.dataset.o; draw(); document.querySelector(".grid").scrollTop = 0; if (innerWidth <= 800 && fromSide) document.body.classList.add("noside"); return; }
+  if (b.dataset.r) { [from, to] = rangeOf(b.dataset.r); draw(); return; }
+  if (b.dataset.only) { only = b.dataset.only; draw(); return; }
+  if (b.dataset.stk) { stk = b.dataset.stk; draw(); return; }
+  if (b.id === "logout") { try { await fetch("/auth/logout", { method: "POST" }); } finally { me = null; mine = new Set(); ticked.clear(); last = ""; load(); } return; }
+  if (b.id === "plat") location.href = "/";
+});
+document.addEventListener("change", (e) => {
+  if (e.target.id === "selall") { const s = sheets.find((x) => x.pick === cur);
+    for (const r of s.rows) if (canPick(r) && !r.short && !document.querySelector(`tr[data-r="${s.rows.indexOf(r)}"]`).classList.contains("hide")) { if (e.target.checked) ticked.add(tkey(r)); else ticked.delete(tkey(r)); }
+    draw(); return; }
+  const k = e.target.dataset.tick; if (k) { if (e.target.checked) ticked.add(k); else ticked.delete(k); draw(); }
+});
+$("from").onchange = () => { from = $("from").value || today; if (to < from) to = from; draw(); };
+$("to").onchange = () => { to = $("to").value || today; if (to < from) from = to; draw(); };
+$("q").oninput = () => { const q = $("q").value.trim().toLowerCase(); const s = sheets.find((x) => inRange(x) && hit(x, q)); if (q && s && !hit(sheets.find((x) => x.pick === cur) || { rows: [] }, q)) cur = s.pick; draw(); };
+$("show").onchange = draw;
+$("sideb").onclick = () => document.body.classList.toggle("noside");
+$("print").onclick = () => print();
+if (innerWidth <= 800) document.body.classList.add("noside");
 const timer = setInterval(() => { if (!document.hidden) load(); }, 20000);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) load(); });
-$("f").addEventListener("input", draw);
-$("day").addEventListener("change", () => { dayNow = $("day").value; $("f").value = ""; draw(); });
-const step = (n) => { dayNow = dayList[dayList.indexOf(dayNow) + n] || dayNow; $("day").value = dayNow; draw(); };
-$("dprev").addEventListener("click", () => step(1)); $("dnext").addEventListener("click", () => step(-1));
-$("oldb").addEventListener("click", () => { dayNow = $("day").value = "old"; draw(); });
-function printHead() {
-  const n = new Date(), q = $("f").value.trim();
-  $("phead").textContent = `${$("t").textContent} · ${q ? "search: " + q : dayNow === "all" ? "last 30 days" : dayNow === "old" ? "earlier, not picked" : dayText(dayNow)} · ${shown.length} item${shown.length === 1 ? "" : "s"} · printed ${d2(n.getDate())}/${d2(n.getMonth() + 1)}/${n.getFullYear()} ${clock()}`;
-}
-addEventListener("beforeprint", printHead);
-$("pr").addEventListener("click", () => {
-  if (!shown.length) return;
-  if (!$("f").value.trim() && dayNow === "all" && shown.length > 40 &&
-      !confirm(`Print all ${shown.length} items of the last 30 days?\n\nTo print less: press Cancel, then choose a day or type an order number.`)) return;
-  printHead(); window.print();
-});
-head(); load();
+whoAmI().then(load);
 </script></body></html>
