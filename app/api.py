@@ -389,11 +389,9 @@ def warehouse_undo(body: PickedIn, request: Request) -> dict:
 @app.get("/live-picklist/{token}", include_in_schema=False)
 def live_picklist_page(token: str):
     """No login. One link only: an old Office / Godown link goes on to the one link of every warehouse."""
-    from app.picklist_link import share_path, warehouse_of
+    from app.picklist_link import old_link, share_path
     with connect() as conn:
-        w = warehouse_of(conn, token)
-        to = share_path(conn) if w else ""
-        conn.commit()
+        to = share_path(conn) if old_link(conn, token) else ""
     if to:
         return RedirectResponse(to, status_code=302, headers=PUBLIC_HEADERS)
     return FileResponse(STATIC_DIR / "live-picklist.html", headers=PUBLIC_HEADERS)
@@ -401,10 +399,10 @@ def live_picklist_page(token: str):
 
 @app.get("/live-picklist/{token}/data", include_in_schema=False)
 def live_picklist_data(token: str, response: Response) -> dict:
-    from app.picklist_link import IST, is_share, links, rows, start_day, warehouse_of
+    from app.picklist_link import IST, is_share, links, old_link, rows, start_day
     response.headers.update(PUBLIC_HEADERS)
     with connect() as conn:
-        if not is_share(conn, token) and not warehouse_of(conn, token):
+        if not is_share(conn, token) and not old_link(conn, token):
             raise HTTPException(status_code=404, detail="This link has stopped.", headers=PUBLIC_HEADERS)
         whs = [{k: w[k] for k in ("id", "name", "codes", "default")} for w in links(conn)]
         start = start_day(conn)

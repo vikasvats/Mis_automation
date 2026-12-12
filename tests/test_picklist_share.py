@@ -40,10 +40,25 @@ def test_the_link_starts_on_its_start_day(db, client, monkeypatch):
 
 
 def test_a_new_link_stops_the_old_one(db, client):
-    old = share(db)
+    old, office = share(db), path(db, "office")
     pl.new_share(db, "boss")
     assert share(db) != old
     assert client.get(old + "/data").status_code == 404 and client.get(share(db) + "/data").status_code == 200
+    # the old Office / Godown links stop too: they must not lead to the new address
+    assert client.get(office, follow_redirects=False).status_code == 200 and client.get(office + "/data").status_code == 404
+
+
+def test_a_closed_warehouses_old_link_goes_to_the_one_link(db, client):
+    old = path(db, "godown")
+    db.execute("UPDATE warehouses SET is_active = false WHERE id = %s", (wid(db, "godown"),))
+    db.commit()
+    try:
+        r = client.get(old, follow_redirects=False)
+        assert r.status_code == 302 and r.headers["location"] == share(db)
+        assert client.get(old + "/data").json()["all"]
+    finally:
+        db.execute("UPDATE warehouses SET is_active = true")
+        db.commit()
 
 
 def test_only_an_admin_makes_a_new_link(db, client, monkeypatch):

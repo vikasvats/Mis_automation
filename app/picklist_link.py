@@ -56,7 +56,8 @@ def share_path(conn) -> str:
 
 
 def new_share(conn, by: str) -> None:
-    """A new address for the one link; the old one stops at once."""
+    """A new address for the one link; the old one stops at once, and so do the old Office / Godown links."""
+    conn.execute("UPDATE warehouses SET token = replace(gen_random_uuid()::text, '-', '')")
     conn.execute("""INSERT INTO picklist_share (id, token, changed_by) VALUES (1, replace(gen_random_uuid()::text, '-', ''), %s)
                     ON CONFLICT (id) DO UPDATE SET token = EXCLUDED.token, changed_at = now(), changed_by = EXCLUDED.changed_by""", (by,))
     conn.commit()
@@ -71,6 +72,15 @@ def is_share(conn, token: str) -> bool:
     if not TOKEN.match(token):
         return False
     ok = conn.execute("SELECT 1 FROM picklist_share WHERE token = %s", (token,)).fetchone() is not None
+    conn.commit()
+    return ok
+
+
+def old_link(conn, token: str) -> bool:
+    """An Office / Godown link sent before there was one link (also of a closed warehouse): it goes on to the one link."""
+    if not TOKEN.match(token):
+        return False
+    ok = conn.execute("SELECT 1 FROM warehouses WHERE token = %s", (token,)).fetchone() is not None
     conn.commit()
     return ok
 

@@ -19,7 +19,7 @@ button.ok{background:#188038;border-color:#188038;color:#fff;font-weight:700}but
 .main{flex:1;display:flex;min-height:0}.work{flex:1;display:flex;flex-direction:column;min-width:0}
 aside{width:290px;flex:none;border-right:1px solid #e0e0e0;background:#fafafa;display:flex;flex-direction:column;min-height:0}
 aside .rg{padding:10px;border-bottom:1px solid #e0e0e0;background:#fff}
-aside .qb{display:grid;grid-template-columns:repeat(4,1fr);gap:4px;margin-bottom:8px}aside .qb button{padding:4px 2px;min-height:30px;font-size:12px}aside .qb button.on{background:#188038;border-color:#188038;color:#fff;font-weight:700}
+aside .qb{display:grid;grid-template-columns:repeat(4,1fr);gap:4px;margin-bottom:8px}aside .qb button{padding:4px 2px;min-height:30px;font-size:12px}aside .qb button:disabled{opacity:.4;cursor:default}aside .qb button.on{background:#188038;border-color:#188038;color:#fff;font-weight:700}
 aside .dt{display:flex;gap:6px;align-items:center}aside .dt input{flex:1;min-width:0;border:1px solid #c7c7c7;border-radius:6px;padding:4px 6px;min-height:30px}
 aside .cnt{padding:7px 10px;font-size:12px;color:#5f6368;border-bottom:1px solid #e0e0e0;display:flex;gap:10px}aside .cnt b{color:#202124}
 aside .ol{flex:1;overflow:auto}
@@ -48,7 +48,7 @@ tr.chg td:not(.rn){background:#fff2cc}tr.back td.pk{color:#a50e0e;font-weight:70
 tr.gone td:not(.rn){color:#9aa0a6;background:#f5f5f5;text-decoration:line-through}tr.gone td.pk{text-decoration:none;color:#c5221f}
 tr.other td:not(.rn){color:#9aa0a6;background:#fafafa}
 td.sel{outline:2px solid #1a73e8;outline-offset:-2px}tr.hide{display:none}
-.empty{padding:40px 20px;color:#5f6368;font-size:15px}
+.empty{padding:40px 20px;color:#5f6368;font-size:15px;max-width:none;white-space:normal}
 .tabs{display:flex;align-items:stretch;gap:2px;border-top:1px solid #e0e0e0;background:#f1f3f4;padding:0 6px;overflow-x:auto;min-height:38px}
 .tab{border:0;border-radius:0;background:transparent;padding:6px 14px;min-height:0;white-space:nowrap;color:#3c4043;display:flex;gap:6px;align-items:center;border-bottom:3px solid transparent}
 .tab.on{background:#fff;color:#188038;font-weight:700;border-bottom-color:#188038}
@@ -139,7 +139,12 @@ function side() {
     return h + `<button class="o ${s.pick === cur ? "on" : ""}" data-o="${s.pick}"><div class="l1"><span class="dot ${x === "done" ? "g" : x === "part" ? "w" : x === "n" ? "n" : ""}"></span>${esc(label(s))}<small>${hm(s.at)}</small></div>
       <div class="l2">${esc(s.client)}</div><div class="l3"><span class="mini"><i style="width:${l.length ? 100 * d / l.length : 0}%"></i></span>${x === "done" ? "✓ Picked" : x === "n" ? "sent before picking started" : `${d} of ${l.length} picked`} · ${l.length} item${l.length === 1 ? "" : "s"}${sh ? ` · <b style="color:#a50e0e">${sh} not in stock</b>` : ""}</div></button>`;
   }).join("") || `<div class="none">${q ? "No order found on these days." : from === to ? `No orders on ${dmy(from)}.` : "No orders on these days."}</div>`;
-  document.querySelectorAll("aside .qb button").forEach((b) => b.classList.toggle("on", rangeOf(b.dataset.r).join() === [from, to].join()));
+  // a button whose days are the same as an earlier one's (the link started recently) is greyed out; only one is lit
+  const seen = new Set(); let lit = false;
+  document.querySelectorAll("aside .qb button").forEach((b) => {
+    const r = rangeOf(b.dataset.r).join(), dup = seen.has(r), on = !dup && !lit && r === [from, to].join();
+    seen.add(r); lit ||= on; b.disabled = dup; b.title = dup ? `The link starts on ${dmy(first())}` : ""; b.classList.toggle("on", on);
+  });
   $("from").value = from; $("to").value = to; $("from").min = $("to").min = first(); $("from").max = $("to").max = today;
   return list;
 }
