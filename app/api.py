@@ -12,7 +12,7 @@ from uuid import UUID
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, RedirectResponse
 from pydantic import BaseModel, Field
 
 from app.db import DatabaseNotConfigured, connect
@@ -387,26 +387,29 @@ def warehouse_undo(body: PickedIn, request: Request) -> dict:
 
 
 @app.get("/live-picklist/{token}", include_in_schema=False)
-def live_picklist_page(token: str) -> FileResponse:
-    """No login. The page itself has no data; a wrong address is told so when it asks for the data."""
+def live_picklist_page(token: str):
+    """No login. One link only: an old Office / Godown link goes on to the one link of every warehouse."""
+    from app.picklist_link import share_path, warehouse_of
+    with connect() as conn:
+        w = warehouse_of(conn, token)
+        to = share_path(conn) if w else ""
+        conn.commit()
+    if to:
+        return RedirectResponse(to, status_code=302, headers=PUBLIC_HEADERS)
     return FileResponse(STATIC_DIR / "live-picklist.html", headers=PUBLIC_HEADERS)
 
 
 @app.get("/live-picklist/{token}/data", include_in_schema=False)
 def live_picklist_data(token: str, response: Response) -> dict:
-    from app.picklist_link import IST, is_share, links, rows, warehouse_of
+    from app.picklist_link import IST, is_share, links, rows, start_day, warehouse_of
     response.headers.update(PUBLIC_HEADERS)
     with connect() as conn:
-        if is_share(conn, token):          # the one link of every warehouse
-            whs = [{k: w[k] for k in ("id", "name", "codes", "default")} for w in links(conn)]
-            return {"name": "All orders", "all": True, "default": True, "warehouses": whs,
-                    "today": datetime.now(IST).date().isoformat(), "rows": rows(conn, None)}
-        w = warehouse_of(conn, token)
-        if not w:
+        if not is_share(conn, token) and not warehouse_of(conn, token):
             raise HTTPException(status_code=404, detail="This link has stopped.", headers=PUBLIC_HEADERS)
-        return {"name": w["name"], "all": False, "default": w["is_default"], "today": datetime.now(IST).date().isoformat(),
-                "warehouses": [{"id": w["id"], "name": w["name"], "codes": w["codes"], "default": w["is_default"]}],
-                "rows": rows(conn, w["id"])}
+        whs = [{k: w[k] for k in ("id", "name", "codes", "default")} for w in links(conn)]
+        start = start_day(conn)
+        return {"name": "All orders", "all": True, "default": True, "warehouses": whs, "start": start.isoformat(),
+                "today": datetime.now(IST).date().isoformat(), "rows": rows(conn, None)}
 
 
 @app.get("/picklist")

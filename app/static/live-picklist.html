@@ -120,7 +120,10 @@ function stateOf(s) {
 }
 const inRange = (s) => s.date >= from && s.date <= to;
 const dayName = (d) => (d === today ? "Today" : d === shift(today, -1) ? "Yesterday" : new Date(d + "T12:00:00Z").toLocaleDateString("en-GB", { weekday: "short", timeZone: "UTC" })) + " · " + dmy(d);
-const rangeOf = (k) => (k === "today" ? [today, today] : k === "yday" ? [shift(today, -1), shift(today, -1)] : [shift(today, 1 - +k), today]);
+// the link starts on its start day (D.start): nothing before it is shown, and no date can go before it
+const first = () => { const a = shift(today, -30); return D && D.start > a ? D.start : a; };
+const atLeast = (d) => (d < first() ? first() : d);
+const rangeOf = (k) => (k === "today" ? [today, today] : k === "yday" ? [shift(today, -1), shift(today, -1)].map(atLeast) : [atLeast(shift(today, 1 - +k)), today]);
 const hit = (s, q) => !q || `${s.order} ${s.client} ${s.po} ${s.rows.map((r) => `${r.sku} ${r.part} ${r.cust} ${r.repl}`).join(" ")}`.toLowerCase().includes(q);
 const label = (s) => s.order + (s.nth > 1 ? ` (${s.nth})` : "");
 
@@ -137,7 +140,7 @@ function side() {
       <div class="l2">${esc(s.client)}</div><div class="l3"><span class="mini"><i style="width:${l.length ? 100 * d / l.length : 0}%"></i></span>${x === "done" ? "✓ Picked" : x === "n" ? "sent before picking started" : `${d} of ${l.length} picked`} · ${l.length} item${l.length === 1 ? "" : "s"}${sh ? ` · <b style="color:#a50e0e">${sh} not in stock</b>` : ""}</div></button>`;
   }).join("") || `<div class="none">${q ? "No order found on these days." : from === to ? `No orders on ${dmy(from)}.` : "No orders on these days."}</div>`;
   document.querySelectorAll("aside .qb button").forEach((b) => b.classList.toggle("on", rangeOf(b.dataset.r).join() === [from, to].join()));
-  $("from").value = from; $("to").value = to; $("from").min = $("to").min = shift(today, -30); $("from").max = $("to").max = today;
+  $("from").value = from; $("to").value = to; $("from").min = $("to").min = first(); $("from").max = $("to").max = today;
   return list;
 }
 function tabs(list) {
@@ -292,8 +295,8 @@ document.addEventListener("change", (e) => {
     draw(); return; }
   const k = e.target.dataset.tick; if (k) { if (e.target.checked) ticked.add(k); else ticked.delete(k); draw(); }
 });
-$("from").onchange = () => { from = $("from").value || today; if (to < from) to = from; draw(); };
-$("to").onchange = () => { to = $("to").value || today; if (to < from) from = to; draw(); };
+$("from").onchange = () => { from = atLeast($("from").value || today); if (to < from) to = from; draw(); };
+$("to").onchange = () => { to = atLeast($("to").value || today); if (to < from) from = to; draw(); };
 $("q").oninput = () => { const q = $("q").value.trim().toLowerCase(); const s = sheets.find((x) => inRange(x) && hit(x, q)); if (q && s && !hit(sheets.find((x) => x.pick === cur) || { rows: [] }, q)) cur = s.pick; draw(); };
 $("show").onchange = draw;
 $("sideb").onclick = () => document.body.classList.toggle("noside");

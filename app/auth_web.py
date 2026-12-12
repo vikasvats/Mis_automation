@@ -23,7 +23,7 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Resp
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
-from app import auth, warehouse
+from app import auth, picklist_link, warehouse
 from app.config import get_settings
 from app.picklist_link import PUBLIC_PATH
 
@@ -329,7 +329,7 @@ def install(app: FastAPI) -> None:
         with _connect() as conn:
             mine = warehouse.assigned(conn)
             return {"users": [{**u, "warehouses": mine.get(u["id"], [])} for u in auth.list_users(conn, q[:60])],
-                    "warehouses": warehouse.listing(conn)}
+                    "warehouses": warehouse.listing(conn), "share": picklist_link.share_path(conn)}
 
     @app.post("/admin/users")
     def admin_add_user(body: NewUserIn, request: Request) -> dict:

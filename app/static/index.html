@@ -1222,14 +1222,15 @@
     </table></div>
     <div class="panel">
       <div class="panel-head"><h2>Warehouses</h2>
-        <div class="legend">An item goes to the warehouse whose code is in its Location. Items with no code go to Office. Each warehouse has its own picklist link and staff.</div></div>
+        <div class="legend">An item goes to the warehouse whose code is in its Location. Items with no code go to Office. Each warehouse has its own staff. ONE picklist link shows every warehouse (Office / Godown buttons on it).</div></div>
       <div class="bar" style="margin:6px 0 10px">
         <input id="wh_name" class="po-in" style="max-width:240px" autocomplete="off" placeholder="Warehouse name">
         <input id="wh_codes" class="po-in" style="max-width:260px" autocomplete="off" placeholder="Location codes, e.g. RP, RG">
         <button id="wh_add" class="primary">Add warehouse</button>
       </div>
       <div id="wh_msg" class="msg" hidden></div>
-      <div class="card"><table><thead><tr><th>Warehouse</th><th>Location codes</th><th>Products there</th><th>Staff</th><th>Picklist link</th><th></th></tr></thead><tbody id="wh_rows"></tbody></table></div>
+      <div class="card"><table><thead><tr><th>Warehouse</th><th>Location codes</th><th>Products there</th><th>Staff</th><th></th></tr></thead><tbody id="wh_rows"></tbody></table></div>
+      <div class="card" style="margin-top:8px"><table><tbody id="wh_linkrows"></tbody></table></div>
     </div>
     <div class="panel">
       <div class="panel-head"><h2>History</h2>
@@ -6141,16 +6142,21 @@ let waUrl = "", waGroups = {}, pickLinks = [], pickAll = "", waUpdates = {};
 async function loadPickLinks() {
   try { const d = await api("/picklist/links"); pickLinks = d.warehouses; pickAll = d.all || ""; } catch { return; }
   $("pk_links").hidden = !pickAll;
-  $("pk_linkrows").innerHTML = `<tr><td><b>All orders</b><div class="hint">office + godown, one link</div></td>
+  $("pk_linkrows").innerHTML = linkRow();
+}
+// the ONE live picklist link (every warehouse): on Picklist → Live picklist links and in Users → Warehouses
+const linkRow = () => `<tr><td><b>Picklist link · all orders</b><div class="hint">one link for office + godown + every new warehouse</div></td>
     <td style="white-space:normal"><button data-plink="open" data-id="all">Open</button> <button data-plink="copy" data-id="all">Copy link</button>
     <button data-plink="wa" data-id="all">📲 Send on WhatsApp</button>${me.role === "admin" || me.auth === false ? ` <button data-plink="renew" data-id="all" title="Stops this link and makes a new one">New link</button>` : ""}</td></tr>`;
-}
-$("pk_linkrows").addEventListener("click", async (e) => {
+function renderWhLink() { $("wh_linkrows").innerHTML = pickAll ? linkRow() : ""; }
+$("wh_linkrows").addEventListener("click", (e) => plinkClick(e, "wh_msg"));
+$("pk_linkrows").addEventListener("click", (e) => plinkClick(e, "pk_linkmsg"));
+async function plinkClick(e, msgId) {
   const b = e.target.closest("button[data-plink]");
   if (!b) return;
   const w = b.dataset.id === "all" ? { name: "All orders", path: pickAll, group: "office" } : pickLinks.find((x) => String(x.id) === b.dataset.id);
   if (!w) return;
-  const url = location.origin + w.path, say = (t, c) => showMsg("pk_linkmsg", t, c), name = w.name;
+  const url = location.origin + w.path, say = (t, c) => showMsg(msgId, t, c), name = w.name;
   if (b.dataset.plink === "renew") {
     if (!confirm("Make a new link for all orders?\n\nThe old link stops at once: send the new one to the groups.")) return;
     try { pickAll = (await api("/admin/picklist-share/new-link", { method: "POST" })).all; say("✓ New link made. The old one has stopped: send the new one to the groups.", "ok"); }
@@ -6163,7 +6169,7 @@ $("pk_linkrows").addEventListener("click", async (e) => {
     if (!Object.keys(waGroups).length) { try { waGroups = (await api("/picklist/options")).wa_groups || {}; } catch { /* wa.me below */ } }
     say(esc(await openWa(w.group, `*AEE PICKLIST · ${name.toUpperCase()}*\nAlways the latest list. Open:\n${url}`, name)), "ok");
   }
-});
+}
 // after a save that changed rows of today: one short message for each group it concerns, instead of the whole list again
 function makeUpdates(forOrder, customer, r, sent) {
   waUpdates = {};
@@ -6552,7 +6558,7 @@ async function loadUsers() {
   try {
     const d = await api(`/admin/users?q=${encodeURIComponent($("us_q").value.trim())}`);
     if (my !== usSeq) return;
-    usList = d.users; whList = d.warehouses; renderUsers(); renderWhs();
+    usList = d.users; whList = d.warehouses; pickAll = d.share || pickAll; renderUsers(); renderWhs();
   } catch (e) { if (my === usSeq) $("us_rows").innerHTML = `<tr><td colspan="8" class="hint">${esc(e.message)}</td></tr>`; }
 }
 // ---------- Warehouses: an admin makes them and ticks who works there ----------
@@ -6562,10 +6568,10 @@ function renderWhs() {
   const ticked = [...document.querySelectorAll("#us_new_wh input:checked")].map((x) => +x.value);
   $("us_new_wh").innerHTML = whChips("", ticked);
   $("us_new_wh").hidden = $("us_new_role").value !== "warehouse";
+  renderWhLink();
   $("wh_rows").innerHTML = whList.map((w) => `<tr${w.active ? "" : ' style="opacity:.55"'}><td><b>${esc(w.name)}</b>${w.active ? "" : ' <span class="chip grey">Closed</span>'}</td>
     <td>${w.is_default ? '<span class="hint">everything else</span>' : esc(w.codes.join(", "))}</td><td>${num(w.products)}</td>
     <td>${w.staff.length ? esc(w.staff.join(", ")) : '<span class="hint">nobody yet</span>'}</td>
-    <td>${w.active ? `<button data-wh="copy" data-id="${w.id}">Copy link</button> <button data-wh="link" data-id="${w.id}" title="Stops the old link and makes a new one">New link</button>` : ""}</td>
     <td><button data-wh="name" data-id="${w.id}">Rename</button>${w.is_default ? "" : ` <button data-wh="codes" data-id="${w.id}">Change codes</button> <button data-wh="${w.active ? "off" : "on"}" data-id="${w.id}"${w.active ? ' class="x"' : ""}>${w.active ? "Close" : "Open again"}</button>`}</td></tr>`).join("");
 }
 $("us_new_role").addEventListener("change", renderWhs);
@@ -6583,11 +6589,9 @@ $("wh_rows").addEventListener("click", async (e) => {
   const b = e.target.closest("button[data-wh]"), w = b && whList.find((x) => String(x.id) === b.dataset.id);
   if (!w) return;
   const url = `/admin/warehouses/${w.id}`;
-  if (b.dataset.wh === "copy") { const u = location.origin + w.path; showMsg("wh_msg", (await copyText(u)) ? `✓ ${esc(w.name)} link copied.` : `Copy it here: ${esc(u)}`, "ok"); }
-  else if (b.dataset.wh === "link") { if (confirm(`Make a new link for ${w.name}?\n\nThe old link stops at once: send the new one to the group.`)) whDo(url + "/new-link", {}, `✓ New link for ${esc(w.name)}. The old one has stopped: send the new one to the group.`); }
-  else if (b.dataset.wh === "name") { const n = prompt("Warehouse name:", w.name); if (n !== null && n.trim() !== w.name) whDo(url, { name: n }, "✓ Renamed."); }
+  if (b.dataset.wh === "name") { const n = prompt("Warehouse name:", w.name); if (n !== null && n.trim() !== w.name) whDo(url, { name: n }, "✓ Renamed."); }
   else if (b.dataset.wh === "codes") { const c = prompt(`Location codes of ${w.name} (separate with a comma):`, w.codes.join(", ")); if (c !== null) whDo(url, { codes: c }, "✓ Codes changed: its items moved at once."); }
-  else if (b.dataset.wh === "off") { if (confirm(`Close ${w.name}?\n\nIts link stops and its items go to Office.`)) whDo(url, { active: false }, `✓ ${esc(w.name)} closed.`); }
+  else if (b.dataset.wh === "off") { if (confirm(`Close ${w.name}?\n\nIts items go to Office.`)) whDo(url, { active: false }, `✓ ${esc(w.name)} closed.`); }
   else whDo(url, { active: true }, `✓ ${esc(w.name)} open again.`);
 });
 function renderUsers() {

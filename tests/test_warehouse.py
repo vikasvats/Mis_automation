@@ -193,9 +193,7 @@ def test_old_picklists_are_not_asked_for(db):
     start = min(w["created_at"] for w in pl.warehouses(db)).astimezone(pl.IST).date()
     add(db, "AEE/ORD/9", [item("AE1", 6, "BH-1")], day=start - timedelta(days=1), at=datetime.now(pl.IST) - timedelta(days=1))
     assert wh.dashboard(db, ADMIN)["rows"] == []
-    if TODAY - start < timedelta(days=29):
-        r = pl.rows(db, wid(db, "godown"))[0]
-        assert r["left"] == 0 and not r["tracked"]
+    assert pl.rows(db, None) == []          # the link starts on the start day: older picklists are not shown
 
 
 def test_admin_makes_a_warehouse(db):

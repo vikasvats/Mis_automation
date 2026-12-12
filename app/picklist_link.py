@@ -62,6 +62,11 @@ def new_share(conn, by: str) -> None:
     conn.commit()
 
 
+def start_day(conn) -> date:
+    """The first day of the live link: when the first warehouse was made (2026-12-12 on the VPS)."""
+    return min(w["created_at"] for w in warehouses(conn, inactive=True)).astimezone(IST).date()
+
+
 def is_share(conn, token: str) -> bool:
     if not TOKEN.match(token):
         return False
@@ -151,10 +156,10 @@ def rows(conn, wid: int, today: date | None = None) -> list[dict[str, Any]]:
 def _rows(conn, wid: int | None, today: date) -> list[dict[str, Any]]:
     """One row per item of the picklists of the last 30 days (wid None = of every warehouse). No commit in here."""
     whs = warehouses(conn)
-    # older picklists were sent before the warehouses marked anything: not asked for
-    start = min(w["created_at"] for w in warehouses(conn, inactive=True)).astimezone(IST).date()
+    # the link starts on the day the warehouses began marking: older picklists are not shown at all (nothing is deleted)
+    start = start_day(conn)
     picks = conn.execute("""SELECT *, coalesce(sent_at, created_at) AS at FROM picklists WHERE status = 'sent'
-                            AND pick_date >= %s""", (today - timedelta(days=DAYS),)).fetchall()
+                            AND pick_date >= %s""", (max(today - timedelta(days=DAYS), start),)).fetchall()
     skus = sorted({str(it.get("sku", "")).upper() for p in picks for it in p["items"] or []})
     prods = {r["key"]: r for r in conn.execute(
         """SELECT DISTINCT ON (upper(sku)) upper(sku) AS key, part_number, description, extra FROM products

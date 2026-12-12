@@ -67,7 +67,8 @@ def test_location_follows_the_product_list(db):
     assert (r["location"], r["make"], r["part"], r["description"]) == ("NG-1", "ITR", "P", "Thing")
 
 
-def test_only_saved_picklists_of_30_days(db):
+def test_only_saved_picklists_of_30_days(db, monkeypatch):
+    monkeypatch.setattr(pl, "start_day", lambda conn: TODAY - timedelta(days=400))     # the start day is long ago
     add(db, "AEE/ORD/1", [item("AE1", 1, "")], day=TODAY - timedelta(days=30))
     add(db, "AEE/ORD/2", [item("AE2", 1, "")], day=TODAY - timedelta(days=31))
     add(db, "AEE/ORD/3", [item("AE3", 1, "")], status="failed")
@@ -101,7 +102,7 @@ def test_opens_without_login_and_nothing_else_does(db, client):
     url = path(db, "office")
     assert client.get(url).status_code == 200
     r = client.get(url + "/data")
-    assert r.status_code == 200 and r.json()["name"] == "Office" and r.json()["rows"][0]["sku"] == "AE1"
+    assert r.status_code == 200 and r.json()["name"] == "All orders" and r.json()["rows"][0]["sku"] == "AE1"
     assert r.headers["cache-control"] == "no-store" and "noindex" in r.headers["x-robots-tag"]
     assert client.get("/live-picklist/" + "0" * 32 + "/data").status_code == 404
     for p in ("/live-picklist/x/data", url + "/../../orders", url + "/data/x", "/picklist/links", "/orders"):
@@ -116,7 +117,7 @@ def test_new_link_stops_the_old_one(db, client):
     new = path(db, "godown")
     assert new != old and pl.PUBLIC_PATH.match(new)
     assert client.get(old + "/data").status_code == 404 and client.get(new + "/data").status_code == 200
-    assert client.get(other + "/data").json()["name"] == "Office"
+    assert client.get(other + "/data").json()["name"] == "All orders"
 
 
 def out(db, row, sku, qty, po="PO-9", party="CLIENT <b>", day=TODAY):

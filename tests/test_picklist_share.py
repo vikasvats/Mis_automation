@@ -1,5 +1,6 @@
 """The ONE live picklist link of every warehouse (2026-12-12): all orders as sheets, customer part no., stock, short items."""
 import json
+from datetime import datetime
 
 from app import auth
 from app import picklist_link as pl
@@ -20,8 +21,22 @@ def test_one_link_shows_every_warehouse_without_login(db, client):
     assert {(x["sku"], x["wid"]) for x in d["rows"]} == {("AE1", wid(db, "office")), ("AE2", wid(db, "godown"))}
     assert "777" not in json.dumps(d) and "price" not in json.dumps(d)
     assert client.get(share(db), follow_redirects=False).status_code == 200            # the page itself
-    one = client.get(path(db, "godown") + "/data").json()                               # a warehouse's own link still works
-    assert not one["all"] and [x["sku"] for x in one["rows"]] == ["AE2"] and len(one["warehouses"]) == 1
+    # one link only: an old Office / Godown link goes on to the one link and shows everything
+    r = client.get(path(db, "godown"), follow_redirects=False)
+    assert r.status_code == 302 and r.headers["location"] == share(db) and r.headers["cache-control"] == "no-store"
+    one = client.get(path(db, "godown") + "/data").json()
+    assert one["all"] and {x["sku"] for x in one["rows"]} == {"AE1", "AE2"} and len(one["warehouses"]) == 2
+
+
+def test_the_link_starts_on_its_start_day(db, client, monkeypatch):
+    from datetime import timedelta
+    start = datetime.now(pl.IST).date() - timedelta(days=2)
+    monkeypatch.setattr(pl, "start_day", lambda conn: start)
+    add(db, "AEE/ORD/1", [item("AE1", 4, "122")], day=start - timedelta(days=1))     # before the start: hidden
+    add(db, "AEE/ORD/2", [item("AE2", 2, "122")], day=start)
+    d = client.get(share(db) + "/data").json()
+    assert d["start"] == start.isoformat() and [x["order"] for x in d["rows"]] == ["AEE/ORD/2"]
+    assert db.execute("SELECT count(*) AS n FROM picklists WHERE order_number = 'AEE/ORD/1'").fetchone()["n"] == 1   # nothing deleted
 
 
 def test_a_new_link_stops_the_old_one(db, client):
@@ -59,6 +74,12 @@ def test_customer_part_no_stock_and_short(db):
     assert (r["AE2"]["stock"], r["AE2"]["short"]) == (1, True)
     assert (r["AE3"]["stock"], r["AE3"]["short"]) == (9, True)
     assert r["AE1"]["date"] == r["AE1"]["day"]
+
+
+def test_warehouses_panel_has_only_the_one_link():
+    page = open("app/static/index.html", encoding="utf-8").read()
+    assert "<th>Picklist link</th>" not in page and 'data-wh="copy"' not in page and 'data-wh="link"' not in page
+    assert 'id="wh_linkrows"' in page
 
 
 def test_login_comes_back_to_the_link():
