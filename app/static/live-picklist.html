@@ -160,6 +160,13 @@ function picked(r) {          // column J
   if (canPick(r)) return `<input type="checkbox" data-tick="${esc(tkey(r))}"${ticked.has(tkey(r)) ? " checked" : ""} aria-label="Picked ${esc(r.sku)}">${r.picked > 0 ? `<small>${num(r.left)} more</small>` : ""}`;
   return r.picked > 0 ? `${num(r.left)} more` : "";
 }
+// the warehouse buttons: drawn every time (also when nothing is found); the counts are of every order of the chosen days
+function whButtons() {
+  const all = sheets.filter(inRange).flatMap((x) => x.rows.filter((r) => !gone(r)));
+  $("only").innerHTML = D.warehouses.length < 2 ? "" : [["all", "All items", all.length], ...D.warehouses.map((w) => [String(w.id), w.name + " items", all.filter((r) => r.wid === w.id).length])]
+    .map(([k, n, c]) => `<button data-only="${k}" class="${k === only ? "on" : ""}">${esc(n)} <small>(${c})</small></button>`).join("");
+  $("only").hidden = D.warehouses.length < 2;
+}
 function draw() {
   if (!D) return;
   who();
@@ -167,8 +174,11 @@ function draw() {
   if (!list.some((s) => s.pick === cur)) { cur = list.length ? list[0].pick : null; side(); }
   tabs(list);
   const s = sheets.find((x) => x.pick === cur);
+  whButtons();
   if (!s) {
-    $("th").innerHTML = ""; $("tb").innerHTML = `<tr><td class="empty">${from === to ? "No orders on " + dmy(from) + "." : "No orders on these days."} Choose other days on the left.</td></tr>`;
+    const wn = only === "all" ? "" : (D.warehouses.find((w) => String(w.id) === only) || {}).name;
+    $("th").innerHTML = ""; $("tb").innerHTML = `<tr><td class="empty">No ${wn ? esc(wn) + " items" : "orders"} ${from === to ? "on " + dmy(from) : "on these days"}.${wn ? " Press All items, or choose other days on the left." : " Choose other days on the left."}</td></tr>`;
+    $("c_in").textContent = $("c_out").textContent = "(0)";
     $("sum").textContent = ""; $("mark").hidden = $("undo").hidden = true; return;
   }
   const q = $("q").value.trim().toLowerCase(), show = $("show").value;
@@ -190,10 +200,6 @@ function draw() {
       `<td class="n${r.short && !gone(r) ? " low" : ""}" data-c="8">${stock}${r.short && !gone(r) ? `<small>${+r.stock <= 0 ? "none" : "short " + num(r.qty - r.stock)}</small>` : ""}</td><td class="pk" data-c="9">${picked(r)}</td></tr>`);
   });
   $("tb").innerHTML = lines.join("");
-  // the counts on the buttons: this sheet
-  $("only").innerHTML = D.warehouses.length < 2 ? "" : [["all", "All items", s.rows.filter((r) => !gone(r)).length], ...D.warehouses.map((w) => [String(w.id), w.name + " items", s.rows.filter((r) => r.wid === w.id && !gone(r)).length])]
-    .map(([k, n, c]) => `<button data-only="${k}" class="${k === only ? "on" : ""}">${esc(n)} <small>(${c})</small></button>`).join("");
-  $("only").hidden = D.warehouses.length < 2;
   const L = live(s);
   $("c_in").textContent = `(${L.filter((r) => !r.short).length})`; $("c_out").textContent = `(${L.filter((r) => r.short).length})`;
   document.querySelectorAll("#stk button").forEach((b) => b.classList.toggle("on", b.dataset.stk === stk));
